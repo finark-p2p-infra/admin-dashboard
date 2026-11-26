@@ -21,6 +21,12 @@ export interface UserRecord {
   email: string;
   status: UserStatus;
   joined: string;
+  firstName?: string;
+  lastName?: string;
+  phoneNumber?: string;
+  countryOfResidence?: string;
+  nationality?: string;
+  kycStatus?: string;
   wallets: WalletSummary[];
   activity: UserActivity[];
 }

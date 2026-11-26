@@ -11,7 +11,7 @@ import {
   InputLabel, MenuItem, Select, Stack, Table, TableBody, TableCell, TableContainer,
   TableHead, TableRow, TextField, Typography,
 } from '@mui/material';
-import { sampleUsers } from '../data/sampleUsers';
+import { useSampleUsers } from '../data/SampleUsersContext';
 import type { UserActivity, UserRecord, UserStatus } from '../types';
 
 type StatusFilter = 'All' | UserStatus;
@@ -74,6 +74,9 @@ function UserDetails({ user }: { user: UserRecord }) {
         <Typography variant="subtitle1" fontWeight={700}>Wallet balances</Typography>
       </Stack>
       <Stack spacing={1.25}>
+        {user.wallets.length === 0 && (
+          <Typography variant="body2" color="text.secondary">No sample wallets for this user.</Typography>
+        )}
         {user.wallets.map((wallet) => (
           <Box key={wallet.currency} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 1.75 }}>
             <Typography variant="body2" fontWeight={700} sx={{ mb: 1 }}>{wallet.currency} wallet</Typography>
@@ -113,17 +116,18 @@ function UserDetails({ user }: { user: UserRecord }) {
 }
 
 export default function UsersWalletsPage() {
+  const { users, storageError } = useSampleUsers();
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<StatusFilter>('All');
-  const [selectedId, setSelectedId] = useState(sampleUsers[0].id);
+  const [selectedId, setSelectedId] = useState(users[0]?.id ?? '');
 
   const visibleUsers = useMemo(() => {
     const query = search.trim().toLowerCase();
-    return sampleUsers.filter((user) =>
+    return users.filter((user) =>
       (status === 'All' || user.status === status)
       && [user.name, user.email, user.id].some((value) => value.toLowerCase().includes(query)),
     );
-  }, [search, status]);
+  }, [search, status, users]);
   const selectedUser = visibleUsers.find((user) => user.id === selectedId) ?? visibleUsers[0];
 
   return (
@@ -138,6 +142,7 @@ export default function UsersWalletsPage() {
       <Alert severity="info" icon={<InfoOutlinedIcon fontSize="inherit" />} sx={{ mb: 3 }}>
         Sample data for the dashboard preview. This page is not connected to your APIs yet.
       </Alert>
+      {storageError && <Alert severity="warning" sx={{ mb: 3 }}>{storageError}</Alert>}
 
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) 360px' },
         alignItems: 'start', gap: 2.5 }}>
@@ -231,7 +236,7 @@ export default function UsersWalletsPage() {
             </Table>
           </TableContainer>
           <Typography variant="body2" color="text.secondary" sx={{ p: 2.5 }} aria-live="polite">
-            Showing {visibleUsers.length} of {sampleUsers.length} sample users
+            Showing {visibleUsers.length} of {users.length} sample users
           </Typography>
         </Card>
 

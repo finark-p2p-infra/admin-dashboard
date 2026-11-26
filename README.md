@@ -61,6 +61,11 @@ On Users & Wallets, select a row to preview that user's details. **View** opens
 the full sample profile at `/users-wallets/:userId`; an unknown ID displays a
 not-found page. Both views use the same local sample records.
 
+Use **Users & wallets → Create user** to add a sample user, optionally with CAD
+and/or NGN sample wallets. New sample records are stored in this browser and
+appear in the list and detail views after a refresh. They are not sent to the
+User or Wallet APIs. Removing this site's browser storage removes those records.
+
 ## Data and security
 
 All displayed records and balances are fictional and remain in the browser.

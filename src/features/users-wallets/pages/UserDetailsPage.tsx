@@ -5,14 +5,16 @@ import {
   Alert, Avatar, Box, Button, Card, Chip, Divider, Stack, Table, TableBody,
   TableCell, TableContainer, TableHead, TableRow, Typography,
 } from '@mui/material';
-import { Link as RouterLink, useParams } from 'react-router-dom';
-import { sampleUsers } from '../data/sampleUsers';
+import { Link as RouterLink, useLocation, useParams } from 'react-router-dom';
+import { useSampleUsers } from '../data/SampleUsersContext';
 
 const initials = (name: string) => name.split(' ').map((part) => part[0]).join('');
 
 export default function UserDetailsPage() {
   const { userId } = useParams<{ userId: string }>();
-  const user = sampleUsers.find((record) => record.id === userId);
+  const location = useLocation();
+  const { users, storageError } = useSampleUsers();
+  const user = users.find((record) => record.id === userId);
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -29,6 +31,7 @@ export default function UserDetailsPage() {
       <Box>
         {backLink}
         <Typography variant="h4" component="h1" sx={{ mb: 1 }}>User not found</Typography>
+        {storageError && <Alert severity="warning" sx={{ mb: 2 }}>{storageError}</Alert>}
         <Typography color="text.secondary">This user is not available in the sample data.</Typography>
       </Box>
     );
@@ -51,6 +54,10 @@ export default function UserDetailsPage() {
         Sample data for the dashboard preview. This page is not connected to your APIs yet.
       </Alert>
 
+      {location.state?.sampleCreated && <Alert severity="success" sx={{ mb: 3 }}>
+        Sample user created in this browser.
+      </Alert>}
+
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) minmax(0, 1fr)' }, gap: 2.5 }}>
         <Card variant="outlined" component="section" aria-labelledby="profile-heading" sx={{ p: { xs: 2.5, md: 3 } }}>
           <Typography id="profile-heading" variant="h6" component="h2">Profile</Typography>
@@ -71,10 +78,10 @@ export default function UserDetailsPage() {
             <Typography component="dt">Email</Typography><Typography component="dd">{user.email}</Typography>
             <Typography component="dt">Status</Typography><Typography component="dd">{user.status}</Typography>
             <Typography component="dt">Joined</Typography><Typography component="dd">{user.joined}</Typography>
-            <Typography component="dt">Phone number</Typography><Typography component="dd">Not available in sample data</Typography>
-            <Typography component="dt">Country of residence</Typography><Typography component="dd">Not available in sample data</Typography>
-            <Typography component="dt">Nationality</Typography><Typography component="dd">Not available in sample data</Typography>
-            <Typography component="dt">KYC status</Typography><Typography component="dd">Not available in sample data</Typography>
+            <Typography component="dt">Phone number</Typography><Typography component="dd">{user.phoneNumber || 'Not available in sample data'}</Typography>
+            <Typography component="dt">Country of residence</Typography><Typography component="dd">{user.countryOfResidence || 'Not available in sample data'}</Typography>
+            <Typography component="dt">Nationality</Typography><Typography component="dd">{user.nationality || 'Not available in sample data'}</Typography>
+            <Typography component="dt">KYC status</Typography><Typography component="dd">{user.kycStatus || 'Not available in sample data'}</Typography>
           </Box>
         </Card>
 

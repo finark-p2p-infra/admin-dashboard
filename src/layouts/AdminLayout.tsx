@@ -1,11 +1,13 @@
-import { useState } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   AccountBalanceWalletOutlined,
   ArrowDownwardRounded,
   ArrowOutwardRounded,
   CompareArrowsRounded,
   DashboardOutlined,
+  ExpandLessRounded,
+  ExpandMoreRounded,
   LocalOfferOutlined,
   MenuRounded,
   PercentRounded,
@@ -16,6 +18,7 @@ import {
   Avatar,
   Box,
   Chip,
+  Collapse,
   Divider,
   Drawer,
   IconButton,
@@ -36,11 +39,18 @@ const navigation = [
   { label: 'Transactions', path: '/transactions', icon: <SwapHorizRounded /> },
   { label: 'Offers', path: '/offers', icon: <LocalOfferOutlined /> },
   { label: 'Fees', path: '/fees', icon: <PercentRounded /> },
-  { label: 'Users & wallets', path: '/users-wallets', icon: <AccountBalanceWalletOutlined /> },
 ];
 
 export default function AdminLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
+  const { pathname } = useLocation();
+  const usersActive = pathname === '/users-wallets' || pathname.startsWith('/users-wallets/');
+  const createActive = pathname === '/users-wallets/new';
+  const [usersOpen, setUsersOpen] = useState(usersActive);
+
+  useEffect(() => {
+    if (usersActive) setUsersOpen(true);
+  }, [pathname, usersActive]);
 
   const sidebar = (
     <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: '#101a39', color: '#fff' }}>
@@ -85,6 +95,53 @@ export default function AdminLayout() {
               <ListItemText primary={item.label} />
             </ListItemButton>
           ))}
+          <ListItemButton
+            component="button"
+            type="button"
+            aria-expanded={usersOpen}
+            onClick={() => setUsersOpen((open) => !open)}
+            sx={{
+              width: '100%', border: 0, borderRadius: 2, minHeight: 46, mb: 0.4,
+              color: usersActive ? '#fff' : '#bdc7dc',
+              bgcolor: usersActive ? 'rgba(69,65,209,0.65)' : 'transparent',
+              '& .MuiListItemIcon-root': { minWidth: 38, color: 'inherit' },
+              '& .MuiSvgIcon-root': { fontSize: 20 },
+              '& .MuiListItemText-primary': { fontSize: 13.5, fontWeight: usersActive ? 650 : 500 },
+              '&:hover': { bgcolor: usersActive ? '#4541d1' : 'rgba(255,255,255,0.07)' },
+            }}
+          >
+            <ListItemIcon><AccountBalanceWalletOutlined /></ListItemIcon>
+            <ListItemText primary="Users & wallets" />
+            {usersOpen ? <ExpandLessRounded /> : <ExpandMoreRounded />}
+          </ListItemButton>
+          <Collapse in={usersOpen} timeout="auto" unmountOnExit>
+            <List disablePadding>
+              {[
+                { label: 'Users list', path: '/users-wallets', selected: usersActive && !createActive },
+                { label: 'Create user', path: '/users-wallets/new', selected: createActive },
+              ].map((item) => (
+                <ListItemButton
+                  key={item.path}
+                  component={Link}
+                  to={item.path}
+                  selected={item.selected}
+                  aria-current={item.selected ? 'page' : undefined}
+                  onClick={() => setMenuOpen(false)}
+                  sx={{
+                    pl: 6.25, py: 0.75, borderRadius: 2, color: '#bdc7dc',
+                    '& .MuiListItemText-primary': { fontSize: 13, fontWeight: 500 },
+                    '&:hover': { bgcolor: 'rgba(255,255,255,0.07)' },
+                    '&.Mui-selected, &.Mui-selected:hover': {
+                      bgcolor: 'rgba(255,255,255,0.13)', color: '#fff',
+                      '& .MuiListItemText-primary': { fontWeight: 650 },
+                    },
+                  }}
+                >
+                  <ListItemText primary={item.label} />
+                </ListItemButton>
+              ))}
+            </List>
+          </Collapse>
         </List>
       </Box>
       <Box sx={{ mt: 'auto', px: 3, pb: 3 }}>
