@@ -10,6 +10,8 @@ import {
   ExpandMoreRounded,
   LocalOfferOutlined,
   MenuRounded,
+  DarkModeOutlined,
+  LightModeOutlined,
   PercentRounded,
   SwapHorizRounded,
 } from '@mui/icons-material';
@@ -27,9 +29,12 @@ import {
   ListItemIcon,
   ListItemText,
   Stack,
+  Switch,
   Toolbar,
+  Tooltip,
   Typography,
 } from '@mui/material';
+import { useColorMode } from '../shared/theme/ColorModeContext';
 
 const drawerWidth = 248;
 const navigation = [
@@ -43,6 +48,7 @@ const navigation = [
 
 export default function AdminLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
+  const { mode, toggleColorMode } = useColorMode();
   const { pathname } = useLocation();
   const usersActive = pathname === '/users-wallets' || pathname.startsWith('/users-wallets/');
   const createActive = pathname === '/users-wallets/new';
@@ -117,7 +123,7 @@ export default function AdminLayout() {
           <Collapse in={usersOpen} timeout="auto" unmountOnExit>
             <List disablePadding sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, pt: 0.5, pb: 0.5 }}>
               {[
-                { label: 'Users list', path: '/users-wallets', selected: usersActive && !createActive },
+                { label: 'Users', path: '/users-wallets', selected: usersActive && !createActive },
                 { label: 'Create user', path: '/users-wallets/new', selected: createActive },
               ].map((item) => (
                 <ListItemButton
@@ -175,7 +181,7 @@ export default function AdminLayout() {
         {sidebar}
       </Drawer>
       <Box sx={{ display: 'flex', flexDirection: 'column', minWidth: 0, flexGrow: 1 }}>
-        <AppBar position="sticky" elevation={0} color="inherit" sx={{ bgcolor: '#fff', borderBottom: '1px solid', borderColor: 'divider' }}>
+        <AppBar position="sticky" elevation={0} color="inherit" sx={{ bgcolor: 'background.paper', borderBottom: '1px solid', borderColor: 'divider' }}>
           <Toolbar sx={{ minHeight: { xs: 64, md: 72 }, px: { xs: 2, sm: 3, lg: 4 } }}>
             <IconButton aria-label="Open navigation" onClick={() => setMenuOpen(true)} sx={{ display: { md: 'none' }, mr: 1 }}>
               <MenuRounded />
@@ -184,10 +190,23 @@ export default function AdminLayout() {
               Admin dashboard
             </Typography>
             <Box sx={{ flexGrow: 1 }} />
-            <Chip label="Sample data" size="small" sx={{ bgcolor: '#eeedff', color: '#4a46c7', fontWeight: 700, fontSize: 11 }} />
-            <Divider orientation="vertical" flexItem sx={{ mx: { xs: 1.5, sm: 2.5 }, my: 2 }} />
+            <Chip label="Sample data" size="small" sx={{ display: { xs: 'none', sm: 'inline-flex' },
+              bgcolor: mode === 'dark' ? '#29274f' : '#eeedff', color: mode === 'dark' ? '#c4c1ff' : '#4a46c7', fontWeight: 700, fontSize: 11 }} />
+            <Box sx={{ display: 'flex', alignItems: 'center', ml: { xs: 0, sm: 2 } }}>
+              <LightModeOutlined aria-hidden="true" sx={{ fontSize: 19, color: mode === 'light' ? 'primary.main' : 'text.secondary' }} />
+              <Tooltip title={mode === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}>
+                <Switch
+                  size="small"
+                  checked={mode === 'dark'}
+                  onChange={toggleColorMode}
+                  slotProps={{ input: { 'aria-label': 'Dark theme' } }}
+                />
+              </Tooltip>
+              <DarkModeOutlined aria-hidden="true" sx={{ fontSize: 18, color: mode === 'dark' ? 'primary.main' : 'text.secondary' }} />
+            </Box>
+            <Divider orientation="vertical" flexItem sx={{ mx: { xs: 1, sm: 2.5 }, my: 2 }} />
             <Stack direction="row" spacing={1.2} alignItems="center">
-              <Avatar sx={{ width: 34, height: 34, bgcolor: '#e7eaff', color: '#3d3ab7', fontSize: 12, fontWeight: 700 }}>AD</Avatar>
+              <Avatar sx={{ width: 34, height: 34, bgcolor: mode === 'dark' ? '#34325f' : '#e7eaff', color: mode === 'dark' ? '#d4d2ff' : '#3d3ab7', fontSize: 12, fontWeight: 700 }}>AD</Avatar>
               <Box sx={{ display: { xs: 'none', sm: 'block' } }}>
                 <Typography sx={{ fontSize: 12.5, fontWeight: 700, lineHeight: 1.2 }}>Admin</Typography>
                 <Typography sx={{ fontSize: 11, color: 'text.secondary', mt: 0.25 }}>Operations</Typography>

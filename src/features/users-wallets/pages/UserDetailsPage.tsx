@@ -48,9 +48,13 @@ export default function UserDetailsPage() {
           <Typography variant="h4" component="h1" sx={{ mb: 0.75 }}>User details</Typography>
           <Typography color="text.secondary">Review the user’s profile, wallets, and recent activity.</Typography>
         </Box>
-        <Chip label={user.status} size="small" sx={{ alignSelf: { xs: 'flex-start', sm: 'center' }, fontWeight: 650,
-          color: user.status === 'Active' ? '#087a5b' : '#a24d21',
-          bgcolor: user.status === 'Active' ? '#e5f6ee' : '#fff2e6' }} />
+        <Chip label={user.status} size="small" sx={(theme) => ({ alignSelf: { xs: 'flex-start', sm: 'center' }, fontWeight: 650,
+          color: theme.palette.mode === 'dark'
+            ? user.status === 'Active' ? '#9ce8c5' : '#ffd19c'
+            : user.status === 'Active' ? '#087a5b' : '#a24d21',
+          bgcolor: theme.palette.mode === 'dark'
+            ? user.status === 'Active' ? '#174739' : '#513720'
+            : user.status === 'Active' ? '#e5f6ee' : '#fff2e6' })} />
       </Stack>
 
       <Alert severity="info" sx={{ mb: 3 }}>
@@ -69,7 +73,8 @@ export default function UserDetailsPage() {
           </Stack>
           <UpdateProfileDialog open={updateOpen} onClose={() => setUpdateOpen(false)} user={user} />
           <Stack direction="row" spacing={2} alignItems="center" sx={{ my: 2.5 }}>
-            <Avatar sx={{ width: 52, height: 52, bgcolor: '#e9e8ff', color: '#5144bf', fontWeight: 700 }}>
+            <Avatar sx={(theme) => ({ width: 52, height: 52, bgcolor: theme.palette.mode === 'dark' ? '#39365f' : '#e9e8ff',
+              color: theme.palette.mode === 'dark' ? '#d0d0ff' : '#5144bf', fontWeight: 700 })}>
               {initials(user.name)}
             </Avatar>
             <Box sx={{ minWidth: 0 }}>
@@ -134,7 +139,7 @@ export default function UserDetailsPage() {
           <TableContainer>
             <Table aria-label="Recent activity" sx={{ minWidth: 600 }}>
               <TableHead>
-                <TableRow sx={{ bgcolor: '#f8f9fc' }}>
+                <TableRow sx={(theme) => ({ bgcolor: theme.palette.mode === 'dark' ? '#252f42' : '#f8f9fc' })}>
                   <TableCell>Activity</TableCell><TableCell>Reference</TableCell><TableCell>Date</TableCell>
                   <TableCell>Status</TableCell><TableCell align="right">Amount</TableCell>
                 </TableRow>

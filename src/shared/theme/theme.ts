@@ -1,11 +1,23 @@
 import { createTheme } from '@mui/material/styles';
+import type { PaletteMode } from '@mui/material';
 
-export const theme = createTheme({
+/** Shared design tokens for both dashboard themes. */
+export function createAppTheme(mode: PaletteMode) {
+  const dark = mode === 'dark';
+  return createTheme({
   palette: {
-    primary: { main: '#4541d1', dark: '#302db0', light: '#ecebff' },
-    background: { default: '#f7f8fc', paper: '#ffffff' },
-    text: { primary: '#17213d', secondary: '#68738a' },
-    divider: '#e7eaf2',
+    mode,
+    primary: dark
+      ? { main: '#a5a3ff', dark: '#7977f0', light: '#d0d0ff' }
+      : { main: '#4541d1', dark: '#302db0', light: '#ecebff' },
+    ...(dark && { success: { main: '#58d1a3' }, warning: { main: '#f6bd77' } }),
+    background: dark
+      ? { default: '#101522', paper: '#1c2434' }
+      : { default: '#f7f8fc', paper: '#ffffff' },
+    text: dark
+      ? { primary: '#ecf0fa', secondary: '#aab6cb' }
+      : { primary: '#17213d', secondary: '#68738a' },
+    divider: dark ? '#394358' : '#e7eaf2',
   },
   typography: {
     fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
@@ -20,4 +32,5 @@ export const theme = createTheme({
     MuiButton: { defaultProps: { disableElevation: true } },
     MuiPaper: { styleOverrides: { root: { backgroundImage: 'none' } } },
   },
-});
+  });
+}

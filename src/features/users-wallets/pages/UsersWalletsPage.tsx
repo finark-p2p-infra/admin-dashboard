@@ -24,11 +24,15 @@ function UserStatusChip({ status }: { status: UserStatus }) {
     <Chip
       label={status}
       size="small"
-      sx={{
+      sx={(theme) => ({
         fontWeight: 650,
-        color: status === 'Active' ? '#087a5b' : '#a24d21',
-        bgcolor: status === 'Active' ? '#e5f6ee' : '#fff2e6',
-      }}
+        color: theme.palette.mode === 'dark'
+          ? status === 'Active' ? '#9ce8c5' : '#ffd19c'
+          : status === 'Active' ? '#087a5b' : '#a24d21',
+        bgcolor: theme.palette.mode === 'dark'
+          ? status === 'Active' ? '#174739' : '#513720'
+          : status === 'Active' ? '#e5f6ee' : '#fff2e6',
+      })}
     />
   );
 }
@@ -38,8 +42,9 @@ function ActivityIcon({ kind }: { kind: UserActivity['kind'] }) {
     : kind === 'exchange' ? <CompareArrowsRoundedIcon fontSize="small" />
       : <ArrowOutwardRoundedIcon fontSize="small" />;
   return (
-    <Box sx={{ width: 36, height: 36, flexShrink: 0, display: 'grid', placeItems: 'center',
-      borderRadius: '10px', color: '#5144bf', bgcolor: '#f0efff' }} aria-hidden="true">
+    <Box sx={(theme) => ({ width: 36, height: 36, flexShrink: 0, display: 'grid', placeItems: 'center',
+      borderRadius: '10px', color: theme.palette.mode === 'dark' ? '#d0d0ff' : '#5144bf',
+      bgcolor: theme.palette.mode === 'dark' ? '#39365f' : '#f0efff' })} aria-hidden="true">
       {icon}
     </Box>
   );
@@ -54,7 +59,8 @@ function UserDetails({ user }: { user: UserRecord }) {
       </Stack>
 
       <Stack direction="row" spacing={1.75} alignItems="center" sx={{ mt: 2.5, mb: 2.5 }}>
-        <Avatar sx={{ width: 48, height: 48, bgcolor: '#e9e8ff', color: '#5144bf', fontWeight: 700 }}>
+        <Avatar sx={(theme) => ({ width: 48, height: 48, bgcolor: theme.palette.mode === 'dark' ? '#39365f' : '#e9e8ff',
+          color: theme.palette.mode === 'dark' ? '#d0d0ff' : '#5144bf', fontWeight: 700 })}>
           {initials(user.name)}
         </Avatar>
         <Box sx={{ minWidth: 0 }}>
@@ -181,7 +187,7 @@ export default function UsersWalletsPage() {
           <TableContainer>
             <Table aria-label="Users" sx={{ minWidth: { xs: 600, lg: 0 } }}>
               <TableHead>
-                <TableRow sx={{ bgcolor: '#f8f9fc' }}>
+                <TableRow sx={(theme) => ({ bgcolor: theme.palette.mode === 'dark' ? '#252f42' : '#f8f9fc' })}>
                   <TableCell>User</TableCell><TableCell>Status</TableCell><TableCell>Joined</TableCell><TableCell align="right">Action</TableCell>
                 </TableRow>
               </TableHead>
@@ -201,11 +207,12 @@ export default function UsersWalletsPage() {
                         setSelectedId(user.id);
                       }
                     }}
-                    sx={{ cursor: 'pointer', '&:focus-visible': { outline: '2px solid #5144bf', outlineOffset: '-2px' } }}
+                    sx={(theme) => ({ cursor: 'pointer', '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: '-2px' } })}
                   >
                     <TableCell>
                       <Stack direction="row" spacing={1.5} alignItems="center">
-                        <Avatar sx={{ width: 38, height: 38, bgcolor: '#efeffb', color: '#5144bf', fontSize: 13, fontWeight: 700 }}>
+                        <Avatar sx={(theme) => ({ width: 38, height: 38, bgcolor: theme.palette.mode === 'dark' ? '#39365f' : '#efeffb',
+                          color: theme.palette.mode === 'dark' ? '#d0d0ff' : '#5144bf', fontSize: 13, fontWeight: 700 })}>
                           {initials(user.name)}
                         </Avatar>
                         <Box>

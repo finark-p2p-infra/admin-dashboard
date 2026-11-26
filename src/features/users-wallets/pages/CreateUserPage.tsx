@@ -103,7 +103,8 @@ export default function CreateUserPage({ onSubmit, isSubmitting = false, error, 
       <Box component="form" onSubmit={handleSubmit} noValidate>
         <Card variant="outlined" sx={{ mb: 2.5 }}>
           <Stack direction="row" spacing={1.5} alignItems="center" sx={{ p: { xs: 2.5, md: 3 } }}>
-            <Box sx={{ width: 40, height: 40, display: 'grid', placeItems: 'center', borderRadius: 2, bgcolor: '#eeedff', color: 'primary.main' }}>
+            <Box sx={(theme) => ({ width: 40, height: 40, display: 'grid', placeItems: 'center', borderRadius: 2,
+              bgcolor: theme.palette.mode === 'dark' ? '#39365f' : '#eeedff', color: 'primary.main' })}>
               <PersonOutlineRoundedIcon />
             </Box>
             <Box>
@@ -131,7 +132,8 @@ export default function CreateUserPage({ onSubmit, isSubmitting = false, error, 
 
         <Card variant="outlined" sx={{ mb: 3 }}>
           <Stack direction="row" spacing={1.5} alignItems="center" sx={{ p: { xs: 2.5, md: 3 } }}>
-            <Box sx={{ width: 40, height: 40, display: 'grid', placeItems: 'center', borderRadius: 2, bgcolor: '#eeedff', color: 'primary.main' }}>
+            <Box sx={(theme) => ({ width: 40, height: 40, display: 'grid', placeItems: 'center', borderRadius: 2,
+              bgcolor: theme.palette.mode === 'dark' ? '#39365f' : '#eeedff', color: 'primary.main' })}>
               <AccountBalanceWalletOutlinedIcon />
             </Box>
             <Box>
@@ -150,7 +152,8 @@ export default function CreateUserPage({ onSubmit, isSubmitting = false, error, 
               sx={{ '& .MuiFormControlLabel-label': { fontWeight: 650 } }}
             />
             {values.createWallet && (
-              <Box sx={{ mt: 2, p: 2, bgcolor: '#f8f9fc', border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
+              <Box sx={(theme) => ({ mt: 2, p: 2, bgcolor: theme.palette.mode === 'dark' ? '#252f42' : '#f8f9fc',
+                border: '1px solid', borderColor: 'divider', borderRadius: 2 })}>
                 <FormControl component="fieldset" error={Boolean(errors.currencies)} disabled={isSubmitting}>
                   <FormLabel component="legend" sx={{ color: 'text.primary', fontWeight: 650, p: 0 }}>Wallet currencies</FormLabel>
                   <FormHelperText sx={{ mx: 0 }}>Select at least one currency. A separate wallet is created for each selection.</FormHelperText>
