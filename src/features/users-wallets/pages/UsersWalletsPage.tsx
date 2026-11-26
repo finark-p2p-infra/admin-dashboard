@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { Link as RouterLink } from 'react-router-dom';
 import ArrowDownwardRoundedIcon from '@mui/icons-material/ArrowDownwardRounded';
@@ -17,6 +17,7 @@ import CreateWallets from '../components/CreateWallets';
 import type { UserActivity, UserRecord, UserStatus } from '../types';
 
 type StatusFilter = 'All' | UserStatus;
+type UserFilters = { search: string; status: StatusFilter; page: number };
 
 /** Derive avatar initials from the user's display name. */
 const initials = (name: string) => name.split(' ').map((part) => part[0]).join('');
@@ -131,13 +132,29 @@ function UserDetails({ user }: { user: UserRecord }) {
   );
 }
 
-/** Browse, filter, and page through User service records and their wallet summaries. */
+/** Browse users with debounced server-side search and stable results while a page loads. */
 export default function UsersWalletsPage() {
   const [search, setSearch] = useState('');
-  const [status, setStatus] = useState<StatusFilter>('All');
-  const [page, setPage] = useState(0);
+  const [filters, setFilters] = useState<UserFilters>({ search: '', status: 'All', page: 0 });
   const [selectedId, setSelectedId] = useState('');
-  const result = useQuery({ queryKey: ['users', search, status, page], queryFn: () => listUsers(search, status, page), retry: false });
+  const normalizedSearch = search.trim();
+
+  useEffect(() => {
+    // Commit the term and reset the page together, avoiding requests for the previous term's first page.
+    const timer = window.setTimeout(() => {
+      setFilters((current) => current.search === normalizedSearch ? current : { ...current, search: normalizedSearch, page: 0 });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [normalizedSearch]);
+
+  const result = useQuery({
+    queryKey: ['users', filters.search, filters.status, filters.page],
+    queryFn: () => listUsers(filters.search, filters.status, filters.page),
+    retry: false,
+    placeholderData: keepPreviousData,
+  });
+  const updating = normalizedSearch !== filters.search || result.isFetching;
+  const showError = result.isError && !updating;
   const visibleUsers = result.data?.content ?? [];
   const selectedUser = visibleUsers.find((user) => user.id === selectedId) ?? visibleUsers[0];
 
@@ -149,9 +166,6 @@ export default function UsersWalletsPage() {
         </Typography>
         <Typography color="text.secondary">Find a user and review their wallet balances and activity.</Typography>
       </Box>
-
-      {result.isError && !result.isFetching && <Alert severity="error" sx={{ mb: 3 }}>Unable to load users. <Button onClick={() => void result.refetch()}>Retry</Button></Alert>}
-      {result.isFetching && <Box sx={{ mb: 3 }}><LoadingStatus label="Loading users…" /></Box>}
 
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) 360px' },
         alignItems: 'start', gap: 2.5 }}>
@@ -166,23 +180,27 @@ export default function UsersWalletsPage() {
           <Divider />
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} sx={{ p: { xs: 2, md: 2.5 } }}>
             <TextField
-              fullWidth size="small" value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }}
+              fullWidth size="small" value={search} onChange={(event) => setSearch(event.target.value)}
               placeholder="Search by name or email"
               slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchRoundedIcon color="action" /></InputAdornment> },
                 htmlInput: { 'aria-label': 'Search users by name or email' } }}
             />
             <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 150 } }}>
               <InputLabel id="user-status-filter-label">Status</InputLabel>
-              <Select labelId="user-status-filter-label" value={status} label="Status"
-                onChange={(event) => { setStatus(event.target.value as StatusFilter); setPage(0); }}>
+              <Select labelId="user-status-filter-label" value={filters.status} label="Status"
+                onChange={(event) => setFilters({ search: normalizedSearch, status: event.target.value as StatusFilter, page: 0 })}>
                 <MenuItem value="All">All statuses</MenuItem>
                 <MenuItem value="Active">Active</MenuItem>
                 <MenuItem value="Suspended">Suspended</MenuItem>
               </Select>
             </FormControl>
           </Stack>
+          <Box sx={{ px: { xs: 2, md: 2.5 }, pb: 1, minHeight: 32 }} aria-live="polite">
+            {showError ? <Alert severity="error">Unable to load users. <Button onClick={() => void result.refetch()}>Retry</Button></Alert>
+              : updating ? <LoadingStatus label={result.data ? 'Updating results; showing previous users…' : 'Loading users…'} /> : null}
+          </Box>
 
-          <TableContainer>
+          <TableContainer aria-busy={updating}>
             <Table aria-label="Users" sx={{ minWidth: { xs: 600, lg: 0 } }}>
               <TableHead>
                 <TableRow sx={(theme) => ({ bgcolor: theme.palette.mode === 'dark' ? '#252f42' : '#f8f9fc' })}>
@@ -235,7 +253,7 @@ export default function UsersWalletsPage() {
                     </TableCell>
                   </TableRow>
                 ))}
-                {result.isSuccess && !result.isFetching && visibleUsers.length === 0 && (
+                {result.isSuccess && !updating && visibleUsers.length === 0 && (
                   <TableRow><TableCell colSpan={4} align="center" sx={{ py: 5 }}>
                     <Typography fontWeight={600}>No users found</Typography>
                     <Typography variant="body2" color="text.secondary">Try a different search or status.</Typography>
@@ -245,12 +263,12 @@ export default function UsersWalletsPage() {
             </Table>
           </TableContainer>
           <Typography variant="body2" color="text.secondary" sx={{ p: 2.5 }} aria-live="polite">
-            Showing {visibleUsers.length} of {result.data?.totalElements ?? 0} users
+            {showError ? 'User results are unavailable.' : !result.data ? 'Loading users…' : `Showing ${visibleUsers.length} of ${result.data.totalElements} users`}
           </Typography>
           <Stack direction="row" spacing={1} sx={{ px: 2.5, pb: 2.5 }}>
-            <Button disabled={page === 0 || result.isFetching} onClick={() => setPage((current) => current - 1)}>Previous</Button>
-            <Typography sx={{ pt: 0.7 }}>Page {page + 1} of {Math.max(1, result.data?.totalPages ?? 0)}</Typography>
-            <Button disabled={result.isFetching || page + 1 >= (result.data?.totalPages ?? 0)} onClick={() => setPage((current) => current + 1)}>Next</Button>
+            <Button disabled={showError || filters.page === 0 || updating} onClick={() => setFilters((current) => ({ ...current, page: current.page - 1 }))}>Previous</Button>
+            <Typography sx={{ pt: 0.7 }}>{showError ? 'Page unavailable' : `Page ${(result.data?.number ?? filters.page) + 1} of ${Math.max(1, result.data?.totalPages ?? 0)}`}</Typography>
+            <Button disabled={showError || updating || filters.page + 1 >= (result.data?.totalPages ?? 0)} onClick={() => setFilters((current) => ({ ...current, page: current.page + 1 }))}>Next</Button>
           </Stack>
         </Card>
 

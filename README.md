@@ -70,6 +70,10 @@ currently share `src/shared/components/PlaceholderPage.tsx`, which displays the
 page title. Replace that route with the feature's page when implementing it.
 The root route opens `/users-wallets`.
 
+The **Offers** navigation group expands to **Offers** (`/offers`) and
+**Create Offers** (`/offers/new`). Both pages currently display placeholders;
+the offer management screens are planned for a later implementation.
+
 On Users & Wallets, select a row to preview that user's details. **View** opens
 the full profile at `/users-wallets/:userId`. User records and wallets are
 loaded from the services. The list supports server-side search and pagination.

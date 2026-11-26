@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   AccountBalanceWalletOutlined,
@@ -46,6 +46,77 @@ const navigation = [
   { label: 'Fees', path: '/fees', icon: <PercentRounded /> },
 ];
 
+interface NavigationGroupProps {
+  label: string;
+  icon: ReactNode;
+  active: boolean;
+  open: boolean;
+  onToggle: () => void;
+  onNavigate: () => void;
+  items: { label: string; path: string; selected: boolean }[];
+}
+
+/** Render an expandable navigation group and its connected submenu links. */
+function NavigationGroup({ label, icon, active, open, onToggle, onNavigate, items }: NavigationGroupProps) {
+  const submenuId = useId();
+  return (
+    <>
+      <ListItemButton
+        component="button"
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? submenuId : undefined}
+        onClick={onToggle}
+        sx={{
+          width: '100%', border: 0, borderRadius: 2, minHeight: 46, mb: 0.4,
+          color: active ? '#fff' : '#bdc7dc',
+          bgcolor: active ? 'rgba(69,65,209,0.65)' : 'transparent',
+          '& .MuiListItemIcon-root': { minWidth: 38, color: 'inherit' },
+          '& .MuiSvgIcon-root': { fontSize: 20 },
+          '& .MuiListItemText-primary': { fontSize: 13.5, fontWeight: active ? 650 : 500 },
+          '&:hover': { bgcolor: active ? '#4541d1' : 'rgba(255,255,255,0.07)' },
+        }}
+      >
+        <ListItemIcon>{icon}</ListItemIcon>
+        <ListItemText primary={label} />
+        {open ? <ExpandLessRounded aria-hidden="true" /> : <ExpandMoreRounded aria-hidden="true" />}
+      </ListItemButton>
+      <Collapse in={open} timeout="auto" unmountOnExit>
+        <List id={submenuId} disablePadding sx={{
+          display: 'flex', flexDirection: 'column', gap: 0.75, pt: 0.5, pb: 0.5, position: 'relative',
+          // The connector ends at the final submenu item and sits behind the active marker.
+          '&::before': { content: '""', position: 'absolute', left: 25, top: 0, bottom: 22,
+            width: '1px', bgcolor: 'rgba(189,199,220,0.35)' },
+        }}>
+          {items.map((item) => (
+            <ListItemButton
+              key={item.path}
+              component={Link}
+              to={item.path}
+              selected={item.selected}
+              aria-current={item.selected ? 'page' : undefined}
+              onClick={onNavigate}
+              sx={{
+                position: 'relative', ml: 0.5, pl: 5.75, py: 0.75, borderRadius: 2, color: '#bdc7dc',
+                '& .MuiListItemText-primary': { fontSize: 13, fontWeight: 500 },
+                '&:hover': { bgcolor: 'rgba(255,255,255,0.07)' },
+                '&.Mui-selected, &.Mui-selected:hover': {
+                  bgcolor: 'rgba(92,88,206,0.48)', color: '#fff',
+                  '& .MuiListItemText-primary': { fontWeight: 650 },
+                  '&::before': { content: '""', position: 'absolute', left: 18, top: '50%',
+                    transform: 'translateY(-50%)', width: 7, height: 7, borderRadius: '50%', bgcolor: '#fff' },
+                },
+              }}
+            >
+              <ListItemText primary={item.label} />
+            </ListItemButton>
+          ))}
+        </List>
+      </Collapse>
+    </>
+  );
+}
+
 /** Render the navigation, theme controls, and currently selected dashboard page. */
 export default function AdminLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -54,10 +125,17 @@ export default function AdminLayout() {
   const usersActive = pathname === '/users-wallets' || pathname.startsWith('/users-wallets/');
   const createActive = pathname === '/users-wallets/new';
   const [usersOpen, setUsersOpen] = useState(usersActive);
+  const offersActive = pathname === '/offers' || pathname.startsWith('/offers/');
+  const createOfferActive = pathname === '/offers/new';
+  const [offersOpen, setOffersOpen] = useState(offersActive);
 
   useEffect(() => {
     if (usersActive) setUsersOpen(true);
   }, [pathname, usersActive]);
+
+  useEffect(() => {
+    if (offersActive) setOffersOpen(true);
+  }, [pathname, offersActive]);
 
   const sidebar = (
     <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: '#101a39', color: '#fff' }}>
@@ -76,7 +154,16 @@ export default function AdminLayout() {
       </Typography>
       <Box component="nav" aria-label="Main navigation" sx={{ px: 1.5 }}>
         <List disablePadding>
-          {navigation.map((item) => (
+          {navigation.map((item) => item.path === '/offers' ? (
+            <NavigationGroup
+              key={item.path} label="Offers" icon={item.icon} active={offersActive} open={offersOpen}
+              onToggle={() => setOffersOpen((open) => !open)} onNavigate={() => setMenuOpen(false)}
+              items={[
+                { label: 'Offers', path: '/offers', selected: offersActive && !createOfferActive },
+                { label: 'Create Offers', path: '/offers/new', selected: createOfferActive },
+              ]}
+            />
+          ) : (
             <ListItemButton
               key={item.path}
               component={NavLink}
@@ -102,53 +189,14 @@ export default function AdminLayout() {
               <ListItemText primary={item.label} />
             </ListItemButton>
           ))}
-          <ListItemButton
-            component="button"
-            type="button"
-            aria-expanded={usersOpen}
-            onClick={() => setUsersOpen((open) => !open)}
-            sx={{
-              width: '100%', border: 0, borderRadius: 2, minHeight: 46, mb: 0.4,
-              color: usersActive ? '#fff' : '#bdc7dc',
-              bgcolor: usersActive ? 'rgba(69,65,209,0.65)' : 'transparent',
-              '& .MuiListItemIcon-root': { minWidth: 38, color: 'inherit' },
-              '& .MuiSvgIcon-root': { fontSize: 20 },
-              '& .MuiListItemText-primary': { fontSize: 13.5, fontWeight: usersActive ? 650 : 500 },
-              '&:hover': { bgcolor: usersActive ? '#4541d1' : 'rgba(255,255,255,0.07)' },
-            }}
-          >
-            <ListItemIcon><AccountBalanceWalletOutlined /></ListItemIcon>
-            <ListItemText primary="Users & wallets" />
-            {usersOpen ? <ExpandLessRounded /> : <ExpandMoreRounded />}
-          </ListItemButton>
-          <Collapse in={usersOpen} timeout="auto" unmountOnExit>
-            <List disablePadding sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, pt: 0.5, pb: 0.5 }}>
-              {[
-                { label: 'Users', path: '/users-wallets', selected: usersActive && !createActive },
-                { label: 'Create user', path: '/users-wallets/new', selected: createActive },
-              ].map((item) => (
-                <ListItemButton
-                  key={item.path}
-                  component={Link}
-                  to={item.path}
-                  selected={item.selected}
-                  aria-current={item.selected ? 'page' : undefined}
-                  onClick={() => setMenuOpen(false)}
-                  sx={{
-                    pl: 6.25, py: 0.75, borderRadius: 2, color: '#bdc7dc',
-                    '& .MuiListItemText-primary': { fontSize: 13, fontWeight: 500 },
-                    '&:hover': { bgcolor: 'rgba(255,255,255,0.07)' },
-                    '&.Mui-selected, &.Mui-selected:hover': {
-                      bgcolor: 'rgba(255,255,255,0.13)', color: '#fff',
-                      '& .MuiListItemText-primary': { fontWeight: 650 },
-                    },
-                  }}
-                >
-                  <ListItemText primary={item.label} />
-                </ListItemButton>
-              ))}
-            </List>
-          </Collapse>
+          <NavigationGroup
+            label="Users & wallets" icon={<AccountBalanceWalletOutlined />} active={usersActive} open={usersOpen}
+            onToggle={() => setUsersOpen((open) => !open)} onNavigate={() => setMenuOpen(false)}
+            items={[
+              { label: 'Users', path: '/users-wallets', selected: usersActive && !createActive },
+              { label: 'Create user', path: '/users-wallets/new', selected: createActive },
+            ]}
+          />
         </List>
       </Box>
       <Box sx={{ mt: 'auto', px: 3, pb: 3 }}>

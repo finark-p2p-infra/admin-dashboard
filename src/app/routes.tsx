@@ -16,6 +16,7 @@ export function AppRoutes() {
         <Route path="transfers" element={<PlaceholderPage title="Transfers" />} />
         <Route path="transactions" element={<PlaceholderPage title="Transactions" />} />
         <Route path="offers" element={<PlaceholderPage title="Offers" />} />
+        <Route path="offers/new" element={<PlaceholderPage title="Create Offers" />} />
         <Route path="fees" element={<PlaceholderPage title="Fees" />} />
         <Route path="users-wallets" element={<UsersWalletsPage />} />
         <Route path="users-wallets/new" element={<CreateUserContainer />} />
