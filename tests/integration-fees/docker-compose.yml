@@ -1,0 +1,32 @@
+services:
+  fee-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: fee_revenue
+      POSTGRES_USER: fee_revenue
+      POSTGRES_PASSWORD: test_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fee_revenue -d fee_revenue"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  fee:
+    build: ../../../fee-revenue-api
+    environment:
+      SERVER_PORT: 8080
+      SPRING_DATASOURCE_URL: jdbc:postgresql://fee-db:5432/fee_revenue
+      SPRING_DATASOURCE_USERNAME: fee_revenue
+      SPRING_DATASOURCE_PASSWORD: test_password
+    depends_on:
+      fee-db:
+        condition: service_healthy
+  tests:
+    image: python:3.12-alpine
+    environment:
+      FEE_URL: http://fee:8080
+    volumes:
+      - ./test_fee_contracts.py:/tests/test_fee_contracts.py:ro
+    command: ["python", "-u", "/tests/test_fee_contracts.py"]
+    depends_on:
+      fee:
+        condition: service_started

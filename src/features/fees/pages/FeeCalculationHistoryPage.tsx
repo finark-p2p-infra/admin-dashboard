@@ -1,132 +1,124 @@
 import { useState, type FormEvent } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
 import {
   Alert, Box, Button, Card, Chip, FormControl, InputLabel, MenuItem, Select, Stack,
   Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography,
 } from '@mui/material';
+import LoadingStatus from '../../../shared/components/LoadingStatus';
+import { listFeeCalculations } from '../api/feesApi';
 
-type ReferenceType = 'TRANSACTION' | 'TRANSFER';
-type SampleCalculation = {
-  id: string;
-  referenceId: string;
-  referenceType: ReferenceType;
-  calculatedAt: string;
-  feeType: string;
-  gross: string;
-  fee: string;
-  net: string;
-  feeCurrency: string;
-  configVersion: number;
-  status: 'Previewed' | 'Locked';
-};
-
-const SAMPLE_REFERENCE = '8a97ce10-632d-4c22-a999-8a39e88c7d11';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const sampleCalculations: SampleCalculation[] = [
-  { id: 'fee-sample-1', referenceId: SAMPLE_REFERENCE, referenceType: 'TRANSACTION',
-    calculatedAt: 'Oct 21, 2026, 10:35 AM', feeType: 'Transaction', gross: '100.0000 CAD',
-    fee: '1.0000 CAD', net: '99.0000 CAD', feeCurrency: 'CAD', configVersion: 1, status: 'Locked' },
-  { id: 'fee-sample-2', referenceId: SAMPLE_REFERENCE, referenceType: 'TRANSACTION',
-    calculatedAt: 'Oct 21, 2026, 10:30 AM', feeType: 'Transaction', gross: '100.0000 CAD',
-    fee: '1.0000 CAD', net: '99.0000 CAD', feeCurrency: 'CAD', configVersion: 1, status: 'Previewed' },
+const referenceTypes = [
+  { value: 'TRANSACTION_PARTICIPANT', label: 'Exchange participant fees' },
+  { value: 'TRANSACTION_SETTLEMENT', label: 'Legacy exchange settlement' },
+  { value: 'TRANSFER', label: 'Transfer' },
+  { value: 'WITHDRAWAL', label: 'Withdrawal' },
 ];
 
-/** Look up illustrative fee calculations locally by their reference type and ID. */
+/** Search recorded fee snapshots by their exact reference and show their participant when available. */
 export default function FeeCalculationHistoryPage() {
-  const [referenceType, setReferenceType] = useState<ReferenceType>('TRANSACTION');
+  const [referenceType, setReferenceType] = useState('TRANSACTION_PARTICIPANT');
   const [referenceId, setReferenceId] = useState('');
   const [error, setError] = useState('');
-  const [results, setResults] = useState<SampleCalculation[] | null>(null);
+  const [submitted, setSubmitted] = useState<{ id: string; type: string } | null>(null);
+  const [page, setPage] = useState(0);
   const [selectedId, setSelectedId] = useState('');
-  const selected = results?.find((result) => result.id === selectedId);
+  const result = useQuery({
+    queryKey: ['fee-calculations', submitted?.id, submitted?.type, page],
+    queryFn: () => listFeeCalculations(submitted!.id, submitted!.type, page),
+    enabled: Boolean(submitted), retry: false,
+  });
+  const records = result.data?.content ?? [];
+  const selected = records.find((record) => record.feeCalculationId === selectedId) ?? records[0];
 
-  /** Validate the reference and filter only the local demonstration records. */
+  /** Validate the reference before loading the first page of matching history. */
   function handleSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const normalized = referenceId.trim();
-    if (!UUID_PATTERN.test(normalized)) {
+    const id = referenceId.trim();
+    if (!UUID_PATTERN.test(id)) {
       setError('Enter a valid reference ID in UUID format.');
-      setResults(null);
-      setSelectedId('');
+      setSubmitted(null);
       return;
     }
-    const found = sampleCalculations.filter((item) =>
-      item.referenceType === referenceType && item.referenceId.toLowerCase() === normalized.toLowerCase());
     setError('');
-    setResults(found);
-    setSelectedId(found[0]?.id ?? '');
-  }
-
-  /** Fill a known fictional reference so the history layout can be explored. */
-  function useExampleReference() {
-    setReferenceType('TRANSACTION');
-    setReferenceId(SAMPLE_REFERENCE);
-    setError('');
-    setResults(null);
+    setPage(0);
     setSelectedId('');
+    // Repeat searches for the same reference refresh the service results.
+    if (submitted?.id === id && submitted.type === referenceType && page === 0) void result.refetch();
+    else setSubmitted({ id, type: referenceType });
   }
 
   return <Box>
     <Typography variant="h4" component="h1" sx={{ mb: 0.75 }}>Fee calculation history</Typography>
-    <Typography color="text.secondary" sx={{ mb: 2.5 }}>Look up calculations for a transaction or transfer.</Typography>
-    <Alert severity="info" sx={{ mb: 2.5 }}>
-      Sample data only. These calculations are fictional and are not loaded from the Fee service.
-    </Alert>
-
+    <Typography color="text.secondary" sx={{ mb: 2.5 }}>Look up recorded calculations for an exchange, transfer, or withdrawal.</Typography>
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) 340px' }, gap: 2.5, alignItems: 'start' }}>
       <Stack spacing={2.5} sx={{ minWidth: 0 }}>
         <Card variant="outlined" sx={{ p: { xs: 2, md: 2.5 } }}>
           <Typography component="h2" variant="h6" sx={{ mb: 0.5 }}>Find calculations</Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>Search by reference type and ID.</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>Search by reference type and ID. Exchange participant fees use the transaction ID.</Typography>
           <Box component="form" onSubmit={handleSearch}>
             <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} alignItems={{ md: 'flex-start' }}>
-              <FormControl size="small" sx={{ minWidth: { xs: '100%', md: 170 } }}>
+              <FormControl size="small" sx={{ minWidth: { xs: '100%', md: 220 } }}>
                 <InputLabel id="fee-history-reference-type">Reference type</InputLabel>
                 <Select labelId="fee-history-reference-type" value={referenceType} label="Reference type"
-                  onChange={(event) => { setReferenceType(event.target.value as ReferenceType); setResults(null); setSelectedId(''); }}>
-                  <MenuItem value="TRANSACTION">Transaction</MenuItem>
-                  <MenuItem value="TRANSFER">Transfer</MenuItem>
+                  onChange={(event) => { setReferenceType(event.target.value); setSubmitted(null); setSelectedId(''); }}>
+                  {referenceTypes.map((type) => <MenuItem key={type.value} value={type.value}>{type.label}</MenuItem>)}
                 </Select>
               </FormControl>
               <TextField label="Reference ID" size="small" fullWidth required value={referenceId} error={Boolean(error)} helperText={error || 'Enter a UUID.'}
-                onChange={(event) => { setReferenceId(event.target.value); setError(''); setResults(null); setSelectedId(''); }} />
+                onChange={(event) => { setReferenceId(event.target.value); setError(''); setSubmitted(null); setSelectedId(''); }} />
               <Button type="submit" variant="contained" startIcon={<SearchRoundedIcon />} sx={{ minWidth: 175 }}>Find calculations</Button>
             </Stack>
           </Box>
-          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ sm: 'center' }} sx={{ mt: 1.5 }}>
-            <Typography variant="body2" color="text.secondary">Try a fictional transaction reference.</Typography>
-            <Button size="small" onClick={useExampleReference}>Use example reference</Button>
-          </Stack>
         </Card>
 
         <Card variant="outlined" sx={{ minWidth: 0 }}>
           <Box sx={{ p: { xs: 2, md: 2.5 } }}>
             <Typography component="h2" variant="h6">Search results</Typography>
-            <Typography variant="body2" color="text.secondary">{results === null ? 'Enter a reference to see sample calculations.' : `${results.length} sample calculation${results.length === 1 ? '' : 's'} found.`}</Typography>
+            {!submitted && <Typography variant="body2" color="text.secondary">Enter a reference to find calculations.</Typography>}
+            {submitted && result.isFetching && <LoadingStatus label="Loading calculations…" />}
+            {submitted && result.isError && !result.isFetching && <Alert severity="error" sx={{ mt: 1 }}>
+              {result.error instanceof Error ? result.error.message : 'Unable to load fee calculations.'} <Button size="small" onClick={() => void result.refetch()}>Retry</Button>
+            </Alert>}
+            {submitted && result.isSuccess && !result.isFetching && <Typography variant="body2" color="text.secondary">
+              {result.data.totalElements} calculation{result.data.totalElements === 1 ? '' : 's'} found.
+            </Typography>}
           </Box>
-          {results !== null && (results.length === 0 ? (
-            <Typography variant="body2" color="text.secondary" sx={{ px: 2.5, pb: 2.5 }}>No sample calculations found for this reference.</Typography>
-          ) : <TableContainer>
-            <Table aria-label="Sample fee calculations" sx={{ minWidth: 750 }}>
-              <TableHead><TableRow><TableCell>Calculated at</TableCell><TableCell>Fee type</TableCell><TableCell>Gross amount</TableCell><TableCell>Fee</TableCell><TableCell>Net amount</TableCell><TableCell>Status</TableCell><TableCell>Version</TableCell><TableCell align="right">Action</TableCell></TableRow></TableHead>
-              <TableBody>{results.map((result) => <TableRow key={result.id} selected={result.id === selectedId}>
-                <TableCell>{result.calculatedAt}</TableCell><TableCell>{result.feeType}</TableCell><TableCell>{result.gross}</TableCell><TableCell>{result.fee}</TableCell><TableCell>{result.net}</TableCell>
-                <TableCell><Chip size="small" label={result.status} color={result.status === 'Locked' ? 'success' : 'primary'} variant="outlined" /></TableCell>
-                <TableCell>{result.configVersion}</TableCell><TableCell align="right"><Button size="small" onClick={() => setSelectedId(result.id)} aria-label={`View ${result.status.toLowerCase()} calculation`}>View</Button></TableCell>
+          {submitted && result.isSuccess && !result.isFetching && (records.length === 0 ? (
+            <Typography variant="body2" color="text.secondary" sx={{ px: 2.5, pb: 2.5 }}>No calculations found for this reference.</Typography>
+          ) : <>
+            <TableContainer><Table aria-label="Fee calculations" sx={{ minWidth: 850 }}>
+              <TableHead><TableRow><TableCell>Calculated at</TableCell><TableCell>Participant</TableCell><TableCell>Fee type</TableCell><TableCell>Gross amount</TableCell><TableCell>Fee</TableCell><TableCell>Status</TableCell><TableCell>Version</TableCell><TableCell align="right">Action</TableCell></TableRow></TableHead>
+              <TableBody>{records.map((record) => <TableRow key={record.feeCalculationId} selected={record.feeCalculationId === selected?.feeCalculationId}>
+                <TableCell>{new Date(record.calculatedAt).toLocaleString()}</TableCell>
+                <TableCell>{record.participantRole || 'Not recorded'}</TableCell><TableCell>{record.feeType}</TableCell>
+                <TableCell>{record.grossAmount}</TableCell><TableCell>{record.feeAmount} {record.feeCurrency}</TableCell>
+                <TableCell><Chip size="small" label={record.status} variant="outlined" /></TableCell>
+                <TableCell>{record.feeConfigVersion ?? 'Not recorded'}</TableCell><TableCell align="right"><Button size="small" onClick={() => setSelectedId(record.feeCalculationId)} aria-label={`View calculation ${record.feeCalculationId}`}>View</Button></TableCell>
               </TableRow>)}</TableBody>
-            </Table>
-          </TableContainer>)}
+            </Table></TableContainer>
+            <Stack direction="row" spacing={1} alignItems="center" sx={{ p: 2 }}>
+              <Button disabled={page === 0} onClick={() => { setPage((current) => current - 1); setSelectedId(''); }}>Previous</Button>
+              <Typography variant="body2">Page {result.data.number + 1} of {Math.max(1, result.data.totalPages)}</Typography>
+              <Button disabled={page + 1 >= result.data.totalPages} onClick={() => { setPage((current) => current + 1); setSelectedId(''); }}>Next</Button>
+            </Stack>
+          </>)}
         </Card>
       </Stack>
 
       <Card variant="outlined" component="aside" sx={{ p: { xs: 2, md: 2.5 } }} aria-label="Calculation details">
         <Typography component="h2" variant="h6" sx={{ mb: 1 }}>Calculation details</Typography>
-        {selected ? <Stack spacing={1.5}>
-          <Chip label={selected.status} size="small" color={selected.status === 'Locked' ? 'success' : 'primary'} variant="outlined" sx={{ alignSelf: 'flex-start' }} />
-          <Box><Typography variant="caption" color="text.secondary">Reference ID</Typography><Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{selected.referenceId}</Typography></Box>
-          <Box><Typography variant="caption" color="text.secondary">Reference type</Typography><Typography variant="body2">{selected.referenceType === 'TRANSACTION' ? 'Transaction' : 'Transfer'}</Typography></Box>
-          <Box><Typography variant="caption" color="text.secondary">Fee currency</Typography><Typography variant="body2">{selected.feeCurrency}</Typography></Box>
-          <Box><Typography variant="caption" color="text.secondary">Configuration version</Typography><Typography variant="body2">{selected.configVersion}</Typography></Box>
+        {submitted && result.isSuccess && !result.isFetching && selected ? <Stack spacing={1.5}>
+          <Chip label={selected.status} size="small" variant="outlined" sx={{ alignSelf: 'flex-start' }} />
+          {[
+            ['Calculation ID', selected.feeCalculationId], ['Reference ID', selected.referenceId], ['Reference type', selected.referenceType],
+            ['Participant role', selected.participantRole ?? 'Not recorded'], ['Payer user ID', selected.payerUserId ?? 'Not recorded'],
+            ['Fee', `${selected.feeAmount} ${selected.feeCurrency}`], ['Net amount', selected.netAmount],
+            ['Total debit amount', selected.totalDebitAmount ?? 'Not recorded'], ['Configuration ID', selected.feeConfigId ?? 'Not recorded'],
+            ['Configuration version', selected.feeConfigVersion ?? 'Not recorded'],
+          ].map(([label, value]) => <Box key={label}><Typography variant="caption" color="text.secondary">{label}</Typography>
+            <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{value}</Typography></Box>)}
         </Stack> : <Typography variant="body2" color="text.secondary">Select a calculation to see its details.</Typography>}
       </Card>
     </Box>

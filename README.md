@@ -1,8 +1,8 @@
 # P2P Admin Dashboard
 
-A React and TypeScript dashboard for the P2P platform's operations team. Users
-and Wallets connect to the User and Wallet services for local development. Fees
-uses sample data; other feature screens remain navigation placeholders.
+A React and TypeScript dashboard for the P2P platform's operations team. Users,
+Wallets, and Fees connect to their services for local development. Other feature
+screens remain navigation placeholders.
 
 ## Getting started
 
@@ -19,11 +19,24 @@ the Users & Wallets pages. The services' own Compose files can be started with
 `docker compose up --build` from `../user-auth-api` and `../wallet-ledger-api`.
 Wallet's Compose configuration expects the User service on the host at port
 8081. Rebuild the images when the service code changes. The dashboard's local
-proxy defaults to User at `http://127.0.0.1:8081` and Wallet at
-`http://127.0.0.1:8082`. To change those destinations, set `USER_API_URL` and
-`WALLET_API_URL` in the environment or the dashboard's `.env.local`, then
-restart Vite. For example, a Wallet service started directly with its default
-application properties listens on 8080.
+proxy defaults to User at `http://127.0.0.1:8081`, Wallet at
+`http://127.0.0.1:8080`, and Fee Revenue at `http://127.0.0.1:8085`. Set
+`USER_API_URL`, `WALLET_API_URL`, and `FEE_API_URL` in the environment or the
+dashboard's `.env.local` to match the services you are running, then restart
+Vite. The Wallet Compose file publishes port 8082, so set
+`WALLET_API_URL=http://127.0.0.1:8082` when using that file.
+
+Fee Revenue also defaults to port 8080, so configure its `SERVER_PORT=8085`
+when running it alongside Wallet. Start it with a PostgreSQL datasource and
+the `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and
+`SPRING_DATASOURCE_PASSWORD` appropriate for that database. Rebuild or restart
+Fee Revenue after pulling the participant-history changes. Fee configuration
+reads are available without an admin ID. To create or activate fee rules, set
+`FEE_ADMIN_USER_ID` to a valid UUID for your local development actor in the
+dashboard's environment or `.env.local`, then restart Vite. Fee Revenue accepts
+this ID as a **placeholder**; it does not authenticate or authorize that actor.
+The local bridge also sets the placeholder history header. Neither header is
+production access control.
 
 Open the local URL printed by Vite. To check and build the application, run
 `npm run build`; run `npm run typecheck` for TypeScript checks alone, or
@@ -47,8 +60,8 @@ admin-dashboard/
 │   │   ├── transfers/
 │   │   ├── transactions/
 │   │   ├── offers/
-│   │   ├── fees/                # Sample fee configuration and history screens
-│   │   │   ├── data/            # In-memory mock configuration state
+│   │   ├── fees/                # Fee configuration and history screens
+│   │   │   ├── api/             # Fee service contracts and decimal handling
 │   │   │   └── pages/
 │   │   └── users-wallets/       # User and wallet feature
 │   │       ├── api/             # Service contracts and API calls
@@ -77,10 +90,20 @@ The **Offers** navigation group expands to **Offers** (`/offers`) and
 the offer management screens are planned for a later implementation.
 
 The **Fees** group includes **Fee configurations** (`/fees`), **Create fee**
-(`/fees/new`), and **Calculation history** (`/fees/history`). These are
-interactive mock screens using sample data; they do not call Fee Revenue or
-change real fee rules. New mock configurations exist only in memory and reset
-on refresh. Fee calculations in history are fictional samples.
+(`/fees/new`), and **Calculation history** (`/fees/history`). The list uses
+service-side filters and pagination. Creating a draft writes a real Fee Revenue
+record; activation can replace the active rule for the same fee type and
+currency. Review the activation details before proceeding. For exchange
+participant fees, history uses the transaction ID and **Exchange participant
+fees** reference type; participant IDs and roles are shown when recorded.
+Legacy or non-participant records may not include those fields.
+
+Fee configuration creation and activation do not have idempotency keys. If a
+response is lost, the dashboard retains the request in the current browser tab
+and asks the operator to inspect current configurations before another write.
+An activation must not be automatically repeated: another operator may have
+changed the active rule. Session storage must be available to perform these
+writes; closing the tab may discard its recovery information.
 
 On Users & Wallets, select a row to preview that user's details. **View** opens
 the full profile at `/users-wallets/:userId`. User records and wallets are
@@ -108,6 +131,7 @@ To run the service-contract tests using disposable Docker services and databases
 
 ```sh
 sh tests/integration/run.sh
+sh tests/integration-fees/run.sh
 ```
 
 The test runner creates an isolated Compose project and removes its containers
@@ -115,7 +139,7 @@ and volumes when finished. It does not use the services' normal databases.
 
 ## Data and security
 
-User records and balances are real service data; fee records are samples. The dashboard and these
+User records, balances, and fee configurations are real service data. The dashboard and these
 administrative/internal service endpoints currently have no authentication or
 authorization. The Vite development and preview servers bind to loopback and
 proxy only the routes used by this feature; this is a local development bridge,

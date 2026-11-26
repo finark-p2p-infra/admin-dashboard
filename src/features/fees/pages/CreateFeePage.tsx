@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
@@ -6,10 +6,11 @@ import AccountBalanceWalletOutlinedIcon from '@mui/icons-material/AccountBalance
 import ArrowOutwardRoundedIcon from '@mui/icons-material/ArrowOutwardRounded';
 import SouthWestRoundedIcon from '@mui/icons-material/SouthWestRounded';
 import {
-  Alert, Box, Button, Card, Chip, Divider, FormControl, FormControlLabel, FormLabel,
+  Alert, Box, Button, Card, Chip, CircularProgress, Divider, FormControl, FormControlLabel, FormLabel,
   MenuItem, Radio, RadioGroup, Stack, Step, StepLabel, Stepper, TextField, Typography,
 } from '@mui/material';
-import { useFeesMock } from '../data/FeeMockContext';
+import { createFeeConfig, uncertainFeeWrite } from '../api/feesApi';
+import type { NewFeeConfiguration } from '../api/feesApi';
 
 type FeeType = 'Transaction' | 'Transfer' | 'Withdrawal' | 'FX spread';
 type FeeMethod = 'Percentage' | 'Flat';
@@ -32,6 +33,7 @@ interface FormValues {
 type FormErrors = Partial<Record<'value' | 'minFee' | 'maxFee' | 'effectiveFrom' | 'effectiveTo', string>>;
 
 const steps = ['Fee details', 'Collection', 'Review'];
+const pendingFeeKey = 'p2p-admin.pending-fee-config.v1';
 const initialValues: FormValues = {
   type: 'Transaction', currency: 'CAD', method: 'Percentage', value: '', minFee: '', maxFee: '',
   collection: 'Send amount', feeCurrency: 'Sending currency', effectiveFrom: '', effectiveTo: '',
@@ -42,19 +44,47 @@ const collections: { value: Collection; description: string; icon: typeof ArrowO
   { value: 'Available wallet balance', description: 'Collect the fee from the participant’s available wallet balance.', icon: AccountBalanceWalletOutlinedIcon },
 ];
 
-/** Return whether a field contains a non-negative decimal value with at most four places. */
+/** Check decimals against the Fee service's NUMERIC(19,6) range. */
 function isDecimal(value: string): boolean {
-  return /^\d+(?:\.\d{1,4})?$/.test(value.trim());
+  const match = /^(\d+)(?:\.\d{1,6})?$/.exec(value.trim());
+  return Boolean(match && (match[1].replace(/^0+/, '') || '0').length <= 13);
+}
+
+/** Compare validated decimal strings exactly, without rounding large values in JavaScript. */
+function decimalGreaterThan(left: string, right: string): boolean {
+  const toUnits = (value: string) => {
+    const [whole, fraction = ''] = value.trim().split('.');
+    return BigInt(whole) * 1000000n + BigInt(fraction.padEnd(6, '0'));
+  };
+  return toUnits(left) > toUnits(right);
+}
+
+/** Summarize the saved command so an operator can find it after a reload. */
+function describePending(raw: string): string {
+  try {
+    const item = JSON.parse(raw) as Partial<NewFeeConfiguration>;
+    if (typeof item.type === 'string' && typeof item.currency === 'string' && typeof item.method === 'string'
+        && typeof item.value === 'string' && typeof item.effectiveFrom === 'string') {
+      return [
+        `Type: ${item.type}`, `Rule currency: ${item.currency}`, `Method: ${item.method}`, `Value: ${item.value}`,
+        `Minimum: ${item.minFee ?? 'not set'}`, `Maximum: ${item.maxFee ?? 'not set'}`,
+        `Collection: ${item.collection ?? 'not applicable'}`, `Fee currency: ${item.feeCurrency ?? 'not set'}`,
+        `Status: ${item.status ?? 'Draft'}`, `Effective from: ${item.effectiveFrom}`,
+        `Effective to: ${item.effectiveTo ?? 'not set'}`,
+      ].join(' · ');
+    }
+  } catch { /* An unreadable marker still blocks another write. */ }
+  return 'The saved request details are unavailable; check the configuration list carefully.';
 }
 
 /** Validate fee amounts, bounds, and the effective period before advancing or saving. */
 function validate(values: FormValues): FormErrors {
   const errors: FormErrors = {};
-  if (!isDecimal(values.value)) errors.value = 'Enter a non-negative amount, with up to four decimal places.';
-  else if (values.method === 'Percentage' && Number(values.value) > 100) errors.value = 'Percentage must not exceed 100.';
-  if (values.minFee && !isDecimal(values.minFee)) errors.minFee = 'Enter a non-negative amount with up to four decimal places.';
-  if (values.maxFee && !isDecimal(values.maxFee)) errors.maxFee = 'Enter a non-negative amount with up to four decimal places.';
-  if (values.minFee && values.maxFee && !errors.minFee && !errors.maxFee && Number(values.minFee) > Number(values.maxFee)) {
+  if (!isDecimal(values.value)) errors.value = 'Enter up to 13 whole digits and six decimal places.';
+  else if (values.method === 'Percentage' && decimalGreaterThan(values.value, '100')) errors.value = 'Percentage must not exceed 100.';
+  if (values.minFee && !isDecimal(values.minFee)) errors.minFee = 'Enter up to 13 whole digits and six decimal places.';
+  if (values.maxFee && !isDecimal(values.maxFee)) errors.maxFee = 'Enter up to 13 whole digits and six decimal places.';
+  if (values.minFee && values.maxFee && !errors.minFee && !errors.maxFee && decimalGreaterThan(values.minFee, values.maxFee)) {
     errors.maxFee = 'Maximum fee must be at least the minimum fee.';
   }
   const from = new Date(values.effectiveFrom).getTime();
@@ -67,14 +97,26 @@ function validate(values: FormValues): FormErrors {
   return errors;
 }
 
-/** Present a sample-only, three-step fee configuration form. */
+/** Create a draft fee rule, protecting against duplicate writes after an unknown result. */
 export default function CreateFeePage() {
   const navigate = useNavigate();
-  const { createConfig } = useFeesMock();
   const [step, setStep] = useState(0);
   const [values, setValues] = useState<FormValues>(initialValues);
   const [errors, setErrors] = useState<FormErrors>({});
   const [saveError, setSaveError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const [pending, setPending] = useState<string | null>(() => {
+    try { const raw = sessionStorage.getItem(pendingFeeKey); return raw === null ? null : raw || 'unavailable'; }
+    catch { return 'unavailable'; }
+  });
+
+  // A save may finish after the operator navigates elsewhere; do not redirect them back.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   /** Update one form field and remove its previous validation message. */
   function updateField<K extends keyof FormValues>(field: K, value: FormValues[K]) {
@@ -82,9 +124,10 @@ export default function CreateFeePage() {
     setErrors((current) => ({ ...current, [field]: undefined }));
   }
 
-  /** Advance only when the fee details are valid; never submit to a service. */
+  /** Advance only when the fee details are valid and no write needs reconciliation. */
   function handleContinue(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (savingRef.current || pending) return;
     if (step === 0) {
       const next = validate(values);
       setErrors(next);
@@ -93,23 +136,58 @@ export default function CreateFeePage() {
     setStep((current) => Math.min(current + 1, steps.length - 1));
   }
 
-  /** Save an in-memory draft and select it on the sample configuration list. */
-  function saveDraft() {
+  /** Persist a draft once; an uncertain result blocks repeat writes until manually checked. */
+  async function saveDraft() {
+    if (savingRef.current || pending) return;
     const next = validate(values);
     if (Object.keys(next).length) { setErrors(next); setStep(0); return; }
+    savingRef.current = true;
+    setSaving(true);
     setSaveError('');
+    const input: NewFeeConfiguration = {
+      type: values.type, currency: values.currency, method: values.method, value: values.value.trim(),
+      minFee: values.minFee.trim() || undefined, maxFee: values.maxFee.trim() || undefined,
+      collection: values.type === 'Transaction' ? values.collection : undefined,
+      feeCurrency: values.type === 'Transaction' ? values.feeCurrency : 'Sending currency', status: 'Draft',
+      effectiveFrom: new Date(values.effectiveFrom).toISOString(),
+      effectiveTo: values.effectiveTo ? new Date(values.effectiveTo).toISOString() : undefined,
+    };
     try {
-      const result = createConfig({
-        type: values.type, currency: values.currency, method: values.method, value: values.value.trim(),
-        minFee: values.minFee.trim() || undefined, maxFee: values.maxFee.trim() || undefined,
-        collection: values.collection, feeCurrency: values.feeCurrency, status: 'Draft',
-        effectiveFrom: new Date(values.effectiveFrom).toISOString(),
-        effectiveTo: values.effectiveTo ? new Date(values.effectiveTo).toISOString() : undefined,
-      });
-      navigate('/fees', { state: { createdFeeId: result.id } });
+      // There is no idempotency key for this endpoint; record the exact command before sending.
+      sessionStorage.setItem(pendingFeeKey, JSON.stringify(input));
     } catch {
-      setSaveError('The sample draft could not be saved. Please try again.');
+      setSaveError('Browser session storage is unavailable. Enable it before saving a fee so interrupted requests can be checked.');
+      savingRef.current = false;
+      setSaving(false);
+      return;
     }
+    try {
+      const result = await createFeeConfig(input);
+      sessionStorage.removeItem(pendingFeeKey);
+      if (mountedRef.current) navigate('/fees', { state: { createdFeeId: result.id, createdFeeType: result.type } });
+    } catch (cause) {
+      if (uncertainFeeWrite(cause)) {
+        if (mountedRef.current) {
+          setPending(JSON.stringify(input));
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+      } else {
+        try { sessionStorage.removeItem(pendingFeeKey); }
+        catch {
+          if (mountedRef.current) {
+            setPending(JSON.stringify(input));
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+        }
+        if (mountedRef.current) setSaveError(cause instanceof Error ? cause.message : 'The fee configuration could not be saved.');
+      }
+    } finally { savingRef.current = false; if (mountedRef.current) setSaving(false); }
+  }
+
+  /** Allow a new request only after the operator has checked the configuration list. */
+  function acknowledgePending() {
+    try { sessionStorage.removeItem(pendingFeeKey); setPending(null); setSaveError(''); }
+    catch { setSaveError('Browser session storage is unavailable. Enable it before continuing.'); }
   }
 
   /** Keep the fee-currency side consistent with the selected transaction collection source. */
@@ -127,7 +205,7 @@ export default function CreateFeePage() {
     ['Minimum fee', values.minFee ? `${values.minFee} (fee currency)` : 'Not set'],
     ['Maximum fee', values.maxFee ? `${values.maxFee} (fee currency)` : 'Not set'],
     ...(values.type === 'Transaction' ? [['Collection', values.collection]] : []),
-    ['Fee currency', values.feeCurrency],
+    ['Fee currency', values.type === 'Transaction' ? values.feeCurrency : 'Rule currency'],
     ['Effective from', values.effectiveFrom ? new Date(values.effectiveFrom).toLocaleString() : 'Not set'],
     ['Effective to', values.effectiveTo ? new Date(values.effectiveTo).toLocaleString() : 'No end date'],
   ];
@@ -136,14 +214,23 @@ export default function CreateFeePage() {
     <Box>
       <Button component={RouterLink} to="/fees" startIcon={<ArrowBackRoundedIcon />} sx={{ mb: 2, ml: -1 }}>Back to fee configurations</Button>
       <Typography component="h1" variant="h4" sx={{ mb: 0.75 }}>Create fee configuration</Typography>
-      <Typography color="text.secondary" sx={{ mb: 2 }}>Set up a fee rule and review it before saving a sample draft.</Typography>
-      <Alert severity="info" sx={{ mb: 3 }}>Sample data only. This draft is kept in memory and will not change the Fee service.</Alert>
+      <Typography color="text.secondary" sx={{ mb: 2 }}>Set up a fee rule and review it before saving a draft.</Typography>
+      {pending && <Alert severity="warning" sx={{ mb: 3 }}>
+        The previous fee creation result is unknown. Check the fee configurations for the intended rule before creating another.
+        <Typography variant="body2" sx={{ mt: 0.5, overflowWrap: 'anywhere' }}>{describePending(pending)}</Typography>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ mt: 1 }}>
+          <Button component={RouterLink} to="/fees" size="small">Check fee configurations</Button>
+          <Button size="small" onClick={acknowledgePending}>I checked the configurations</Button>
+        </Stack>
+      </Alert>}
+      {saveError && (pending || step !== 2) && <Alert severity="error" sx={{ mb: 3 }}>{saveError}</Alert>}
 
       <Stepper activeStep={step} alternativeLabel sx={{ mb: 3, maxWidth: 800, mx: 'auto', '& .MuiStepLabel-label': { fontSize: { xs: 12, sm: 14 } } }}>
         {steps.map((label) => <Step key={label}><StepLabel>{label}</StepLabel></Step>)}
       </Stepper>
 
       <Box component="form" noValidate onSubmit={handleContinue}>
+        <Box component="fieldset" disabled={saving || Boolean(pending)} sx={{ border: 0, p: 0, m: 0, minWidth: 0 }}>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1.6fr) minmax(300px, 1fr)' }, gap: 2.5, alignItems: 'start' }}>
           <Card variant="outlined" sx={{ p: { xs: 2.5, md: 3 }, minWidth: 0 }}>
             {step === 0 && <>
@@ -199,9 +286,9 @@ export default function CreateFeePage() {
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>Each participant pays their own separately calculated fee.</Typography>
               </> : <>
                 <Typography component="h2" variant="h6">Fee currency</Typography>
-                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>Choose which side supplies the fee currency for this rule.</Typography>
+                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>This rule uses its configured currency.</Typography>
               </>}
-              {(values.type !== 'Transaction' || values.collection === 'Available wallet balance') && <FormControl component="fieldset" sx={{ mt: 2.5 }}>
+              {values.type === 'Transaction' && values.collection === 'Available wallet balance' && <FormControl component="fieldset" sx={{ mt: 2.5 }}>
                 <FormLabel component="legend" sx={{ color: 'text.primary', fontWeight: 700 }}>Fee currency</FormLabel>
                 {values.type === 'Transaction' && <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
                   The receiving currency depends on the participant’s exchange.
@@ -214,11 +301,11 @@ export default function CreateFeePage() {
             </>}
 
             {step === 2 && <>
-              <Typography component="h2" variant="h6">Review sample draft</Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>Check the configuration before saving it to the sample list.</Typography>
+              <Typography component="h2" variant="h6">Review draft</Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>Check the configuration before saving it.</Typography>
               {values.type === 'Transaction' && <Alert severity="info" sx={{ mb: 2 }}>Each participant is charged separately. {values.collection === 'Send amount' ? 'The fee is added to the participant’s send debit.' : values.collection === 'Receive amount' ? 'The fee is deducted from the participant’s received amount.' : 'The available balance must cover the fee before settlement.'}</Alert>}
-              <Typography variant="body2" color="text.secondary">Saving creates a sample draft only. Nothing is sent to the Fee service.</Typography>
-              {saveError && <Alert severity="error" sx={{ mt: 2 }}>{saveError}</Alert>}
+              <Typography variant="body2" color="text.secondary">Saving creates a draft in the Fee service; it does not activate the rule.</Typography>
+              {saveError && !pending && <Alert severity="error" sx={{ mt: 2 }}>{saveError}</Alert>}
             </>}
           </Card>
 
@@ -226,7 +313,7 @@ export default function CreateFeePage() {
             <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1} sx={{ mb: 0.5 }}>
               <Typography component="h2" variant="h6">Rule summary</Typography><Chip size="small" label="Draft" />
             </Stack>
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>A preview of this sample configuration.</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>Review this configuration before saving.</Typography>
             <Divider />
             {summary.map(([label, text]) => <Stack key={label} direction="row" justifyContent="space-between" spacing={2} sx={{ py: 1.1, borderBottom: '1px solid', borderColor: 'divider' }}>
               <Typography variant="body2" color="text.secondary">{label}</Typography><Typography variant="body2" fontWeight={650} sx={{ textAlign: 'right', overflowWrap: 'anywhere' }}>{text}</Typography>
@@ -236,8 +323,12 @@ export default function CreateFeePage() {
 
         <Stack direction="row" justifyContent="space-between" spacing={2} sx={{ mt: 3 }}>
           {step === 0 ? <Button component={RouterLink} to="/fees">Cancel</Button> : <Button onClick={() => setStep((current) => current - 1)}>Back</Button>}
-          {step < 2 ? <Button type="submit" variant="contained">Continue</Button> : <Button variant="contained" onClick={saveDraft}>Save sample draft</Button>}
+          {step < 2 ? <Button type="submit" variant="contained">Continue</Button> : <Button variant="contained" disabled={saving || Boolean(pending)}
+            sx={saving ? { '&.Mui-disabled': { bgcolor: 'primary.main', color: 'primary.contrastText' } } : undefined}
+            startIcon={saving ? <CircularProgress size={16} color="inherit" aria-hidden="true" /> : undefined}
+            onClick={() => void saveDraft()}>{saving ? <span role="status" aria-live="polite">Saving…</span> : 'Save draft'}</Button>}
         </Stack>
+        </Box>
       </Box>
     </Box>
   );
