@@ -1,8 +1,8 @@
 # P2P Admin Dashboard
 
 A React and TypeScript dashboard for the P2P platform's operations team. Users,
-Wallets, and Fees connect to their services for local development. Other feature
-screens remain navigation placeholders.
+Wallets, and Fees connect to their services for local development. Offers uses
+sample data for UI previews. Other feature screens remain navigation placeholders.
 
 ## Getting started
 
@@ -59,7 +59,8 @@ admin-dashboard/
 │   │   ├── deposits/
 │   │   ├── transfers/
 │   │   ├── transactions/
-│   │   ├── offers/
+│   │   ├── offers/              # Sample offer management screens
+│   │   │   └── pages/
 │   │   ├── fees/                # Fee configuration and history screens
 │   │   │   ├── api/             # Fee service contracts and decimal handling
 │   │   │   └── pages/
@@ -86,8 +87,9 @@ page title. Replace that route with the feature's page when implementing it.
 The root route opens `/users-wallets`.
 
 The **Offers** navigation group expands to **Offers** (`/offers`) and
-**Create Offers** (`/offers/new`). Both pages currently display placeholders;
-the offer management screens are planned for a later implementation.
+**Create Offers** (`/offers/new`). These screens use illustrative sample data
+and do not call the Offer service or save changes. API integration will be added
+later.
 
 The **Fees** group includes **Fee configurations** (`/fees`), **Create fee**
 (`/fees/new`), and **Calculation history** (`/fees/history`). The list uses

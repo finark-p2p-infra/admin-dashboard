@@ -6,6 +6,8 @@ import CreateUserContainer from '../features/users-wallets/pages/CreateUserConta
 import FeeConfigurationsPage from '../features/fees/pages/FeeConfigurationsPage';
 import CreateFeePage from '../features/fees/pages/CreateFeePage';
 import FeeCalculationHistoryPage from '../features/fees/pages/FeeCalculationHistoryPage';
+import OffersPage from '../features/offers/pages/OffersPage';
+import CreateOfferPage from '../features/offers/pages/CreateOfferPage';
 import PlaceholderPage from '../shared/components/PlaceholderPage';
 
 /** Define the dashboard routes and their shared administrative layout. */
@@ -18,8 +20,8 @@ export function AppRoutes() {
         <Route path="deposits" element={<PlaceholderPage title="Deposits" />} />
         <Route path="transfers" element={<PlaceholderPage title="Transfers" />} />
         <Route path="transactions" element={<PlaceholderPage title="Transactions" />} />
-        <Route path="offers" element={<PlaceholderPage title="Offers" />} />
-        <Route path="offers/new" element={<PlaceholderPage title="Create Offers" />} />
+        <Route path="offers" element={<OffersPage />} />
+        <Route path="offers/new" element={<CreateOfferPage />} />
         <Route path="fees" element={<FeeConfigurationsPage />} />
         <Route path="fees/new" element={<CreateFeePage />} />
         <Route path="fees/history" element={<FeeCalculationHistoryPage />} />
