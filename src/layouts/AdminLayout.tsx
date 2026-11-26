@@ -128,6 +128,8 @@ export default function AdminLayout() {
   const offersActive = pathname === '/offers' || pathname.startsWith('/offers/');
   const createOfferActive = pathname === '/offers/new';
   const [offersOpen, setOffersOpen] = useState(offersActive);
+  const feesActive = pathname === '/fees' || pathname.startsWith('/fees/');
+  const [feesOpen, setFeesOpen] = useState(feesActive);
 
   useEffect(() => {
     if (usersActive) setUsersOpen(true);
@@ -136,6 +138,10 @@ export default function AdminLayout() {
   useEffect(() => {
     if (offersActive) setOffersOpen(true);
   }, [pathname, offersActive]);
+
+  useEffect(() => {
+    if (feesActive) setFeesOpen(true);
+  }, [pathname, feesActive]);
 
   const sidebar = (
     <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: '#101a39', color: '#fff' }}>
@@ -152,7 +158,7 @@ export default function AdminLayout() {
       <Typography sx={{ px: 3, pt: 3, pb: 1, color: '#8793b0', fontSize: 10, fontWeight: 700, letterSpacing: '0.12em' }}>
         WORKSPACE
       </Typography>
-      <Box component="nav" aria-label="Main navigation" sx={{ px: 1.5 }}>
+      <Box component="nav" aria-label="Main navigation" sx={{ px: 1.5, flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
         <List disablePadding>
           {navigation.map((item) => item.path === '/offers' ? (
             <NavigationGroup
@@ -161,6 +167,16 @@ export default function AdminLayout() {
               items={[
                 { label: 'Offers', path: '/offers', selected: offersActive && !createOfferActive },
                 { label: 'Create Offers', path: '/offers/new', selected: createOfferActive },
+              ]}
+            />
+          ) : item.path === '/fees' ? (
+            <NavigationGroup
+              key={item.path} label="Fees" icon={item.icon} active={feesActive} open={feesOpen}
+              onToggle={() => setFeesOpen((open) => !open)} onNavigate={() => setMenuOpen(false)}
+              items={[
+                { label: 'Fee configurations', path: '/fees', selected: pathname === '/fees' },
+                { label: 'Create fee', path: '/fees/new', selected: pathname === '/fees/new' },
+                { label: 'Calculation history', path: '/fees/history', selected: pathname === '/fees/history' },
               ]}
             />
           ) : (
@@ -199,7 +215,7 @@ export default function AdminLayout() {
           />
         </List>
       </Box>
-      <Box sx={{ mt: 'auto', px: 3, pb: 3 }}>
+      <Box sx={{ flexShrink: 0, px: 3, pb: 3 }}>
         <Divider sx={{ mb: 2, borderColor: 'rgba(255,255,255,0.08)' }} />
         <Typography sx={{ fontSize: 11, color: '#8793b0' }}>P2P Operations</Typography>
       </Box>

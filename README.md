@@ -1,8 +1,8 @@
 # P2P Admin Dashboard
 
 A React and TypeScript dashboard for the P2P platform's operations team. Users
-and Wallets connect to the User and Wallet services for local development. The
-other feature screens remain navigation placeholders.
+and Wallets connect to the User and Wallet services for local development. Fees
+uses sample data; other feature screens remain navigation placeholders.
 
 ## Getting started
 
@@ -47,7 +47,9 @@ admin-dashboard/
 │   │   ├── transfers/
 │   │   ├── transactions/
 │   │   ├── offers/
-│   │   ├── fees/
+│   │   ├── fees/                # Sample fee configuration and history screens
+│   │   │   ├── data/            # In-memory mock configuration state
+│   │   │   └── pages/
 │   │   └── users-wallets/       # User and wallet feature
 │   │       ├── api/             # Service contracts and API calls
 │   │       ├── components/
@@ -73,6 +75,12 @@ The root route opens `/users-wallets`.
 The **Offers** navigation group expands to **Offers** (`/offers`) and
 **Create Offers** (`/offers/new`). Both pages currently display placeholders;
 the offer management screens are planned for a later implementation.
+
+The **Fees** group includes **Fee configurations** (`/fees`), **Create fee**
+(`/fees/new`), and **Calculation history** (`/fees/history`). These are
+interactive mock screens using sample data; they do not call Fee Revenue or
+change real fee rules. New mock configurations exist only in memory and reset
+on refresh. Fee calculations in history are fictional samples.
 
 On Users & Wallets, select a row to preview that user's details. **View** opens
 the full profile at `/users-wallets/:userId`. User records and wallets are
@@ -107,7 +115,7 @@ and volumes when finished. It does not use the services' normal databases.
 
 ## Data and security
 
-User records and balances are real service data. The dashboard and these
+User records and balances are real service data; fee records are samples. The dashboard and these
 administrative/internal service endpoints currently have no authentication or
 authorization. The Vite development and preview servers bind to loopback and
 proxy only the routes used by this feature; this is a local development bridge,
