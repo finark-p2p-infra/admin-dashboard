@@ -12,14 +12,18 @@ interface CreateWalletDialogProps {
   open: boolean;
   onClose: () => void;
   onCreate: (currencies: WalletCurrency[]) => void | Promise<void>;
+  availableCurrencies: WalletCurrency[];
   isSubmitting?: boolean;
   error?: ReactNode;
   userName?: string;
 }
 
 export default function CreateWalletDialog({
-  open, onClose, onCreate, isSubmitting = false, error, userName,
+  open, onClose, onCreate, availableCurrencies, isSubmitting = false, error, userName,
 }: CreateWalletDialogProps) {
+  const options = [...new Set(availableCurrencies)];
+  // Avoid resetting a user's selection merely because the parent re-rendered.
+  const optionsKey = options.join('|');
   const [currencies, setCurrencies] = useState<WalletCurrency[]>([]);
   const [selectionError, setSelectionError] = useState(false);
   const [unexpectedError, setUnexpectedError] = useState(false);
@@ -33,7 +37,7 @@ export default function CreateWalletDialog({
       setSelectionError(false);
       setUnexpectedError(false);
     }
-  }, [open]);
+  }, [open, optionsKey]);
 
   function toggleCurrency(currency: WalletCurrency, checked: boolean) {
     setCurrencies((current) => checked
@@ -45,7 +49,7 @@ export default function CreateWalletDialog({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (currencies.length === 0) {
+    if (currencies.length === 0 || currencies.some((currency) => !options.includes(currency))) {
       setSelectionError(true);
       return;
     }
@@ -76,28 +80,32 @@ export default function CreateWalletDialog({
           {unexpectedError && <Alert severity="error" sx={{ mb: 2 }} role="alert">
             Unable to create sample wallets. Please try again.
           </Alert>}
-          <FormControl component="fieldset" error={selectionError} disabled={isSubmitting}
-            aria-describedby={selectionError ? `${instructionsId} ${errorId}` : instructionsId}>
-            <FormLabel component="legend" sx={{ color: 'text.primary', fontWeight: 650, p: 0 }}>
-              Wallet currencies
-            </FormLabel>
-            <FormHelperText id={instructionsId} sx={{ mx: 0 }}>
-              Select at least one currency. Each wallet starts with a zero balance.
-            </FormHelperText>
-            <FormGroup row>
-              <FormControlLabel label="CAD" control={<Checkbox checked={currencies.includes('CAD')}
-                onChange={(event) => toggleCurrency('CAD', event.target.checked)} />} />
-              <FormControlLabel label="NGN" control={<Checkbox checked={currencies.includes('NGN')}
-                onChange={(event) => toggleCurrency('NGN', event.target.checked)} />} />
-            </FormGroup>
-            {selectionError && <FormHelperText id={errorId} sx={{ mx: 0 }}>
-              Select at least one currency.
-            </FormHelperText>}
-          </FormControl>
+          {options.length === 0 ? (
+            <Typography color="text.secondary">This user already has wallets for all available sample currencies.</Typography>
+          ) : (
+            <FormControl component="fieldset" error={selectionError} disabled={isSubmitting}
+              aria-describedby={selectionError ? `${instructionsId} ${errorId}` : instructionsId}>
+              <FormLabel component="legend" sx={{ color: 'text.primary', fontWeight: 650, p: 0 }}>
+                Wallet currencies
+              </FormLabel>
+              <FormHelperText id={instructionsId} sx={{ mx: 0 }}>
+                Select at least one currency. Each wallet starts with a zero balance.
+              </FormHelperText>
+              <FormGroup row>
+                {options.map((currency) => (
+                  <FormControlLabel key={currency} label={currency} control={<Checkbox checked={currencies.includes(currency)}
+                    onChange={(event) => toggleCurrency(currency, event.target.checked)} />} />
+                ))}
+              </FormGroup>
+              {selectionError && <FormHelperText id={errorId} sx={{ mx: 0 }}>
+                Select at least one available currency.
+              </FormHelperText>}
+            </FormControl>
+          )}
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2.5 }}>
           <Button onClick={onClose} disabled={isSubmitting}>Cancel</Button>
-          <Button type="submit" variant="contained" disabled={isSubmitting}>
+          <Button type="submit" variant="contained" disabled={isSubmitting || options.length === 0}>
             {isSubmitting ? 'Creating…' : 'Create sample wallets'}
           </Button>
         </DialogActions>

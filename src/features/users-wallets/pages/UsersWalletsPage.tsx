@@ -77,16 +77,16 @@ function UserDetails({ user }: { user: UserRecord }) {
       </Box>
 
       <Divider />
-      <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 2.5, mb: 1.75 }}>
-        <AccountBalanceWalletOutlinedIcon sx={{ fontSize: 20, color: 'text.secondary' }} />
-        <Typography variant="subtitle1" fontWeight={700}>Wallet balances</Typography>
+      <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} sx={{ mt: 2.5, mb: 1.75 }}>
+        <Stack direction="row" spacing={1} alignItems="center">
+          <AccountBalanceWalletOutlinedIcon sx={{ fontSize: 20, color: 'text.secondary' }} />
+          <Typography variant="subtitle1" fontWeight={700}>Wallet balances</Typography>
+        </Stack>
+        <CreateSampleWallets key={user.id} user={user} />
       </Stack>
       <Stack spacing={1.25}>
         {user.wallets.length === 0 && (
-          <Stack spacing={1.5} alignItems="flex-start">
-            <Typography variant="body2" color="text.secondary">No sample wallets for this user.</Typography>
-            <CreateSampleWallets key={user.id} user={user} />
-          </Stack>
+          <Typography variant="body2" color="text.secondary">No sample wallets for this user.</Typography>
         )}
         {user.wallets.map((wallet) => (
           <Box key={wallet.currency} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 1.75 }}>

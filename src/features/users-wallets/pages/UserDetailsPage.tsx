@@ -99,15 +99,15 @@ export default function UserDetailsPage() {
         </Card>
 
         <Card variant="outlined" component="section" aria-labelledby="wallets-heading" sx={{ p: { xs: 2.5, md: 3 } }}>
-          <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 2.5 }}>
-            <AccountBalanceWalletOutlinedIcon sx={{ color: 'text.secondary', fontSize: 21 }} />
-            <Typography id="wallets-heading" variant="h6" component="h2">Wallet balances</Typography>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} sx={{ mb: 2.5 }}>
+            <Stack direction="row" spacing={1} alignItems="center">
+              <AccountBalanceWalletOutlinedIcon sx={{ color: 'text.secondary', fontSize: 21 }} />
+              <Typography id="wallets-heading" variant="h6" component="h2">Wallet balances</Typography>
+            </Stack>
+            <CreateSampleWallets key={user.id} user={user} />
           </Stack>
           {user.wallets.length === 0 ? (
-            <Stack spacing={1.5} alignItems="flex-start">
-              <Typography variant="body2" color="text.secondary">No wallets in the sample data.</Typography>
-              <CreateSampleWallets key={user.id} user={user} />
-            </Stack>
+            <Typography variant="body2" color="text.secondary">No wallets in the sample data.</Typography>
           ) : (
             <Stack spacing={1.5}>
               {user.wallets.map((wallet) => (
