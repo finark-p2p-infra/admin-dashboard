@@ -12,6 +12,7 @@ import {
   TableHead, TableRow, TextField, Typography,
 } from '@mui/material';
 import { useSampleUsers } from '../data/SampleUsersContext';
+import WalletActions from '../components/WalletActions';
 import type { UserActivity, UserRecord, UserStatus } from '../types';
 
 type StatusFilter = 'All' | UserStatus;
@@ -79,7 +80,10 @@ function UserDetails({ user }: { user: UserRecord }) {
         )}
         {user.wallets.map((wallet) => (
           <Box key={wallet.currency} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 1.75 }}>
-            <Typography variant="body2" fontWeight={700} sx={{ mb: 1 }}>{wallet.currency} wallet</Typography>
+            <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} sx={{ mb: 1 }}>
+              <Typography variant="body2" fontWeight={700}>{wallet.currency} wallet</Typography>
+              <WalletActions currency={wallet.currency} />
+            </Stack>
             <Stack direction="row" justifyContent="space-between" spacing={1}>
               <Typography variant="body2" color="text.secondary">Available</Typography>
               <Typography variant="body2" fontWeight={650}>{wallet.available} {wallet.currency}</Typography>

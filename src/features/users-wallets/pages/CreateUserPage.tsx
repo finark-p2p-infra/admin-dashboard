@@ -152,13 +152,13 @@ export default function CreateUserPage({ onSubmit, isSubmitting = false, error, 
             {values.createWallet && (
               <Box sx={{ mt: 2, p: 2, bgcolor: '#f8f9fc', border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
                 <FormControl component="fieldset" error={Boolean(errors.currencies)} disabled={isSubmitting}>
-                  <FormLabel component="legend" sx={{ color: 'text.primary', fontWeight: 650 }}>Wallet currencies</FormLabel>
-                  <FormHelperText>Select at least one currency. A separate wallet is created for each selection.</FormHelperText>
+                  <FormLabel component="legend" sx={{ color: 'text.primary', fontWeight: 650, p: 0 }}>Wallet currencies</FormLabel>
+                  <FormHelperText sx={{ mx: 0 }}>Select at least one currency. A separate wallet is created for each selection.</FormHelperText>
                   <FormGroup row>
                     <FormControlLabel control={<Checkbox checked={values.currencies.includes('CAD')} onChange={(e) => updateCurrency('CAD', e.target.checked)} />} label="CAD" />
                     <FormControlLabel control={<Checkbox checked={values.currencies.includes('NGN')} onChange={(e) => updateCurrency('NGN', e.target.checked)} />} label="NGN" />
                   </FormGroup>
-                  {errors.currencies && <FormHelperText>{errors.currencies}</FormHelperText>}
+                  {errors.currencies && <FormHelperText sx={{ mx: 0 }}>{errors.currencies}</FormHelperText>}
                 </FormControl>
               </Box>
             )}

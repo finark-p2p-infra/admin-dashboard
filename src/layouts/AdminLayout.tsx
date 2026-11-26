@@ -115,7 +115,7 @@ export default function AdminLayout() {
             {usersOpen ? <ExpandLessRounded /> : <ExpandMoreRounded />}
           </ListItemButton>
           <Collapse in={usersOpen} timeout="auto" unmountOnExit>
-            <List disablePadding>
+            <List disablePadding sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, pt: 0.5, pb: 0.5 }}>
               {[
                 { label: 'Users list', path: '/users-wallets', selected: usersActive && !createActive },
                 { label: 'Create user', path: '/users-wallets/new', selected: createActive },

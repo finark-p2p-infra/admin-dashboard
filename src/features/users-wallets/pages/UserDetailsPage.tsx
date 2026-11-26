@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
 import AccountBalanceWalletOutlinedIcon from '@mui/icons-material/AccountBalanceWalletOutlined';
 import {
@@ -7,12 +7,15 @@ import {
 } from '@mui/material';
 import { Link as RouterLink, useLocation, useParams } from 'react-router-dom';
 import { useSampleUsers } from '../data/SampleUsersContext';
+import UpdateProfileDialog from '../components/UpdateProfileDialog';
+import WalletActions from '../components/WalletActions';
 
 const initials = (name: string) => name.split(' ').map((part) => part[0]).join('');
 
 export default function UserDetailsPage() {
   const { userId } = useParams<{ userId: string }>();
   const location = useLocation();
+  const [updateOpen, setUpdateOpen] = useState(false);
   const { users, storageError } = useSampleUsers();
   const user = users.find((record) => record.id === userId);
 
@@ -60,7 +63,11 @@ export default function UserDetailsPage() {
 
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) minmax(0, 1fr)' }, gap: 2.5 }}>
         <Card variant="outlined" component="section" aria-labelledby="profile-heading" sx={{ p: { xs: 2.5, md: 3 } }}>
-          <Typography id="profile-heading" variant="h6" component="h2">Profile</Typography>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
+            <Typography id="profile-heading" variant="h6" component="h2">Profile</Typography>
+            <Button variant="outlined" size="small" onClick={() => setUpdateOpen(true)}>Update</Button>
+          </Stack>
+          <UpdateProfileDialog open={updateOpen} onClose={() => setUpdateOpen(false)} user={user} />
           <Stack direction="row" spacing={2} alignItems="center" sx={{ my: 2.5 }}>
             <Avatar sx={{ width: 52, height: 52, bgcolor: '#e9e8ff', color: '#5144bf', fontWeight: 700 }}>
               {initials(user.name)}
@@ -96,7 +103,10 @@ export default function UserDetailsPage() {
             <Stack spacing={1.5}>
               {user.wallets.map((wallet) => (
                 <Box key={wallet.currency} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 2 }}>
-                  <Typography fontWeight={700} sx={{ mb: 1.5 }}>{wallet.currency} wallet</Typography>
+                  <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} sx={{ mb: 1.5 }}>
+                    <Typography fontWeight={700}>{wallet.currency} wallet</Typography>
+                    <WalletActions currency={wallet.currency} />
+                  </Stack>
                   <Stack direction="row" justifyContent="space-between" spacing={2}>
                     <Typography variant="body2" color="text.secondary">Available</Typography>
                     <Typography variant="body2" fontWeight={650}>{wallet.available} {wallet.currency}</Typography>
