@@ -1,0 +1,225 @@
+import { useMemo, useState } from 'react';
+import AccountBalanceWalletOutlinedIcon from '@mui/icons-material/AccountBalanceWalletOutlined';
+import ArrowDownwardRoundedIcon from '@mui/icons-material/ArrowDownwardRounded';
+import ArrowOutwardRoundedIcon from '@mui/icons-material/ArrowOutwardRounded';
+import CompareArrowsRoundedIcon from '@mui/icons-material/CompareArrowsRounded';
+import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
+import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
+import {
+  Alert, Avatar, Box, Button, Card, Chip, Divider, FormControl, InputAdornment,
+  InputLabel, MenuItem, Select, Stack, Table, TableBody, TableCell, TableContainer,
+  TableHead, TableRow, TextField, Typography,
+} from '@mui/material';
+import { sampleUsers } from '../data/sampleUsers';
+import type { UserActivity, UserRecord, UserStatus } from '../types';
+
+type StatusFilter = 'All' | UserStatus;
+
+const initials = (name: string) => name.split(' ').map((part) => part[0]).join('');
+
+function UserStatusChip({ status }: { status: UserStatus }) {
+  return (
+    <Chip
+      label={status}
+      size="small"
+      sx={{
+        fontWeight: 650,
+        color: status === 'Active' ? '#087a5b' : '#a24d21',
+        bgcolor: status === 'Active' ? '#e5f6ee' : '#fff2e6',
+      }}
+    />
+  );
+}
+
+function ActivityIcon({ kind }: { kind: UserActivity['kind'] }) {
+  const icon = kind === 'deposit' ? <ArrowDownwardRoundedIcon fontSize="small" />
+    : kind === 'exchange' ? <CompareArrowsRoundedIcon fontSize="small" />
+      : <ArrowOutwardRoundedIcon fontSize="small" />;
+  return (
+    <Box sx={{ width: 36, height: 36, flexShrink: 0, display: 'grid', placeItems: 'center',
+      borderRadius: '10px', color: '#5144bf', bgcolor: '#f0efff' }} aria-hidden="true">
+      {icon}
+    </Box>
+  );
+}
+
+function UserDetails({ user }: { user: UserRecord }) {
+  return (
+    <Card component="aside" variant="outlined" sx={{ p: { xs: 2.5, md: 3 }, height: 'fit-content' }} aria-label="Selected user details">
+      <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
+        <Typography variant="h6" fontWeight={700}>User details</Typography>
+        <UserStatusChip status={user.status} />
+      </Stack>
+
+      <Stack direction="row" spacing={1.75} alignItems="center" sx={{ mt: 2.5, mb: 2.5 }}>
+        <Avatar sx={{ width: 48, height: 48, bgcolor: '#e9e8ff', color: '#5144bf', fontWeight: 700 }}>
+          {initials(user.name)}
+        </Avatar>
+        <Box sx={{ minWidth: 0 }}>
+          <Typography fontWeight={700}>{user.name}</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{user.email}</Typography>
+        </Box>
+      </Stack>
+      <Box sx={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 1.25, mb: 2.5 }}>
+        <Typography variant="body2" color="text.secondary">User ID</Typography>
+        <Typography variant="body2" fontWeight={600}>{user.id}</Typography>
+        <Typography variant="body2" color="text.secondary">Joined</Typography>
+        <Typography variant="body2" fontWeight={600}>{user.joined}</Typography>
+      </Box>
+
+      <Divider />
+      <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 2.5, mb: 1.75 }}>
+        <AccountBalanceWalletOutlinedIcon sx={{ fontSize: 20, color: 'text.secondary' }} />
+        <Typography variant="subtitle1" fontWeight={700}>Wallet balances</Typography>
+      </Stack>
+      <Stack spacing={1.25}>
+        {user.wallets.map((wallet) => (
+          <Box key={wallet.currency} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 1.75 }}>
+            <Typography variant="body2" fontWeight={700} sx={{ mb: 1 }}>{wallet.currency} wallet</Typography>
+            <Stack direction="row" justifyContent="space-between" spacing={1}>
+              <Typography variant="body2" color="text.secondary">Available</Typography>
+              <Typography variant="body2" fontWeight={650}>{wallet.available} {wallet.currency}</Typography>
+            </Stack>
+            <Stack direction="row" justifyContent="space-between" spacing={1} sx={{ mt: 0.5 }}>
+              <Typography variant="body2" color="text.secondary">Reserved</Typography>
+              <Typography variant="body2" fontWeight={600}>{wallet.reserved} {wallet.currency}</Typography>
+            </Stack>
+          </Box>
+        ))}
+      </Stack>
+
+      <Divider sx={{ mt: 2.5 }} />
+      <Typography variant="subtitle1" fontWeight={700} sx={{ mt: 2.5, mb: 1.75 }}>Recent activity</Typography>
+      {user.activity.length === 0 ? (
+        <Typography variant="body2" color="text.secondary">No recent activity in the sample data.</Typography>
+      ) : (
+        <Stack spacing={2}>
+          {user.activity.map((item) => (
+            <Stack key={item.id} direction="row" spacing={1.25} alignItems="flex-start">
+              <ActivityIcon kind={item.kind} />
+              <Box sx={{ minWidth: 0, flex: 1 }}>
+                <Typography variant="body2" fontWeight={650}>{item.title}</Typography>
+                <Typography variant="caption" color="text.secondary">{item.id} · {item.date}</Typography>
+                <Typography variant="caption" display="block" color="text.secondary">{item.status}</Typography>
+              </Box>
+              <Typography variant="body2" fontWeight={650} sx={{ whiteSpace: 'nowrap' }}>{item.amount}</Typography>
+            </Stack>
+          ))}
+        </Stack>
+      )}
+    </Card>
+  );
+}
+
+export default function UsersWalletsPage() {
+  const [search, setSearch] = useState('');
+  const [status, setStatus] = useState<StatusFilter>('All');
+  const [selectedId, setSelectedId] = useState(sampleUsers[0].id);
+
+  const visibleUsers = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return sampleUsers.filter((user) =>
+      (status === 'All' || user.status === status)
+      && [user.name, user.email, user.id].some((value) => value.toLowerCase().includes(query)),
+    );
+  }, [search, status]);
+  const selectedUser = visibleUsers.find((user) => user.id === selectedId) ?? visibleUsers[0];
+
+  return (
+    <Box>
+      <Box sx={{ mb: 3 }}>
+        <Typography variant="h4" component="h1" fontWeight={750} sx={{ letterSpacing: '-0.035em', mb: 0.75 }}>
+          Users &amp; wallets
+        </Typography>
+        <Typography color="text.secondary">Find a user and review their wallet balances and activity.</Typography>
+      </Box>
+
+      <Alert severity="info" icon={<InfoOutlinedIcon fontSize="inherit" />} sx={{ mb: 3 }}>
+        Sample data for the dashboard preview. This page is not connected to your APIs yet.
+      </Alert>
+
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) 360px' },
+        alignItems: 'start', gap: 2.5 }}>
+        <Card variant="outlined" sx={{ minWidth: 0 }}>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} justifyContent="space-between"
+            alignItems={{ xs: 'stretch', sm: 'center' }} sx={{ p: { xs: 2, md: 2.5 } }}>
+            <Box>
+              <Typography variant="h6" fontWeight={700}>All users</Typography>
+              <Typography variant="body2" color="text.secondary">Browse sample accounts</Typography>
+            </Box>
+            <Chip size="small" label="Sample search" variant="outlined" sx={{ alignSelf: { xs: 'flex-start', sm: 'center' } }} />
+          </Stack>
+          <Divider />
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} sx={{ p: { xs: 2, md: 2.5 } }}>
+            <TextField
+              fullWidth size="small" value={search} onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search by name, email or user ID"
+              slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchRoundedIcon color="action" /></InputAdornment> },
+                htmlInput: { 'aria-label': 'Search users by name, email or user ID' } }}
+            />
+            <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 150 } }}>
+              <InputLabel id="user-status-filter-label">Status</InputLabel>
+              <Select labelId="user-status-filter-label" value={status} label="Status"
+                onChange={(event) => setStatus(event.target.value as StatusFilter)}>
+                <MenuItem value="All">All statuses</MenuItem>
+                <MenuItem value="Active">Active</MenuItem>
+                <MenuItem value="Suspended">Suspended</MenuItem>
+              </Select>
+            </FormControl>
+          </Stack>
+
+          <TableContainer>
+            <Table aria-label="Users" sx={{ minWidth: { xs: 600, lg: 0 } }}>
+              <TableHead>
+                <TableRow sx={{ bgcolor: '#f8f9fc' }}>
+                  <TableCell>User</TableCell><TableCell>Status</TableCell><TableCell>Joined</TableCell><TableCell align="right">Action</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {visibleUsers.map((user) => (
+                  <TableRow key={user.id} selected={selectedUser?.id === user.id} hover>
+                    <TableCell>
+                      <Stack direction="row" spacing={1.5} alignItems="center">
+                        <Avatar sx={{ width: 38, height: 38, bgcolor: '#efeffb', color: '#5144bf', fontSize: 13, fontWeight: 700 }}>
+                          {initials(user.name)}
+                        </Avatar>
+                        <Box>
+                          <Typography variant="body2" fontWeight={700}>{user.name}</Typography>
+                          <Typography variant="caption" color="text.secondary">{user.email}</Typography>
+                        </Box>
+                      </Stack>
+                    </TableCell>
+                    <TableCell><UserStatusChip status={user.status} /></TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>{user.joined}</TableCell>
+                    <TableCell align="right">
+                      <Button size="small" onClick={() => setSelectedId(user.id)}
+                        aria-label={`View details for ${user.name}`} aria-pressed={selectedUser?.id === user.id}>
+                        View
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {visibleUsers.length === 0 && (
+                  <TableRow><TableCell colSpan={4} align="center" sx={{ py: 5 }}>
+                    <Typography fontWeight={600}>No users found</Typography>
+                    <Typography variant="body2" color="text.secondary">Try a different search or status.</Typography>
+                  </TableCell></TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
+          <Typography variant="body2" color="text.secondary" sx={{ p: 2.5 }} aria-live="polite">
+            Showing {visibleUsers.length} of {sampleUsers.length} sample users
+          </Typography>
+        </Card>
+
+        {selectedUser ? <UserDetails user={selectedUser} /> : (
+          <Card variant="outlined" sx={{ p: 3 }}>
+            <Typography variant="h6" fontWeight={700}>User details</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Select a user to see their details.</Typography>
+          </Card>
+        )}
+      </Box>
+    </Box>
+  );
+}
