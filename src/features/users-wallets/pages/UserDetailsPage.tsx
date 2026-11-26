@@ -9,6 +9,7 @@ import { Link as RouterLink, useLocation, useParams } from 'react-router-dom';
 import { useSampleUsers } from '../data/SampleUsersContext';
 import UpdateProfileDialog from '../components/UpdateProfileDialog';
 import WalletActions from '../components/WalletActions';
+import CreateSampleWallets from '../components/CreateSampleWallets';
 
 const initials = (name: string) => name.split(' ').map((part) => part[0]).join('');
 
@@ -103,7 +104,10 @@ export default function UserDetailsPage() {
             <Typography id="wallets-heading" variant="h6" component="h2">Wallet balances</Typography>
           </Stack>
           {user.wallets.length === 0 ? (
-            <Typography variant="body2" color="text.secondary">No wallets in the sample data.</Typography>
+            <Stack spacing={1.5} alignItems="flex-start">
+              <Typography variant="body2" color="text.secondary">No wallets in the sample data.</Typography>
+              <CreateSampleWallets key={user.id} user={user} />
+            </Stack>
           ) : (
             <Stack spacing={1.5}>
               {user.wallets.map((wallet) => (

@@ -69,6 +69,9 @@ Use **Users & wallets → Create user** to add a sample user, optionally with CA
 and/or NGN sample wallets. New sample records are stored in this browser and
 appear in the list and detail views after a refresh. They are not sent to the
 User or Wallet APIs. Removing this site's browser storage removes those records.
+For a sample user created without wallets, **Create wallet** is available in
+the list preview and profile. Select at least one currency to add zero-balance
+sample wallets; the selection is also stored in this browser.
 
 ## Data and security
 

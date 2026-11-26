@@ -13,6 +13,7 @@ import {
 } from '@mui/material';
 import { useSampleUsers } from '../data/SampleUsersContext';
 import WalletActions from '../components/WalletActions';
+import CreateSampleWallets from '../components/CreateSampleWallets';
 import type { UserActivity, UserRecord, UserStatus } from '../types';
 
 type StatusFilter = 'All' | UserStatus;
@@ -82,7 +83,10 @@ function UserDetails({ user }: { user: UserRecord }) {
       </Stack>
       <Stack spacing={1.25}>
         {user.wallets.length === 0 && (
-          <Typography variant="body2" color="text.secondary">No sample wallets for this user.</Typography>
+          <Stack spacing={1.5} alignItems="flex-start">
+            <Typography variant="body2" color="text.secondary">No sample wallets for this user.</Typography>
+            <CreateSampleWallets key={user.id} user={user} />
+          </Stack>
         )}
         {user.wallets.map((wallet) => (
           <Box key={wallet.currency} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 1.75 }}>

@@ -31,10 +31,25 @@ export class SampleStorageError extends Error {
   }
 }
 
+export class SampleWalletCreationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SampleWalletCreationError';
+  }
+}
+
+export class SampleUserNotFoundError extends Error {
+  constructor() {
+    super('This sample user could not be found.');
+    this.name = 'SampleUserNotFoundError';
+  }
+}
+
 interface SampleUsersContextValue {
   users: UserRecord[];
   storageError: string | null;
   createUser: (input: CreateSampleUserInput) => UserRecord;
+  createWallets: (userId: string, currencies: WalletSummary['currency'][]) => UserRecord;
 }
 
 const SampleUsersContext = createContext<SampleUsersContextValue | null>(null);
@@ -152,8 +167,44 @@ export function SampleUsersProvider({ children }: { children: ReactNode }) {
     return created;
   }, []);
 
+  const createWallets = useCallback((userId: string, requestedCurrencies: WalletSummary['currency'][]): UserRecord => {
+    // Re-read before writing so a change from another tab is not silently lost.
+    const addedUsers = readAddedUsers();
+    const matchingUsers = addedUsers.filter((user) => user.id === userId);
+    if (matchingUsers.length === 0) {
+      if (sampleUsers.some((user) => user.id === userId)) {
+        throw new SampleWalletCreationError('Wallets can only be created for users added in this browser.');
+      }
+      throw new SampleUserNotFoundError();
+    }
+    if (matchingUsers.length !== 1) {
+      throw new SampleStorageError('Saved sample data contains duplicate user IDs. Repair or clear it before creating wallets.');
+    }
+    if (!Array.isArray(requestedCurrencies) || requestedCurrencies.length === 0
+        || requestedCurrencies.some((currency) => currency !== 'CAD' && currency !== 'NGN')) {
+      throw new SampleWalletCreationError('Select at least one supported wallet currency.');
+    }
+    const user = matchingUsers[0];
+    if (user.wallets.length > 0) {
+      throw new SampleWalletCreationError('This user already has sample wallets.');
+    }
+    const currencies = [...new Set(requestedCurrencies)];
+    const updated: UserRecord = {
+      ...user,
+      wallets: currencies.map((currency) => ({ currency, available: '0.00', reserved: '0.00' })),
+    };
+    const next = addedUsers.map((record) => record.id === userId ? updated : record);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: STORAGE_VERSION, users: next }));
+    } catch {
+      throw new SampleStorageError();
+    }
+    setState({ addedUsers: next, storageError: null });
+    return updated;
+  }, []);
+
   const value = useMemo(() => ({ users: [...sampleUsers, ...state.addedUsers],
-    storageError: state.storageError, createUser }), [state, createUser]);
+    storageError: state.storageError, createUser, createWallets }), [state, createUser, createWallets]);
   return <SampleUsersContext.Provider value={value}>{children}</SampleUsersContext.Provider>;
 }
 
