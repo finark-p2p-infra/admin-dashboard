@@ -57,6 +57,10 @@ currently share `src/shared/components/PlaceholderPage.tsx`, which displays the
 page title. Replace that route with the feature's page when implementing it.
 The root route opens `/users-wallets`.
 
+On Users & Wallets, select a row to preview that user's details. **View** opens
+the full sample profile at `/users-wallets/:userId`; an unknown ID displays a
+not-found page. Both views use the same local sample records.
+
 ## Data and security
 
 All displayed records and balances are fictional and remain in the browser.

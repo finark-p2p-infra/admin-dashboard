@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Link as RouterLink } from 'react-router-dom';
 import AccountBalanceWalletOutlinedIcon from '@mui/icons-material/AccountBalanceWalletOutlined';
 import ArrowDownwardRoundedIcon from '@mui/icons-material/ArrowDownwardRounded';
 import ArrowOutwardRoundedIcon from '@mui/icons-material/ArrowOutwardRounded';
@@ -177,7 +178,22 @@ export default function UsersWalletsPage() {
               </TableHead>
               <TableBody>
                 {visibleUsers.map((user) => (
-                  <TableRow key={user.id} selected={selectedUser?.id === user.id} hover>
+                  <TableRow
+                    key={user.id}
+                    selected={selectedUser?.id === user.id}
+                    hover
+                    tabIndex={0}
+                    aria-label={`Select ${user.name} for a summary`}
+                    aria-selected={selectedUser?.id === user.id}
+                    onClick={() => setSelectedId(user.id)}
+                    onKeyDown={(event) => {
+                      if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                        event.preventDefault();
+                        setSelectedId(user.id);
+                      }
+                    }}
+                    sx={{ cursor: 'pointer', '&:focus-visible': { outline: '2px solid #5144bf', outlineOffset: '-2px' } }}
+                  >
                     <TableCell>
                       <Stack direction="row" spacing={1.5} alignItems="center">
                         <Avatar sx={{ width: 38, height: 38, bgcolor: '#efeffb', color: '#5144bf', fontSize: 13, fontWeight: 700 }}>
@@ -192,8 +208,14 @@ export default function UsersWalletsPage() {
                     <TableCell><UserStatusChip status={user.status} /></TableCell>
                     <TableCell sx={{ whiteSpace: 'nowrap' }}>{user.joined}</TableCell>
                     <TableCell align="right">
-                      <Button size="small" onClick={() => setSelectedId(user.id)}
-                        aria-label={`View details for ${user.name}`} aria-pressed={selectedUser?.id === user.id}>
+                      <Button
+                        size="small"
+                        component={RouterLink}
+                        to={`/users-wallets/${encodeURIComponent(user.id)}`}
+                        onClick={(event) => event.stopPropagation()}
+                        onKeyDown={(event) => event.stopPropagation()}
+                        aria-label={`View full profile for ${user.name}`}
+                      >
                         View
                       </Button>
                     </TableCell>

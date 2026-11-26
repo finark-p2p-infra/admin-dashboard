@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 import AdminLayout from '../layouts/AdminLayout';
 import UsersWalletsPage from '../features/users-wallets/pages/UsersWalletsPage';
+import UserDetailsPage from '../features/users-wallets/pages/UserDetailsPage';
 import PlaceholderPage from '../shared/components/PlaceholderPage';
 
 export function AppRoutes() {
@@ -15,6 +16,7 @@ export function AppRoutes() {
         <Route path="offers" element={<PlaceholderPage title="Offers" />} />
         <Route path="fees" element={<PlaceholderPage title="Fees" />} />
         <Route path="users-wallets" element={<UsersWalletsPage />} />
+        <Route path="users-wallets/:userId" element={<UserDetailsPage />} />
         <Route path="*" element={<PlaceholderPage title="Page not found" />} />
       </Route>
     </Routes>
