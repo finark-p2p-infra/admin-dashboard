@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import {
-  Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle,
+  Alert, Box, Button, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle,
   FormControl, FormControlLabel, FormGroup, FormHelperText, FormLabel, Typography,
 } from '@mui/material';
 import type { WalletSummary } from '../types';
@@ -18,6 +18,7 @@ interface CreateWalletDialogProps {
   userName?: string;
 }
 
+/** Collect wallet currencies while keeping the dialog disabled during submission. */
 export default function CreateWalletDialog({
   open, onClose, onCreate, availableCurrencies, isSubmitting = false, error, userName,
 }: CreateWalletDialogProps) {
@@ -39,6 +40,7 @@ export default function CreateWalletDialog({
     }
   }, [open, optionsKey]);
 
+  /** Update the selection and clear errors after the operator changes a currency. */
   function toggleCurrency(currency: WalletCurrency, checked: boolean) {
     setCurrencies((current) => checked
       ? [...current, currency]
@@ -47,6 +49,7 @@ export default function CreateWalletDialog({
     setUnexpectedError(false);
   }
 
+  /** Validate the selected currencies against the current options before submitting. */
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (currencies.length === 0 || currencies.some((currency) => !options.includes(currency))) {
@@ -70,18 +73,18 @@ export default function CreateWalletDialog({
       aria-labelledby={titleId}
     >
       <Box component="form" onSubmit={handleSubmit} noValidate>
-        <DialogTitle id={titleId}>Create sample wallets</DialogTitle>
+        <DialogTitle id={titleId}>Create wallets</DialogTitle>
         <DialogContent>
           <Alert severity="info" sx={{ mb: 2.5 }}>
-            Sample data only. These wallets are saved in this browser and are not created in the Wallet service.
+            Select the currencies to create for this user.
           </Alert>
           {userName && <Typography sx={{ mb: 2 }}>Create wallets for <strong>{userName}</strong>.</Typography>}
           {error && <Alert severity="error" sx={{ mb: 2 }} role="alert">{error}</Alert>}
           {unexpectedError && <Alert severity="error" sx={{ mb: 2 }} role="alert">
-            Unable to create sample wallets. Please try again.
+            Unable to create wallets. Please try again.
           </Alert>}
           {options.length === 0 ? (
-            <Typography color="text.secondary">This user already has wallets for all available sample currencies.</Typography>
+            <Typography color="text.secondary">This user already has wallets for all available currencies.</Typography>
           ) : (
             <FormControl component="fieldset" error={selectionError} disabled={isSubmitting}
               aria-describedby={selectionError ? `${instructionsId} ${errorId}` : instructionsId}>
@@ -105,8 +108,10 @@ export default function CreateWalletDialog({
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2.5 }}>
           <Button onClick={onClose} disabled={isSubmitting}>Cancel</Button>
-          <Button type="submit" variant="contained" disabled={isSubmitting || options.length === 0}>
-            {isSubmitting ? 'Creating…' : 'Create sample wallets'}
+          <Button type="submit" variant="contained" disabled={isSubmitting || options.length === 0}
+            sx={isSubmitting ? { '&.Mui-disabled': { bgcolor: 'primary.main', color: 'primary.contrastText' } } : undefined}
+            startIcon={isSubmitting ? <CircularProgress size={16} color="inherit" aria-hidden="true" /> : undefined}>
+            {isSubmitting ? <span role="status" aria-live="polite">Creating…</span> : 'Create wallets'}
           </Button>
         </DialogActions>
       </Box>

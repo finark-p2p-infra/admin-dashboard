@@ -1,24 +1,30 @@
 import { useEffect, useState } from 'react';
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
-import AccountBalanceWalletOutlinedIcon from '@mui/icons-material/AccountBalanceWalletOutlined';
 import {
   Alert, Avatar, Box, Button, Card, Chip, Divider, Stack, Table, TableBody,
   TableCell, TableContainer, TableHead, TableRow, Typography,
 } from '@mui/material';
-import { Link as RouterLink, useLocation, useParams } from 'react-router-dom';
-import { useSampleUsers } from '../data/SampleUsersContext';
+import { Link as RouterLink, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import LoadingStatus from '../../../shared/components/LoadingStatus';
+import { ApiError, getAvailability, getUser, mapWallets } from '../api/usersApi';
 import UpdateProfileDialog from '../components/UpdateProfileDialog';
 import WalletActions from '../components/WalletActions';
-import CreateSampleWallets from '../components/CreateSampleWallets';
+import CreateWallets from '../components/CreateWallets';
 
+/** Derive avatar initials from the user's display name. */
 const initials = (name: string) => name.split(' ').map((part) => part[0]).join('');
 
+/** Load the selected profile and wallet balances, with independent error states. */
 export default function UserDetailsPage() {
   const { userId } = useParams<{ userId: string }>();
   const location = useLocation();
+  const navigate = useNavigate();
   const [updateOpen, setUpdateOpen] = useState(false);
-  const { users, storageError } = useSampleUsers();
-  const user = users.find((record) => record.id === userId);
+  const profile = useQuery({ queryKey: ['user', userId], queryFn: () => getUser(userId!), enabled: Boolean(userId), retry: false });
+  const availability = useQuery({ queryKey: ['wallet-availability', userId], queryFn: () => getAvailability(userId!), enabled: Boolean(userId), retry: false });
+  const user = profile.data;
+  const wallets = availability.data ? mapWallets(availability.data) : [];
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -30,13 +36,13 @@ export default function UserDetailsPage() {
     </Button>
   );
 
+  if (profile.isFetching && !profile.data) return <Box>{backLink}<LoadingStatus label="Loading user…" /></Box>;
   if (!user) {
     return (
       <Box>
         {backLink}
-        <Typography variant="h4" component="h1" sx={{ mb: 1 }}>User not found</Typography>
-        {storageError && <Alert severity="warning" sx={{ mb: 2 }}>{storageError}</Alert>}
-        <Typography color="text.secondary">This user is not available in the sample data.</Typography>
+        <Typography variant="h4" component="h1" sx={{ mb: 1 }}>{profile.error instanceof ApiError && profile.error.status === 404 ? 'User not found' : 'Unable to load user'}</Typography>
+        <Button onClick={() => void profile.refetch()}>Retry</Button>
       </Box>
     );
   }
@@ -58,13 +64,8 @@ export default function UserDetailsPage() {
             : user.status === 'Active' ? '#e5f6ee' : '#fff2e6' })} />
       </Stack>
 
-      <Alert severity="info" sx={{ mb: 3 }}>
-        Sample data for the dashboard preview. This page is not connected to your APIs yet.
-      </Alert>
-
-      {location.state?.sampleCreated && <Alert severity="success" sx={{ mb: 3 }}>
-        Sample user created in this browser.
-      </Alert>}
+      {location.state?.created && <Alert severity="success" sx={{ mb: 3 }}>User created successfully.</Alert>}
+      {location.state?.walletError && <Alert severity="warning" sx={{ mb: 3 }}>The user was created, but wallet creation needs attention: {location.state.walletError}</Alert>}
 
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) minmax(0, 1fr)' }, gap: 2.5 }}>
         <Card variant="outlined" component="section" aria-labelledby="profile-heading" sx={{ p: { xs: 2.5, md: 3 } }}>
@@ -91,26 +92,28 @@ export default function UserDetailsPage() {
             <Typography component="dt">Email</Typography><Typography component="dd">{user.email}</Typography>
             <Typography component="dt">Status</Typography><Typography component="dd">{user.status}</Typography>
             <Typography component="dt">Joined</Typography><Typography component="dd">{user.joined}</Typography>
-            <Typography component="dt">Phone number</Typography><Typography component="dd">{user.phoneNumber || 'Not available in sample data'}</Typography>
-            <Typography component="dt">Country of residence</Typography><Typography component="dd">{user.countryOfResidence || 'Not available in sample data'}</Typography>
-            <Typography component="dt">Nationality</Typography><Typography component="dd">{user.nationality || 'Not available in sample data'}</Typography>
-            <Typography component="dt">KYC status</Typography><Typography component="dd">{user.kycStatus || 'Not available in sample data'}</Typography>
+            <Typography component="dt">Phone number</Typography><Typography component="dd">{user.phoneNumber || 'Not provided'}</Typography>
+            <Typography component="dt">Country of residence</Typography><Typography component="dd">{user.countryOfResidence || 'Not provided'}</Typography>
+            <Typography component="dt">Nationality</Typography><Typography component="dd">{user.nationality || 'Not provided'}</Typography>
+            <Typography component="dt">KYC status</Typography><Typography component="dd">{user.kycStatus || 'Not provided'}</Typography>
           </Box>
         </Card>
 
         <Card variant="outlined" component="section" aria-labelledby="wallets-heading" sx={{ p: { xs: 2.5, md: 3 } }}>
-          <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} sx={{ mb: 2.5 }}>
-            <Stack direction="row" spacing={1} alignItems="center">
-              <AccountBalanceWalletOutlinedIcon sx={{ color: 'text.secondary', fontSize: 21 }} />
-              <Typography id="wallets-heading" variant="h6" component="h2">Wallet balances</Typography>
-            </Stack>
-            <CreateSampleWallets key={user.id} user={user} />
-          </Stack>
-          {user.wallets.length === 0 ? (
-            <Typography variant="body2" color="text.secondary">No wallets in the sample data.</Typography>
+          <CreateWallets key={user.id} user={user} headingId="wallets-heading" onSuccess={() => {
+            // A successful retry resolves the wallet warning from the creation redirect.
+            if (location.state?.walletError) navigate(
+              { pathname: location.pathname, search: location.search, hash: location.hash },
+              { replace: true, state: { ...location.state, walletError: undefined } },
+            );
+          }} />
+          {availability.isFetching ? <LoadingStatus label="Loading wallets…" /> : availability.isError ? (
+            <Alert severity="error">Unable to load wallets. <Button size="small" onClick={() => void availability.refetch()}>Retry</Button></Alert>
+          ) : wallets.length === 0 ? (
+            <Typography variant="body2" color="text.secondary">No wallets for this user.</Typography>
           ) : (
             <Stack spacing={1.5}>
-              {user.wallets.map((wallet) => (
+              {wallets.map((wallet) => (
                 <Box key={wallet.currency} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 2 }}>
                   <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} sx={{ mb: 1.5 }}>
                     <Typography fontWeight={700}>{wallet.currency} wallet</Typography>
@@ -134,11 +137,11 @@ export default function UserDetailsPage() {
       <Card variant="outlined" component="section" aria-labelledby="activity-heading" sx={{ mt: 2.5 }}>
         <Box sx={{ p: { xs: 2.5, md: 3 } }}>
           <Typography id="activity-heading" variant="h6" component="h2">Recent activity</Typography>
-          <Typography variant="body2" color="text.secondary">Transactions in the sample data.</Typography>
+          <Typography variant="body2" color="text.secondary">Activity is not connected yet.</Typography>
         </Box>
         <Divider />
         {user.activity.length === 0 ? (
-          <Typography variant="body2" color="text.secondary" sx={{ p: 3 }}>No recent activity in the sample data.</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ p: 3 }}>Activity is not connected yet.</Typography>
         ) : (
           <TableContainer>
             <Table aria-label="Recent activity" sx={{ minWidth: 600 }}>

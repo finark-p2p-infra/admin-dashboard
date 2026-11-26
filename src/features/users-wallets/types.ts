@@ -1,7 +1,7 @@
-export type UserStatus = 'Active' | 'Suspended';
+export type UserStatus = string;
 
 export interface WalletSummary {
-  currency: 'CAD' | 'NGN';
+  currency: string;
   available: string;
   reserved: string;
 }

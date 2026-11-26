@@ -1,25 +1,27 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { Link as RouterLink } from 'react-router-dom';
-import AccountBalanceWalletOutlinedIcon from '@mui/icons-material/AccountBalanceWalletOutlined';
 import ArrowDownwardRoundedIcon from '@mui/icons-material/ArrowDownwardRounded';
 import ArrowOutwardRoundedIcon from '@mui/icons-material/ArrowOutwardRounded';
 import CompareArrowsRoundedIcon from '@mui/icons-material/CompareArrowsRounded';
-import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
 import {
   Alert, Avatar, Box, Button, Card, Chip, Divider, FormControl, InputAdornment,
   InputLabel, MenuItem, Select, Stack, Table, TableBody, TableCell, TableContainer,
   TableHead, TableRow, TextField, Typography,
 } from '@mui/material';
-import { useSampleUsers } from '../data/SampleUsersContext';
+import { getAvailability, listUsers, mapWallets } from '../api/usersApi';
 import WalletActions from '../components/WalletActions';
-import CreateSampleWallets from '../components/CreateSampleWallets';
+import CreateWallets from '../components/CreateWallets';
 import type { UserActivity, UserRecord, UserStatus } from '../types';
 
 type StatusFilter = 'All' | UserStatus;
 
+/** Derive avatar initials from the user's display name. */
 const initials = (name: string) => name.split(' ').map((part) => part[0]).join('');
 
+/** Render a user status with theme-aware colors. */
 function UserStatusChip({ status }: { status: UserStatus }) {
   return (
     <Chip
@@ -38,6 +40,7 @@ function UserStatusChip({ status }: { status: UserStatus }) {
   );
 }
 
+/** Select the visual icon for an activity type. */
 function ActivityIcon({ kind }: { kind: UserActivity['kind'] }) {
   const icon = kind === 'deposit' ? <ArrowDownwardRoundedIcon fontSize="small" />
     : kind === 'exchange' ? <CompareArrowsRoundedIcon fontSize="small" />
@@ -51,7 +54,10 @@ function ActivityIcon({ kind }: { kind: UserActivity['kind'] }) {
   );
 }
 
+/** Show a selected user's profile summary and independently loaded wallets. */
 function UserDetails({ user }: { user: UserRecord }) {
+  const availability = useQuery({ queryKey: ['wallet-availability', user.id], queryFn: () => getAvailability(user.id), retry: false });
+  const wallets = availability.data ? mapWallets(availability.data) : [];
   return (
     <Card component="aside" variant="outlined" sx={{ p: { xs: 2.5, md: 3 }, height: 'fit-content' }} aria-label="Selected user details">
       <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
@@ -77,18 +83,14 @@ function UserDetails({ user }: { user: UserRecord }) {
       </Box>
 
       <Divider />
-      <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} sx={{ mt: 2.5, mb: 1.75 }}>
-        <Stack direction="row" spacing={1} alignItems="center">
-          <AccountBalanceWalletOutlinedIcon sx={{ fontSize: 20, color: 'text.secondary' }} />
-          <Typography variant="subtitle1" fontWeight={700}>Wallet balances</Typography>
-        </Stack>
-        <CreateSampleWallets key={user.id} user={user} />
-      </Stack>
+      <Box sx={{ mt: 2.5 }}><CreateWallets key={user.id} user={user} compact /></Box>
       <Stack spacing={1.25}>
-        {user.wallets.length === 0 && (
-          <Typography variant="body2" color="text.secondary">No sample wallets for this user.</Typography>
+        {availability.isFetching && <LoadingStatus label="Loading wallets…" />}
+        {availability.isError && !availability.isFetching && <Alert severity="error">Unable to load wallets. <Button size="small" onClick={() => void availability.refetch()}>Retry</Button></Alert>}
+        {availability.isSuccess && !availability.isFetching && wallets.length === 0 && (
+          <Typography variant="body2" color="text.secondary">No wallets for this user.</Typography>
         )}
-        {user.wallets.map((wallet) => (
+        {availability.isSuccess && !availability.isFetching && wallets.map((wallet) => (
           <Box key={wallet.currency} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 1.75 }}>
             <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} sx={{ mb: 1 }}>
               <Typography variant="body2" fontWeight={700}>{wallet.currency} wallet</Typography>
@@ -109,7 +111,7 @@ function UserDetails({ user }: { user: UserRecord }) {
       <Divider sx={{ mt: 2.5 }} />
       <Typography variant="subtitle1" fontWeight={700} sx={{ mt: 2.5, mb: 1.75 }}>Recent activity</Typography>
       {user.activity.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">No recent activity in the sample data.</Typography>
+        <Typography variant="body2" color="text.secondary">Activity is not connected yet.</Typography>
       ) : (
         <Stack spacing={2}>
           {user.activity.map((item) => (
@@ -129,19 +131,14 @@ function UserDetails({ user }: { user: UserRecord }) {
   );
 }
 
+/** Browse, filter, and page through User service records and their wallet summaries. */
 export default function UsersWalletsPage() {
-  const { users, storageError } = useSampleUsers();
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<StatusFilter>('All');
-  const [selectedId, setSelectedId] = useState(users[0]?.id ?? '');
-
-  const visibleUsers = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return users.filter((user) =>
-      (status === 'All' || user.status === status)
-      && [user.name, user.email, user.id].some((value) => value.toLowerCase().includes(query)),
-    );
-  }, [search, status, users]);
+  const [page, setPage] = useState(0);
+  const [selectedId, setSelectedId] = useState('');
+  const result = useQuery({ queryKey: ['users', search, status, page], queryFn: () => listUsers(search, status, page), retry: false });
+  const visibleUsers = result.data?.content ?? [];
   const selectedUser = visibleUsers.find((user) => user.id === selectedId) ?? visibleUsers[0];
 
   return (
@@ -153,10 +150,8 @@ export default function UsersWalletsPage() {
         <Typography color="text.secondary">Find a user and review their wallet balances and activity.</Typography>
       </Box>
 
-      <Alert severity="info" icon={<InfoOutlinedIcon fontSize="inherit" />} sx={{ mb: 3 }}>
-        Sample data for the dashboard preview. This page is not connected to your APIs yet.
-      </Alert>
-      {storageError && <Alert severity="warning" sx={{ mb: 3 }}>{storageError}</Alert>}
+      {result.isError && !result.isFetching && <Alert severity="error" sx={{ mb: 3 }}>Unable to load users. <Button onClick={() => void result.refetch()}>Retry</Button></Alert>}
+      {result.isFetching && <Box sx={{ mb: 3 }}><LoadingStatus label="Loading users…" /></Box>}
 
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) 360px' },
         alignItems: 'start', gap: 2.5 }}>
@@ -165,22 +160,21 @@ export default function UsersWalletsPage() {
             alignItems={{ xs: 'stretch', sm: 'center' }} sx={{ p: { xs: 2, md: 2.5 } }}>
             <Box>
               <Typography variant="h6" fontWeight={700}>All users</Typography>
-              <Typography variant="body2" color="text.secondary">Browse sample accounts</Typography>
+              <Typography variant="body2" color="text.secondary">Browse accounts</Typography>
             </Box>
-            <Chip size="small" label="Sample search" variant="outlined" sx={{ alignSelf: { xs: 'flex-start', sm: 'center' } }} />
           </Stack>
           <Divider />
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} sx={{ p: { xs: 2, md: 2.5 } }}>
             <TextField
-              fullWidth size="small" value={search} onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search by name, email or user ID"
+              fullWidth size="small" value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }}
+              placeholder="Search by name or email"
               slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchRoundedIcon color="action" /></InputAdornment> },
-                htmlInput: { 'aria-label': 'Search users by name, email or user ID' } }}
+                htmlInput: { 'aria-label': 'Search users by name or email' } }}
             />
             <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 150 } }}>
               <InputLabel id="user-status-filter-label">Status</InputLabel>
               <Select labelId="user-status-filter-label" value={status} label="Status"
-                onChange={(event) => setStatus(event.target.value as StatusFilter)}>
+                onChange={(event) => { setStatus(event.target.value as StatusFilter); setPage(0); }}>
                 <MenuItem value="All">All statuses</MenuItem>
                 <MenuItem value="Active">Active</MenuItem>
                 <MenuItem value="Suspended">Suspended</MenuItem>
@@ -241,7 +235,7 @@ export default function UsersWalletsPage() {
                     </TableCell>
                   </TableRow>
                 ))}
-                {visibleUsers.length === 0 && (
+                {result.isSuccess && !result.isFetching && visibleUsers.length === 0 && (
                   <TableRow><TableCell colSpan={4} align="center" sx={{ py: 5 }}>
                     <Typography fontWeight={600}>No users found</Typography>
                     <Typography variant="body2" color="text.secondary">Try a different search or status.</Typography>
@@ -251,8 +245,13 @@ export default function UsersWalletsPage() {
             </Table>
           </TableContainer>
           <Typography variant="body2" color="text.secondary" sx={{ p: 2.5 }} aria-live="polite">
-            Showing {visibleUsers.length} of {users.length} sample users
+            Showing {visibleUsers.length} of {result.data?.totalElements ?? 0} users
           </Typography>
+          <Stack direction="row" spacing={1} sx={{ px: 2.5, pb: 2.5 }}>
+            <Button disabled={page === 0 || result.isFetching} onClick={() => setPage((current) => current - 1)}>Previous</Button>
+            <Typography sx={{ pt: 0.7 }}>Page {page + 1} of {Math.max(1, result.data?.totalPages ?? 0)}</Typography>
+            <Button disabled={result.isFetching || page + 1 >= (result.data?.totalPages ?? 0)} onClick={() => setPage((current) => current + 1)}>Next</Button>
+          </Stack>
         </Card>
 
         {selectedUser ? <UserDetails user={selectedUser} /> : (

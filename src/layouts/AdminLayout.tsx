@@ -46,6 +46,7 @@ const navigation = [
   { label: 'Fees', path: '/fees', icon: <PercentRounded /> },
 ];
 
+/** Render the navigation, theme controls, and currently selected dashboard page. */
 export default function AdminLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
   const { mode, toggleColorMode } = useColorMode();
@@ -190,7 +191,7 @@ export default function AdminLayout() {
               Admin dashboard
             </Typography>
             <Box sx={{ flexGrow: 1 }} />
-            <Chip label="Sample data" size="small" sx={{ display: { xs: 'none', sm: 'inline-flex' },
+            <Chip label="Local services" size="small" sx={{ display: { xs: 'none', sm: 'inline-flex' },
               bgcolor: mode === 'dark' ? '#29274f' : '#eeedff', color: mode === 'dark' ? '#c4c1ff' : '#4a46c7', fontWeight: 700, fontSize: 11 }} />
             <Box sx={{ display: 'flex', alignItems: 'center', ml: { xs: 0, sm: 2 } }}>
               <LightModeOutlined aria-hidden="true" sx={{ fontSize: 19, color: mode === 'light' ? 'primary.main' : 'text.secondary' }} />

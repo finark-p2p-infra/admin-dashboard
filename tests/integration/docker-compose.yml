@@ -1,0 +1,59 @@
+services:
+  user-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: user_service
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: test_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d user_service"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  wallet-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: wallet_ledger
+      POSTGRES_USER: wallet_ledger
+      POSTGRES_PASSWORD: test_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wallet_ledger -d wallet_ledger"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  user:
+    build: ../../../user-auth-api
+    environment:
+      DATABASE_URL: jdbc:postgresql://user-db:5432/user_service
+      DATABASE_USERNAME: postgres
+      DATABASE_PASSWORD: test_password
+    depends_on:
+      user-db:
+        condition: service_healthy
+  wallet:
+    build: ../../../wallet-ledger-api
+    environment:
+      SERVER_PORT: 8082
+      SPRING_DATASOURCE_URL: jdbc:postgresql://wallet-db:5432/wallet_ledger
+      SPRING_DATASOURCE_USERNAME: wallet_ledger
+      SPRING_DATASOURCE_PASSWORD: test_password
+      WALLET_USER_SERVICE_BASE_URL: http://user:8081
+      WALLET_USER_SERVICE_ENABLED: "true"
+    depends_on:
+      wallet-db:
+        condition: service_healthy
+      user:
+        condition: service_started
+  tests:
+    image: python:3.12-alpine
+    environment:
+      USER_URL: http://user:8081
+      WALLET_URL: http://wallet:8082
+    volumes:
+      - ./test_users_wallets.py:/tests/test_users_wallets.py:ro
+    command: ["python", "-u", "/tests/test_users_wallets.py"]
+    depends_on:
+      user:
+        condition: service_started
+      wallet:
+        condition: service_started

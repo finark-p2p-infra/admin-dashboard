@@ -1,8 +1,8 @@
 # P2P Admin Dashboard
 
-A React and TypeScript dashboard for the P2P platform's operations team. The
-initial version uses sample data for the Users & Wallets screen. The other
-screens are navigation placeholders; no existing API is contacted.
+A React and TypeScript dashboard for the P2P platform's operations team. Users
+and Wallets connect to the User and Wallet services for local development. The
+other feature screens remain navigation placeholders.
 
 ## Getting started
 
@@ -13,6 +13,17 @@ later, and npm. From this directory:
 npm install
 npm run dev
 ```
+
+Start the User and Wallet services with their PostgreSQL databases before using
+the Users & Wallets pages. The services' own Compose files can be started with
+`docker compose up --build` from `../user-auth-api` and `../wallet-ledger-api`.
+Wallet's Compose configuration expects the User service on the host at port
+8081. Rebuild the images when the service code changes. The dashboard's local
+proxy defaults to User at `http://127.0.0.1:8081` and Wallet at
+`http://127.0.0.1:8082`. To change those destinations, set `USER_API_URL` and
+`WALLET_API_URL` in the environment or the dashboard's `.env.local`, then
+restart Vite. For example, a Wallet service started directly with its default
+application properties listens on 8080.
 
 Open the local URL printed by Vite. To check and build the application, run
 `npm run build`; run `npm run typecheck` for TypeScript checks alone, or
@@ -37,14 +48,16 @@ admin-dashboard/
 │   │   ├── transactions/
 │   │   ├── offers/
 │   │   ├── fees/
-│   │   └── users-wallets/       # Sample-data users and wallets page
-│   │       ├── data/            # Fictional user records for the prototype
+│   │   └── users-wallets/       # User and wallet feature
+│   │       ├── api/             # Service contracts and API calls
+│   │       ├── components/
+│   │       ├── data/            # Legacy sample data, no longer the live source
 │   │       ├── pages/
 │   │       └── types.ts
 │   ├── shared/                  # Reusable components, theme and utilities
 │   ├── mocks/                   # Local sample data
 │   └── main.tsx                 # React entry point
-├── tests/                       # Browser tests as workflows are connected
+├── tests/                       # Workflow and service integration tests
 ├── index.html
 ├── package.json
 ├── tsconfig.json
@@ -58,29 +71,43 @@ page title. Replace that route with the feature's page when implementing it.
 The root route opens `/users-wallets`.
 
 On Users & Wallets, select a row to preview that user's details. **View** opens
-the full sample profile at `/users-wallets/:userId`; an unknown ID displays a
-not-found page. Both views use the same local sample records.
+the full profile at `/users-wallets/:userId`. User records and wallets are
+loaded from the services. The list supports server-side search and pagination.
 
 The profile's **Update** dialog is a preview: changes cannot be saved yet.
 Wallet cards also show an **Actions** menu with planned Deposit, Transfer,
 Withdraw and ledger options; these actions are not connected to the APIs.
 
-Use **Users & wallets → Create user** to add a sample user, optionally with CAD
-and/or NGN sample wallets. New sample records are stored in this browser and
-appear in the list and detail views after a refresh. They are not sent to the
-User or Wallet APIs. Removing this site's browser storage removes those records.
-**Create wallet** is available for every sample user in the list preview and
-profile. The dialog offers sample currencies the user does not already have;
-select at least one to add zero-balance sample wallets in this browser. When
-all sample currencies already exist, the dialog reports that none are available.
-The supported currencies are currently sample data; a future API will supply
-the available wallet options.
+Use **Users & wallets → Create user** to create a User service record, with
+optional wallets for the selected currencies. **Create wallet** is also
+available for existing users. Wallet supplies both supported currencies and
+the currencies missing from each user; select at least one when creating wallets.
+
+User and wallet creation are separate operations. If the user is created but
+the wallet request has an uncertain outcome, the dashboard retains the wallet
+request in this browser tab and retries that request using the original
+idempotency key. It does not create the user again. If the User API's creation
+response is lost, its outcome is unknown: check the user list before taking
+another action. User creation does not yet provide an idempotency contract.
+Legacy sample records remain in browser storage but are not sent to the APIs
+or shown as live users.
+
+To run the service-contract tests using disposable Docker services and databases:
+
+```sh
+sh tests/integration/run.sh
+```
+
+The test runner creates an isolated Compose project and removes its containers
+and volumes when finished. It does not use the services' normal databases.
 
 ## Data and security
 
-All displayed records and balances are fictional and remain in the browser.
-Search and selection use this sample data. The dashboard currently has no
-authentication, authorization, or connection to the microservices. Existing
-service identity headers are placeholders; live administrative actions require
-an appropriate authenticated and authorized backend before use with real data.
-The screen is a prototype, and displayed values are not financial records.
+User records and balances are real service data. The dashboard and these
+administrative/internal service endpoints currently have no authentication or
+authorization. The Vite development and preview servers bind to loopback and
+proxy only the routes used by this feature; this is a local development bridge,
+not a secure production gateway. Do not expose it to untrusted networks or use
+it with production data. A properly authenticated and authorized admin gateway
+is required before deployment. A static `dist/` deployment also needs such a
+gateway; the local Vite proxy is not part of the built frontend.

@@ -2,9 +2,10 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import AdminLayout from '../layouts/AdminLayout';
 import UsersWalletsPage from '../features/users-wallets/pages/UsersWalletsPage';
 import UserDetailsPage from '../features/users-wallets/pages/UserDetailsPage';
-import CreateSampleUserPage from '../features/users-wallets/pages/CreateSampleUserPage';
+import CreateUserContainer from '../features/users-wallets/pages/CreateUserContainer';
 import PlaceholderPage from '../shared/components/PlaceholderPage';
 
+/** Define the dashboard routes and their shared administrative layout. */
 export function AppRoutes() {
   return (
     <Routes>
@@ -17,7 +18,7 @@ export function AppRoutes() {
         <Route path="offers" element={<PlaceholderPage title="Offers" />} />
         <Route path="fees" element={<PlaceholderPage title="Fees" />} />
         <Route path="users-wallets" element={<UsersWalletsPage />} />
-        <Route path="users-wallets/new" element={<CreateSampleUserPage />} />
+        <Route path="users-wallets/new" element={<CreateUserContainer />} />
         <Route path="users-wallets/:userId" element={<UserDetailsPage />} />
         <Route path="*" element={<PlaceholderPage title="Page not found" />} />
       </Route>
