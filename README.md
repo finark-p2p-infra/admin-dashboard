@@ -1,8 +1,8 @@
 # P2P Admin Dashboard
 
 A React and TypeScript dashboard for the P2P platform's operations team. Users,
-Wallets, and Fees connect to their services for local development. Offers uses
-sample data for UI previews. Other feature screens remain navigation placeholders.
+Wallets, Offers, and Fees connect to their services for local development. Other
+feature screens remain navigation placeholders.
 
 ## Getting started
 
@@ -20,11 +20,19 @@ the Users & Wallets pages. The services' own Compose files can be started with
 Wallet's Compose configuration expects the User service on the host at port
 8081. Rebuild the images when the service code changes. The dashboard's local
 proxy defaults to User at `http://127.0.0.1:8081`, Wallet at
-`http://127.0.0.1:8080`, and Fee Revenue at `http://127.0.0.1:8085`. Set
-`USER_API_URL`, `WALLET_API_URL`, and `FEE_API_URL` in the environment or the
-dashboard's `.env.local` to match the services you are running, then restart
-Vite. The Wallet Compose file publishes port 8082, so set
-`WALLET_API_URL=http://127.0.0.1:8082` when using that file.
+`http://127.0.0.1:8080`, Offer at `http://127.0.0.1:8083`, and Fee Revenue at
+`http://127.0.0.1:8085`. Set `USER_API_URL`, `WALLET_API_URL`, `OFFER_API_URL`,
+and `FEE_API_URL` in the environment or the dashboard's `.env.local` to match
+the services you are running, then restart Vite.
+
+Start Offer and its PostgreSQL database with `docker compose up --build` from
+`../offer-service-api`. Its Compose configuration expects Wallet on host port
+8080 and Matching on host port 8084; override their service URLs when necessary.
+Offer's automatic-matching delivery is enabled by default. Matching and its
+downstream services must be configured and running to process these requests.
+To view or cancel offers, set `OFFER_ADMIN_USER_ID` to a local development UUID
+in `.env.local` and restart Vite. This identity is a placeholder, not
+authentication or authorization.
 
 Fee Revenue also defaults to port 8080, so configure its `SERVER_PORT=8085`
 when running it alongside Wallet. Start it with a PostgreSQL datasource and
@@ -59,7 +67,8 @@ admin-dashboard/
 │   │   ├── deposits/
 │   │   ├── transfers/
 │   │   ├── transactions/
-│   │   ├── offers/              # Sample offer management screens
+│   │   ├── offers/              # Offer management screens
+│   │   │   ├── api/
 │   │   │   └── pages/
 │   │   ├── fees/                # Fee configuration and history screens
 │   │   │   ├── api/             # Fee service contracts and decimal handling
@@ -87,9 +96,19 @@ page title. Replace that route with the feature's page when implementing it.
 The root route opens `/users-wallets`.
 
 The **Offers** navigation group expands to **Offers** (`/offers`) and
-**Create Offers** (`/offers/new`). These screens use illustrative sample data
-and do not call the Offer service or save changes. API integration will be added
-later.
+**Create Offers** (`/offers/new`). The list uses the Offer service's user ID and
+status filters and server-side pagination. Creating an offer requires active
+wallets in both currencies for settlement; it reserves the user's sending funds,
+and automatic matching may begin. Cancelling releases its remaining reservation
+and requires an operator reason.
+
+Offer creation saves its exact payload and idempotency key in the browser tab
+before sending. If the result is uncertain, retry the same request or review
+the user's offers and wallet; a retry after expiry may not establish the
+original result. Admin cancellation does not replay a completed response. When
+its result is uncertain, check the current offer status and use only the saved
+key and reason for an explicit retry. Keep the tab and its session storage
+available while reconciling either operation.
 
 The **Fees** group includes **Fee configurations** (`/fees`), **Create fee**
 (`/fees/new`), and **Calculation history** (`/fees/history`). The list uses
@@ -141,7 +160,7 @@ and volumes when finished. It does not use the services' normal databases.
 
 ## Data and security
 
-User records, balances, and fee configurations are real service data. The dashboard and these
+User records, balances, offers, and fee configurations are real service data. The dashboard and these
 administrative/internal service endpoints currently have no authentication or
 authorization. The Vite development and preview servers bind to loopback and
 proxy only the routes used by this feature; this is a local development bridge,

@@ -26,7 +26,7 @@ interface ApiUser {
 }
 export interface WalletAvailability {
   userId: string;
-  wallets: Array<{ currency: string; availableBalance: string; reservedBalance: string }>;
+  wallets: Array<{ currency: string; availableBalance: string; reservedBalance: string; status?: string }>;
   availableCurrencies: string[];
 }
 export interface UserPage { content: UserRecord[]; number: number; totalElements: number; totalPages: number; }

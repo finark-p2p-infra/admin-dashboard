@@ -2,7 +2,7 @@ import { defineConfig, loadEnv, type Connect, type Plugin, type ProxyOptions } f
 import react from '@vitejs/plugin-react';
 
 /** Permit only the local dashboard's required API methods and routes through the proxy. */
-function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string | undefined) {
+function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string | undefined, offerAdminUserId: string | undefined) {
   middlewares.use((req, res, next) => {
     // The project does not otherwise need Node's ambient type package.
     const request = req as unknown as { url?: string; method?: string; headers: Record<string, string | undefined> };
@@ -18,6 +18,9 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       [/^\/api\/v1\/admin\/fees\/configs$/, 'POST'],
       [/^\/api\/v1\/admin\/fees\/configs\/[0-9a-fA-F-]{36}\/activate$/, 'PATCH'],
       [/^\/api\/v1\/admin\/fees\/calculations$/, 'GET'],
+      [/^\/api\/v2\/offers$/, 'POST'],
+      [/^\/api\/v1\/admin\/offers$/, 'GET'],
+      [/^\/api\/v1\/admin\/offers\/[0-9a-fA-F-]{36}\/cancel$/, 'POST'],
     ];
     if (routes.some(([pattern, method]) => pattern.test(path) && request.method === method)) {
       if (path.startsWith('/api/v1/admin/fees/')) {
@@ -35,6 +38,28 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
           request.headers['x-admin-user-id'] = feeAdminUserId;
         }
       }
+      if (path.startsWith('/api/v1/admin/offers')) {
+        // The local admin identity is a placeholder, not authentication or authorization.
+        delete request.headers['x-admin-id'];
+        delete request.headers['x-user-id'];
+        if (!offerAdminUserId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(offerAdminUserId)) {
+          res.statusCode = 503;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ code: 'ADMIN_IDENTITY_NOT_CONFIGURED', message: 'Set a valid OFFER_ADMIN_USER_ID and restart the dashboard to manage offers.' }));
+          return;
+        }
+        request.headers['x-admin-id'] = offerAdminUserId;
+      }
+      if (path === '/api/v2/offers') {
+        // Creation acts on the selected user, never on the administrative placeholder.
+        delete request.headers['x-admin-id'];
+        if (!request.headers['x-user-id'] || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.headers['x-user-id'])) {
+          res.statusCode = 400;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ code: 'USER_IDENTITY_NOT_CONFIGURED', message: 'Select a valid user before creating an offer.' }));
+          return;
+        }
+      }
       return next();
     }
     res.statusCode = 404;
@@ -45,12 +70,15 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
 // These routes are a local-development bridge, not an authenticated API gateway.
 // Keep the list narrow: Wallet's other internal endpoints must not be exposed.
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, '.', ['USER_API_URL', 'WALLET_API_URL', 'FEE_API_URL', 'FEE_ADMIN_USER_ID']);
+  const env = loadEnv(mode, '.', ['USER_API_URL', 'WALLET_API_URL', 'FEE_API_URL', 'FEE_ADMIN_USER_ID', 'OFFER_API_URL', 'OFFER_ADMIN_USER_ID']);
   const user = env.USER_API_URL || 'http://127.0.0.1:8081';
   const wallet = env.WALLET_API_URL || 'http://127.0.0.1:8080';
   const fee = env.FEE_API_URL || 'http://127.0.0.1:8085';
+  const offer = env.OFFER_API_URL || 'http://127.0.0.1:8083';
   const proxy: Record<string, string | ProxyOptions> = {
     '^/api/v1/admin/fees/': fee,
+    '^/api/v1/admin/offers(?:/[0-9a-fA-F-]{36}/cancel)?(?:\\?.*)?$': offer,
+    '^/api/v2/offers(?:\\?.*)?$': offer,
     '^/api/v1/users(?:\\?.*)?$': user,
     '^/api/v1/admin/users(?:/[0-9a-fA-F-]{36})?(?:\\?.*)?$': user,
     '^/internal/wallets/currencies(?:\\?.*)?$': wallet,
@@ -58,8 +86,8 @@ export default defineConfig(({ mode }) => {
   };
   const localApiRoutes: Plugin = {
     name: 'local-api-routes',
-    configureServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID),
-    configurePreviewServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID),
+    configureServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID),
+    configurePreviewServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID),
   };
 
   return {
