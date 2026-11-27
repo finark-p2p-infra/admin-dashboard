@@ -11,6 +11,7 @@ import {
 } from '@mui/material';
 import { createFeeConfig, uncertainFeeWrite } from '../api/feesApi';
 import type { NewFeeConfiguration } from '../api/feesApi';
+import DateTimeField from '../../../shared/components/DateTimeField';
 
 type FeeType = 'Transaction' | 'Transfer' | 'Withdrawal' | 'FX spread';
 type FeeMethod = 'Percentage' | 'Flat';
@@ -256,10 +257,10 @@ export default function CreateFeePage() {
                   error={Boolean(errors.minFee)} helperText={errors.minFee || 'Optional'} fullWidth slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
                 <TextField label="Maximum fee (fee currency)" value={values.maxFee} onChange={(event) => updateField('maxFee', event.target.value)}
                   error={Boolean(errors.maxFee)} helperText={errors.maxFee || 'Optional'} fullWidth slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
-                <TextField required label="Effective from" type="datetime-local" value={values.effectiveFrom} onChange={(event) => updateField('effectiveFrom', event.target.value)}
-                  error={Boolean(errors.effectiveFrom)} helperText={errors.effectiveFrom || 'Your local time'} fullWidth slotProps={{ inputLabel: { shrink: true } }} />
-                <TextField label="Effective to" type="datetime-local" value={values.effectiveTo} onChange={(event) => updateField('effectiveTo', event.target.value)}
-                  error={Boolean(errors.effectiveTo)} helperText={errors.effectiveTo || 'Optional · your local time'} fullWidth slotProps={{ inputLabel: { shrink: true } }} />
+                <DateTimeField required label="Effective from" value={values.effectiveFrom} onChange={(value) => updateField('effectiveFrom', value)}
+                  disabled={saving || Boolean(pending)} error={Boolean(errors.effectiveFrom)} helperText={errors.effectiveFrom || 'Your local time'} />
+                <DateTimeField label="Effective to" value={values.effectiveTo} onChange={(value) => updateField('effectiveTo', value)}
+                  disabled={saving || Boolean(pending)} error={Boolean(errors.effectiveTo)} helperText={errors.effectiveTo || 'Optional · your local time'} />
               </Box>
             </>}
 

@@ -36,7 +36,7 @@ function mapUser(user: ApiUser): UserRecord {
   return { id: user.userId, firstName: user.firstName, lastName: user.lastName,
     name: `${user.firstName} ${user.lastName}`, email: user.email,
     status: user.status === 'ACTIVE' ? 'Active' : user.status === 'SUSPENDED' ? 'Suspended' : user.status,
-    joined: new Date(user.createdAt).toLocaleDateString(), phoneNumber: user.phoneNumber ?? undefined,
+    joined: new Date(user.createdAt).toLocaleDateString(), createdAt: user.createdAt, phoneNumber: user.phoneNumber ?? undefined,
     countryOfResidence: user.countryOfResidence ?? undefined, nationality: user.nationality ?? undefined,
     kycStatus: user.kycStatus ?? undefined, wallets: [], activity: [] };
 }

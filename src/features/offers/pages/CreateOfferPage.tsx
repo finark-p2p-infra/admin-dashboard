@@ -9,6 +9,7 @@ import {
   Alert, Box, Button, Card, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider,
   InputAdornment, MenuItem, Stack, TextField, Typography,
 } from '@mui/material';
+import DateTimeField from '../../../shared/components/DateTimeField';
 
 interface OfferForm {
   user: string;
@@ -131,7 +132,7 @@ export default function CreateOfferPage() {
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 2.5 }}>
               <TextField fullWidth label="Minimum match amount" value={values.minimum} onChange={(event) => updateField('minimum', event.target.value)} error={Boolean(errors.minimum)} helperText={errors.minimum || `Optional · in ${values.fromCurrency}`} slotProps={{ htmlInput: { inputMode: 'decimal' }, input: { endAdornment: <InputAdornment position="end">{values.fromCurrency}</InputAdornment> } }} />
               <TextField fullWidth label="Maximum match amount" value={values.maximum} onChange={(event) => updateField('maximum', event.target.value)} error={Boolean(errors.maximum)} helperText={errors.maximum || `Optional · in ${values.fromCurrency}`} slotProps={{ htmlInput: { inputMode: 'decimal' }, input: { endAdornment: <InputAdornment position="end">{values.fromCurrency}</InputAdornment> } }} />
-              <TextField required fullWidth type="datetime-local" label="Offer expires" value={values.expiresAt} onChange={(event) => updateField('expiresAt', event.target.value)} error={Boolean(errors.expiresAt)} helperText={errors.expiresAt || 'Select a future date and time.'} slotProps={{ inputLabel: { shrink: true } }} />
+              <DateTimeField required label="Offer expires" value={values.expiresAt} onChange={(value) => updateField('expiresAt', value)} error={Boolean(errors.expiresAt)} helperText={errors.expiresAt || 'Select a future date and time.'} />
             </Box>
           </Card>
         </Stack>

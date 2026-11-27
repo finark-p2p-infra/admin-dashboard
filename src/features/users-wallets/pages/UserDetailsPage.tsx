@@ -15,6 +15,15 @@ import CreateWallets from '../components/CreateWallets';
 /** Derive avatar initials from the user's display name. */
 const initials = (name: string) => name.split(' ').map((part) => part[0]).join('');
 
+/** Format the service timestamp in local time, falling back to the existing display value if unavailable. */
+function formatJoinedDate(createdAt: string | undefined, fallback: string): string {
+  if (!createdAt) return fallback;
+  const date = new Date(createdAt);
+  return Number.isNaN(date.getTime()) ? fallback : new Intl.DateTimeFormat('en-US', {
+    month: 'long', day: 'numeric', year: 'numeric',
+  }).format(date);
+}
+
 /** Load the selected profile and wallet balances, with independent error states. */
 export default function UserDetailsPage() {
   const { userId } = useParams<{ userId: string }>();
@@ -91,7 +100,7 @@ export default function UserDetailsPage() {
             <Typography component="dt">Full name</Typography><Typography component="dd">{user.name}</Typography>
             <Typography component="dt">Email</Typography><Typography component="dd">{user.email}</Typography>
             <Typography component="dt">Status</Typography><Typography component="dd">{user.status}</Typography>
-            <Typography component="dt">Joined</Typography><Typography component="dd">{user.joined}</Typography>
+            <Typography component="dt">Joined</Typography><Typography component="dd">{formatJoinedDate(user.createdAt, user.joined)}</Typography>
             <Typography component="dt">Phone number</Typography><Typography component="dd">{user.phoneNumber || 'Not provided'}</Typography>
             <Typography component="dt">Country of residence</Typography><Typography component="dd">{user.countryOfResidence || 'Not provided'}</Typography>
             <Typography component="dt">Nationality</Typography><Typography component="dd">{user.nationality || 'Not provided'}</Typography>

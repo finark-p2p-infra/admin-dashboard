@@ -21,6 +21,7 @@ export interface UserRecord {
   email: string;
   status: UserStatus;
   joined: string;
+  createdAt?: string;
   firstName?: string;
   lastName?: string;
   phoneNumber?: string;

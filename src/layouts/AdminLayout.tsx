@@ -84,7 +84,7 @@ function NavigationGroup({ label, icon, active, open, onToggle, onNavigate, item
       <Collapse in={open} timeout="auto" unmountOnExit>
         <List id={submenuId} disablePadding sx={{
           display: 'flex', flexDirection: 'column', gap: 0.75, pt: 0.5, pb: 0.5, position: 'relative',
-          // The connector ends at the final submenu item and sits behind the active marker.
+          // The connector ends at the final submenu item and sits behind each marker.
           '&::before': { content: '""', position: 'absolute', left: 25, top: 0, bottom: 22,
             width: '1px', bgcolor: 'rgba(189,199,220,0.35)' },
         }}>
@@ -99,12 +99,14 @@ function NavigationGroup({ label, icon, active, open, onToggle, onNavigate, item
               sx={{
                 position: 'relative', ml: 0.5, pl: 5.75, py: 0.75, borderRadius: 2, color: '#bdc7dc',
                 '& .MuiListItemText-primary': { fontSize: 13, fontWeight: 500 },
+                '&::before': { content: '""', position: 'absolute', left: 18, top: '50%',
+                  transform: 'translateY(-50%)', width: 7, height: 7, boxSizing: 'border-box',
+                  borderRadius: '50%', border: '1px solid #bdc7dc', bgcolor: '#101a39' },
                 '&:hover': { bgcolor: 'rgba(255,255,255,0.07)' },
                 '&.Mui-selected, &.Mui-selected:hover': {
                   bgcolor: 'rgba(92,88,206,0.48)', color: '#fff',
                   '& .MuiListItemText-primary': { fontWeight: 650 },
-                  '&::before': { content: '""', position: 'absolute', left: 18, top: '50%',
-                    transform: 'translateY(-50%)', width: 7, height: 7, borderRadius: '50%', bgcolor: '#fff' },
+                  '&::before': { borderColor: '#fff', bgcolor: '#fff' },
                 },
               }}
             >
@@ -124,24 +126,22 @@ export default function AdminLayout() {
   const { pathname } = useLocation();
   const usersActive = pathname === '/users-wallets' || pathname.startsWith('/users-wallets/');
   const createActive = pathname === '/users-wallets/new';
-  const [usersOpen, setUsersOpen] = useState(usersActive);
   const offersActive = pathname === '/offers' || pathname.startsWith('/offers/');
   const createOfferActive = pathname === '/offers/new';
-  const [offersOpen, setOffersOpen] = useState(offersActive);
   const feesActive = pathname === '/fees' || pathname.startsWith('/fees/');
-  const [feesOpen, setFeesOpen] = useState(feesActive);
+  const [openGroup, setOpenGroup] = useState<'users' | 'offers' | 'fees' | null>(
+    usersActive ? 'users' : offersActive ? 'offers' : feesActive ? 'fees' : null,
+  );
 
+  // Keep navigation in sync with direct links and browser history as well as sidebar clicks.
   useEffect(() => {
-    if (usersActive) setUsersOpen(true);
-  }, [pathname, usersActive]);
+    setOpenGroup(usersActive ? 'users' : offersActive ? 'offers' : feesActive ? 'fees' : null);
+  }, [pathname, usersActive, offersActive, feesActive]);
 
-  useEffect(() => {
-    if (offersActive) setOffersOpen(true);
-  }, [pathname, offersActive]);
-
-  useEffect(() => {
-    if (feesActive) setFeesOpen(true);
-  }, [pathname, feesActive]);
+  /** Toggle one navigation group while closing any other expanded group. */
+  function toggleGroup(group: 'users' | 'offers' | 'fees') {
+    setOpenGroup((current) => current === group ? null : group);
+  }
 
   const sidebar = (
     <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: '#101a39', color: '#fff' }}>
@@ -162,8 +162,8 @@ export default function AdminLayout() {
         <List disablePadding>
           {navigation.map((item) => item.path === '/offers' ? (
             <NavigationGroup
-              key={item.path} label="Offers" icon={item.icon} active={offersActive} open={offersOpen}
-              onToggle={() => setOffersOpen((open) => !open)} onNavigate={() => setMenuOpen(false)}
+              key={item.path} label="Offers" icon={item.icon} active={offersActive} open={openGroup === 'offers'}
+              onToggle={() => toggleGroup('offers')} onNavigate={() => { setOpenGroup('offers'); setMenuOpen(false); }}
               items={[
                 { label: 'Offers', path: '/offers', selected: offersActive && !createOfferActive },
                 { label: 'Create Offers', path: '/offers/new', selected: createOfferActive },
@@ -171,12 +171,12 @@ export default function AdminLayout() {
             />
           ) : item.path === '/fees' ? (
             <NavigationGroup
-              key={item.path} label="Fees" icon={item.icon} active={feesActive} open={feesOpen}
-              onToggle={() => setFeesOpen((open) => !open)} onNavigate={() => setMenuOpen(false)}
+              key={item.path} label="Fees" icon={item.icon} active={feesActive} open={openGroup === 'fees'}
+              onToggle={() => toggleGroup('fees')} onNavigate={() => { setOpenGroup('fees'); setMenuOpen(false); }}
               items={[
-                { label: 'Fee configurations', path: '/fees', selected: pathname === '/fees' },
-                { label: 'Create fee', path: '/fees/new', selected: pathname === '/fees/new' },
-                { label: 'Calculation history', path: '/fees/history', selected: pathname === '/fees/history' },
+                { label: 'Fee Configurations', path: '/fees', selected: pathname === '/fees' },
+                { label: 'Create Fee', path: '/fees/new', selected: pathname === '/fees/new' },
+                { label: 'Calculation History', path: '/fees/history', selected: pathname === '/fees/history' },
               ]}
             />
           ) : (
@@ -184,7 +184,7 @@ export default function AdminLayout() {
               key={item.path}
               component={NavLink}
               to={item.path}
-              onClick={() => setMenuOpen(false)}
+              onClick={() => { setOpenGroup(null); setMenuOpen(false); }}
               sx={{
                 borderRadius: 2,
                 color: '#bdc7dc',
@@ -206,11 +206,11 @@ export default function AdminLayout() {
             </ListItemButton>
           ))}
           <NavigationGroup
-            label="Users & wallets" icon={<AccountBalanceWalletOutlined />} active={usersActive} open={usersOpen}
-            onToggle={() => setUsersOpen((open) => !open)} onNavigate={() => setMenuOpen(false)}
+            label="Users & wallets" icon={<AccountBalanceWalletOutlined />} active={usersActive} open={openGroup === 'users'}
+            onToggle={() => toggleGroup('users')} onNavigate={() => { setOpenGroup('users'); setMenuOpen(false); }}
             items={[
               { label: 'Users', path: '/users-wallets', selected: usersActive && !createActive },
-              { label: 'Create user', path: '/users-wallets/new', selected: createActive },
+              { label: 'Create User', path: '/users-wallets/new', selected: createActive },
             ]}
           />
         </List>
