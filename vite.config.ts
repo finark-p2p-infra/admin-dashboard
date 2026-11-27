@@ -22,6 +22,9 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       [/^\/api\/v1\/offers\/marketplace\/cursor$/, 'GET'],
       [/^\/api\/v1\/admin\/offers$/, 'GET'],
       [/^\/api\/v1\/admin\/offers\/[0-9a-fA-F-]{36}\/cancel$/, 'POST'],
+      [/^\/api\/v1\/exchanges\/quote$/, 'POST'],
+      [/^\/api\/v1\/exchanges$/, 'POST'],
+      [/^\/api\/v1\/exchanges\/[0-9a-fA-F-]{36}$/, 'GET'],
     ];
     if (routes.some(([pattern, method]) => pattern.test(path) && request.method === method)) {
       if (path.startsWith('/api/v1/admin/fees/')) {
@@ -51,13 +54,13 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
         }
         request.headers['x-admin-id'] = offerAdminUserId;
       }
-      if (path === '/api/v2/offers' || path === '/api/v1/offers/marketplace/cursor') {
+      if (path === '/api/v2/offers' || path === '/api/v1/offers/marketplace/cursor' || path.startsWith('/api/v1/exchanges')) {
         // Creation and discovery act on the selected user, not the administrative placeholder.
         delete request.headers['x-admin-id'];
         if (!request.headers['x-user-id'] || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.headers['x-user-id'])) {
           res.statusCode = 400;
           res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify({ code: 'USER_IDENTITY_NOT_CONFIGURED', message: 'Select a valid user before creating an offer.' }));
+          res.end(JSON.stringify({ code: 'USER_IDENTITY_NOT_CONFIGURED', message: 'Select a valid user before making this request.' }));
           return;
         }
       }
@@ -71,12 +74,14 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
 // These routes are a local-development bridge, not an authenticated API gateway.
 // Keep the list narrow: Wallet's other internal endpoints must not be exposed.
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, '.', ['USER_API_URL', 'WALLET_API_URL', 'FEE_API_URL', 'FEE_ADMIN_USER_ID', 'OFFER_API_URL', 'OFFER_ADMIN_USER_ID']);
+  const env = loadEnv(mode, '.', ['USER_API_URL', 'WALLET_API_URL', 'FEE_API_URL', 'FEE_ADMIN_USER_ID', 'OFFER_API_URL', 'OFFER_ADMIN_USER_ID', 'MATCHING_API_URL']);
   const user = env.USER_API_URL || 'http://127.0.0.1:8081';
   const wallet = env.WALLET_API_URL || 'http://127.0.0.1:8080';
   const fee = env.FEE_API_URL || 'http://127.0.0.1:8085';
   const offer = env.OFFER_API_URL || 'http://127.0.0.1:8083';
+  const matching = env.MATCHING_API_URL || 'http://127.0.0.1:8084';
   const proxy: Record<string, string | ProxyOptions> = {
+    '^/api/v1/exchanges(?:/quote|/[0-9a-fA-F-]{36})?(?:\\?.*)?$': matching,
     '^/api/v1/admin/fees/': fee,
     '^/api/v1/admin/offers(?:/[0-9a-fA-F-]{36}/cancel)?(?:\\?.*)?$': offer,
     '^/api/v1/offers/marketplace/cursor(?:\\?.*)?$': offer,

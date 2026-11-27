@@ -102,8 +102,8 @@ wallets in both currencies for settlement; it reserves the user's sending funds
 and becomes available for customers to select. Cancelling releases its remaining
 reservation and requires an operator reason. Find offers uses the live marketplace
 for the selected user and collects an ordered selection in the current screen;
-results are indicative and do not reserve funds or offer capacity. Quote and
-confirmation will be implemented in the Exchanges workflow.
+results are indicative and do not reserve funds or offer capacity. To review a
+quote and confirm an exchange, use the Exchanges workflow under Transactions.
 
 Offer creation saves its exact payload and idempotency key in the browser tab
 before sending. If the result is uncertain, retry the same request or review
@@ -171,3 +171,22 @@ not a secure production gateway. Do not expose it to untrusted networks or use
 it with production data. A properly authenticated and authorized admin gateway
 is required before deployment. A static `dist/` deployment also needs such a
 gateway; the local Vite proxy is not part of the built frontend.
+
+### Exchanges
+
+Under **Transactions → Exchanges**, an operator selects a user, searches live
+marketplace offers, orders the selected offers, and requests an expiring quote.
+The quote shows source-currency coverage and shortfall, rates, and the selected
+user's per-leg fees. Confirming starts settlement. Status refresh reads the
+current result; **Resume settlement** replays the confirmation using the same
+idempotency key to advance recovery when needed.
+
+The browser saves confirmation recovery information before submitting, so a
+reload can safely retry an uncertain outcome. Clearing browser storage removes
+that local recovery record. A settlement's target-currency totals describe its
+quoted legs; review the source-currency quote shortfall separately.
+
+Set `MATCHING_API_URL` to the Matching service origin when it differs from the
+local default, `http://127.0.0.1:8084`, and restart the dashboard development
+server after changing it. User, Wallet, Offer, Matching, Settlement, and Fee
+services must be available for the complete exchange flow.

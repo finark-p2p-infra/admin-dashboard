@@ -10,6 +10,7 @@ import {
   MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField,
   Tooltip, Typography,
 } from '@mui/material';
+import ExchangePanel from '../../exchanges/components/ExchangePanel';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { getCurrencies, listUsers } from '../../users-wallets/api/usersApi';
 import type { UserRecord } from '../../users-wallets/types';
@@ -37,7 +38,8 @@ function displayExpiry(value: string): string {
 }
 
 /** Discover live marketplace offers for one user and retain their selection order locally. */
-export default function DiscoverOffersPage() {
+export default function DiscoverOffersPage({ exchangeMode = false }: { exchangeMode?: boolean }) {
+  const [exchangeLocked, setExchangeLocked] = useState(false);
   const [user, setUser] = useState<UserRecord | null>(null);
   const [userInput, setUserInput] = useState('');
   const [userSearch, setUserSearch] = useState('');
@@ -124,14 +126,14 @@ export default function DiscoverOffersPage() {
   }
 
   return <Box>
-    <Button component={RouterLink} to="/offers" startIcon={<ArrowBackRoundedIcon />} sx={{ mb: 2, ml: -1 }}>Back to offers</Button>
+    <Button component={RouterLink} to={exchangeMode ? "/transactions" : "/offers"} startIcon={<ArrowBackRoundedIcon />} sx={{ mb: 2, ml: -1 }}>{exchangeMode ? "Back to transactions" : "Back to offers"}</Button>
     <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} gap={1} sx={{ mb: 0.75 }}>
-      <Typography variant="h4" component="h1">Find offers</Typography><Chip label="Live marketplace" size="small" color="primary" variant="outlined" sx={{ alignSelf: { xs: 'flex-start', sm: 'center' } }} />
+      <Typography variant="h4" component="h1">{exchangeMode ? "Exchanges" : "Find offers"}</Typography><Chip label="Live marketplace" size="small" color="primary" variant="outlined" sx={{ alignSelf: { xs: 'flex-start', sm: 'center' } }} />
     </Stack>
     <Typography color="text.secondary" sx={{ mb: 2.5 }}>Search and select offers for a user’s exchange.</Typography>
     <Alert severity="info" sx={{ mb: 3 }}>Results are indicative and can change at any time. The selected user's own offers are excluded. Searching and selecting do not reserve funds, create a quote, or start settlement.</Alert>
 
-    <Box component="form" onSubmit={searchOffers} noValidate>
+    <Box component="fieldset" disabled={exchangeLocked} sx={{ border: 0, p: 0, m: 0, minWidth: 0 }}><Box component="form" onSubmit={searchOffers} noValidate>
       <Card variant="outlined" sx={{ p: { xs: 2, md: 3 }, mb: 2.5 }}>
         <Typography component="h2" variant="h6">Exchange search</Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2.5 }}>Select an active user and enter the amount they want to send.</Typography>
@@ -212,7 +214,7 @@ export default function DiscoverOffersPage() {
 
       <Card component="aside" aria-label="Selected offers" variant="outlined" sx={{ p: 2.5, minWidth: 0 }}>
         <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}><Typography component="h2" variant="h6">Selected offers</Typography><Chip size="small" label={`${selected.length} / 20`} /></Stack>
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: 2 }}>Selections stay until you leave this screen or change the search. Their details reflect when they were selected and may change. The order shown will matter when quoting is added.</Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: 2 }}>Selections stay until you leave this screen or change the search. Their details reflect when they were selected and may change. The order shown determines how the quote allocates offers.</Typography>
         {!selected.length && <Typography variant="body2" color="text.secondary">Select offers from the list to review them here.</Typography>}
         {selected.map((offer, index) => <Box key={offer.offerId} sx={{ py: 1.5, borderTop: '1px solid', borderColor: 'divider' }}>
           <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
@@ -227,9 +229,10 @@ export default function DiscoverOffersPage() {
           <Typography variant="body2" color="text.secondary">1 {offer.fromCurrency} = {offer.rate} {offer.toCurrency}</Typography>
           <Button size="small" sx={{ ml: -1, mt: 0.5 }} onClick={() => toggleOffer(offer)}>Remove</Button>
         </Box>)}
-        <Alert severity="info" sx={{ mt: 2 }}>Quoting and confirmation will be added next. These selections are not saved or submitted.</Alert>
+        {!exchangeMode && <Alert severity="info" sx={{ mt: 2 }}>These selections are not saved. Use Transactions → Exchanges to request a quote and confirm settlement.</Alert>}
         {results.isFetching && <Stack direction="row" alignItems="center" spacing={1} sx={{ mt: 1.5 }}><CircularProgress size={14} /><Typography variant="caption" color="text.secondary">Updating availability</Typography></Stack>}
       </Card>
-    </Box>
+    </Box></Box>
+    {exchangeMode && <ExchangePanel search={search} offerIds={selected.map((offer) => offer.offerId)} onLockChange={setExchangeLocked} />}
   </Box>;
 }
