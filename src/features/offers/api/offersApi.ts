@@ -9,6 +9,18 @@ export interface Offer {
 }
 
 export interface OfferPage { content: Offer[]; page: number; size: number; totalElements: number; totalPages: number }
+/** One indicative marketplace offer. Amounts are in the maker's fromCurrency. */
+export interface MarketplaceOffer {
+  offerId: string; fromCurrency: string; toCurrency: string; remainingAmount: string;
+  rate: string; status: 'OPEN' | 'PARTIALLY_FILLED'; expiresAt: string;
+}
+/** Exact last-row ordering fields returned by the live marketplace cursor. */
+export interface MarketplaceCursor { rate: string; createdAt: string; offerId: string }
+export interface MarketplacePage { content: MarketplaceOffer[]; nextCursor: MarketplaceCursor | null }
+export interface MarketplaceSearch {
+  userId: string; sourceCurrency: string; targetCurrency: string; sendAmount: string;
+  allowPartial?: boolean; size?: number; cursor?: MarketplaceCursor;
+}
 export interface CreateOfferPayload {
   fromCurrency: string; toCurrency: string; amount: string; expectedReceiveAmount: string;
   minMatchAmount: string | null; maxMatchAmount: string | null; expiresAt: string;
@@ -80,6 +92,75 @@ export function uncertainOutcome(error: unknown): boolean {
 
 const offerStatuses: OfferStatus[] = ['OPEN', 'PARTIALLY_FILLED', 'FULLY_FILLED', 'EXPIRED', 'CANCELLED'];
 const decimalPattern = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Test a JSON decimal string for positivity without rounding through JavaScript Number. */
+function isPositiveDecimal(value: unknown): value is string {
+  if (typeof value !== 'string' || !decimalPattern.test(value) || value.startsWith('-')) return false;
+  return /[1-9]/.test(value.split(/[eE]/, 1)[0]);
+}
+
+/** Check a service offset timestamp without changing the original cursor text. */
+function isOffsetTimestamp(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(value)
+    && Number.isFinite(Date.parse(value));
+}
+
+/** Fetch one live page for a customer's send budget and retain its exact continuation cursor. */
+export async function searchMarketplaceOffers(search: MarketplaceSearch): Promise<MarketplacePage> {
+  const source = search.sourceCurrency.toUpperCase();
+  const target = search.targetCurrency.toUpperCase();
+  const size = search.size ?? 20;
+  const amountParts = typeof search.sendAmount === 'string' ? /^(\d{1,15})(?:\.(\d{1,4}))?$/.exec(search.sendAmount) : null;
+  const amountUnits = amountParts ? BigInt(amountParts[1]) * 10000n + BigInt((amountParts[2] || '').padEnd(4, '0')) : 0n;
+  if (!uuidPattern.test(search.userId) || !/^[A-Z]{3}$/.test(source) || !/^[A-Z]{3}$/.test(target) || source === target
+      || !amountParts || amountUnits <= 0n || !Number.isInteger(size) || size < 1 || size > 100
+      || (search.allowPartial !== undefined && typeof search.allowPartial !== 'boolean')) {
+    throw new OfferApiError('Choose a user, different currencies, and a positive send amount with up to four decimal places.', 400, 'INVALID_MARKETPLACE_SEARCH');
+  }
+  const cursor = search.cursor;
+  if (cursor && (!isPositiveDecimal(cursor.rate) || !isOffsetTimestamp(cursor.createdAt)
+      || typeof cursor.offerId !== 'string' || !uuidPattern.test(cursor.offerId))) {
+    throw new OfferApiError('The marketplace cursor is invalid. Start a new search.', 400, 'INVALID_MARKETPLACE_CURSOR');
+  }
+  // The service names the pair from the maker's perspective: the customer sends
+  // the maker's desired currency and receives the maker's offered currency.
+  const query = new URLSearchParams({ fromCurrency: target, toCurrency: source, sendAmount: search.sendAmount,
+    allowPartial: String(search.allowPartial ?? true), size: String(size) });
+  if (cursor) {
+    query.set('afterRate', cursor.rate);
+    query.set('afterCreatedAt', cursor.createdAt);
+    query.set('afterId', cursor.offerId);
+  }
+  const value = await request(`/api/v1/offers/marketplace/cursor?${query}`, { headers: { 'X-User-ID': search.userId } });
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new OfferApiError('The Offer service returned an invalid marketplace page.');
+  const result = value as Record<string, unknown>;
+  if (!Array.isArray(result.content) || result.content.length > size || !('nextCursor' in result))
+    throw new OfferApiError('The Offer service returned an invalid marketplace page.');
+  const content = result.content.map((entry): MarketplaceOffer => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new OfferApiError('The Offer service returned an invalid marketplace offer.');
+    const row = entry as Record<string, unknown>;
+    if (typeof row.offerId !== 'string' || !uuidPattern.test(row.offerId) || row.fromCurrency !== target || row.toCurrency !== source
+        || !isPositiveDecimal(row.remainingAmount) || !isPositiveDecimal(row.rate) || !isOffsetTimestamp(row.expiresAt)
+        || (row.status !== 'OPEN' && row.status !== 'PARTIALLY_FILLED')) {
+      throw new OfferApiError('The Offer service returned an invalid marketplace offer.');
+    }
+    return row as unknown as MarketplaceOffer;
+  });
+  let nextCursor: MarketplaceCursor | null = null;
+  if (result.nextCursor !== null) {
+    if (!result.nextCursor || typeof result.nextCursor !== 'object' || Array.isArray(result.nextCursor))
+      throw new OfferApiError('The Offer service returned an invalid marketplace cursor.');
+    const next = result.nextCursor as Record<string, unknown>;
+    const last = content[content.length - 1];
+    if (!last || typeof next.offerId !== 'string' || !uuidPattern.test(next.offerId) || next.offerId !== last.offerId
+        || !isPositiveDecimal(next.rate) || !isOffsetTimestamp(next.createdAt)) {
+      throw new OfferApiError('The Offer service returned an invalid marketplace cursor.');
+    }
+    nextCursor = { offerId: next.offerId, rate: next.rate, createdAt: next.createdAt };
+  }
+  return { content, nextCursor };
+}
 
 /** Validate a service offer without inventing an expected receive amount for the v1 admin response. */
 function mapOffer(value: unknown): Offer {

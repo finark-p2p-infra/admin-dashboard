@@ -27,9 +27,9 @@ the services you are running, then restart Vite.
 
 Start Offer and its PostgreSQL database with `docker compose up --build` from
 `../offer-service-api`. Its Compose configuration expects Wallet on host port
-8080 and Matching on host port 8084; override their service URLs when necessary.
-Offer's automatic-matching delivery is enabled by default. Matching and its
-downstream services must be configured and running to process these requests.
+8080; override `WALLET_SERVICE_BASE_URL` when necessary. New offers become
+available for customer-selected exchanges; creating an offer does not start
+automatic matching.
 To view or cancel offers, set `OFFER_ADMIN_USER_ID` to a local development UUID
 in `.env.local` and restart Vite. This identity is a placeholder, not
 authentication or authorization.
@@ -95,12 +95,15 @@ currently share `src/shared/components/PlaceholderPage.tsx`, which displays the
 page title. Replace that route with the feature's page when implementing it.
 The root route opens `/users-wallets`.
 
-The **Offers** navigation group expands to **Offers** (`/offers`) and
-**Create Offers** (`/offers/new`). The list uses the Offer service's user ID and
+The **Offers** navigation group includes **Offers** (`/offers`), **Create Offers**
+(`/offers/new`), and **Find offers** (`/offers/discover`). The list uses the Offer service's user ID and
 status filters and server-side pagination. Creating an offer requires active
-wallets in both currencies for settlement; it reserves the user's sending funds,
-and automatic matching may begin. Cancelling releases its remaining reservation
-and requires an operator reason.
+wallets in both currencies for settlement; it reserves the user's sending funds
+and becomes available for customers to select. Cancelling releases its remaining
+reservation and requires an operator reason. Find offers uses the live marketplace
+for the selected user and collects an ordered selection in the current screen;
+results are indicative and do not reserve funds or offer capacity. Quote and
+confirmation will be implemented in the Exchanges workflow.
 
 Offer creation saves its exact payload and idempotency key in the browser tab
 before sending. If the result is uncertain, retry the same request or review

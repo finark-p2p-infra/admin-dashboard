@@ -81,3 +81,49 @@ test('errors retain backend details and ambiguous response statuses require reco
   assert.equal(api.uncertainOutcome(new api.OfferApiError('no bridge identity', 503, 'ADMIN_IDENTITY_NOT_CONFIGURED')), false);
   assert.equal(api.uncertainOutcome(new api.OfferApiError('no selected user', 400, 'USER_IDENTITY_NOT_CONFIGURED')), false);
 });
+
+test('marketplace discovery uses the customer identity and maker currency direction without rounding cursor amounts', async () => {
+  const captured = [];
+  const row = '{"offerId":"ae86aa75-1c52-4e1e-a93f-70966bed7714","fromCurrency":"CAD","toCurrency":"NGN","remainingAmount":12345678901234.1234,"rate":0.00000001,"status":"PARTIALLY_FILLED","expiresAt":"2035-01-01T12:00:00Z"}';
+  globalThis.fetch = async (url, init) => {
+    captured.push({ url, init });
+    return new Response(`{"content":[${row}],"nextCursor":{"rate":0.00000001,"createdAt":"2026-01-01T12:00:00+01:00","offerId":"ae86aa75-1c52-4e1e-a93f-70966bed7714"}}`);
+  };
+  const search = { userId: '00000000-0000-4000-8000-000000000010', sourceCurrency: 'NGN', targetCurrency: 'CAD', sendAmount: '12345678901234.1234', size: 20 };
+  const first = await api.searchMarketplaceOffers(search);
+  const url = new URL(captured[0].url, 'http://localhost');
+  assert.equal(url.pathname, '/api/v1/offers/marketplace/cursor');
+  assert.equal(url.searchParams.get('fromCurrency'), 'CAD');
+  assert.equal(url.searchParams.get('toCurrency'), 'NGN');
+  assert.equal(url.searchParams.get('sendAmount'), '12345678901234.1234');
+  assert.equal(url.searchParams.get('allowPartial'), 'true');
+  assert.equal(captured[0].init.headers['X-User-ID'], search.userId);
+  assert.equal(first.content[0].remainingAmount, '12345678901234.1234');
+  assert.equal(first.content[0].rate, '0.00000001');
+  assert.deepEqual(first.nextCursor, { rate: '0.00000001', createdAt: '2026-01-01T12:00:00+01:00', offerId: 'ae86aa75-1c52-4e1e-a93f-70966bed7714' });
+  await api.searchMarketplaceOffers({ ...search, cursor: first.nextCursor });
+  const next = new URL(captured[1].url, 'http://localhost').searchParams;
+  assert.equal(next.get('afterRate'), '0.00000001');
+  assert.equal(next.get('afterCreatedAt'), '2026-01-01T12:00:00+01:00');
+  assert.equal(next.get('afterId'), first.nextCursor.offerId);
+});
+
+test('marketplace discovery rejects incomplete or invalid input without a request', async () => {
+  globalThis.fetch = async () => { throw new Error('must not send'); };
+  const valid = { userId: '00000000-0000-4000-8000-000000000010', sourceCurrency: 'NGN', targetCurrency: 'CAD', sendAmount: '1' };
+  for (const fields of [{ userId: '' }, { targetCurrency: 'NGN' }, { sendAmount: '0' }, { sendAmount: '1.00001' }, { size: 101 },
+    { cursor: { rate: '1', createdAt: '2026-01-01T12:00:00Z' } }]) {
+    await assert.rejects(api.searchMarketplaceOffers({ ...valid, ...fields }), (error) => error.status === 400);
+  }
+});
+
+test('marketplace discovery rejects malformed or mismatched pages rather than hiding errors', async () => {
+  const valid = { userId: '00000000-0000-4000-8000-000000000010', sourceCurrency: 'NGN', targetCurrency: 'CAD', sendAmount: '1' };
+  for (const body of ['{"content":[]}', '{"content":[],"nextCursor":{}}',
+    '{"content":[{"offerId":"ae86aa75-1c52-4e1e-a93f-70966bed7714","fromCurrency":"NGN","toCurrency":"CAD","remainingAmount":1,"rate":1,"status":"OPEN","expiresAt":"2035-01-01T12:00:00Z"}],"nextCursor":null}']) {
+    globalThis.fetch = async () => new Response(body);
+    await assert.rejects(api.searchMarketplaceOffers(valid), /invalid marketplace/);
+  }
+  globalThis.fetch = async () => new Response('{"content":[],"nextCursor":null}');
+  assert.deepEqual(await api.searchMarketplaceOffers(valid), { content: [], nextCursor: null });
+});

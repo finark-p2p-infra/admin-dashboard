@@ -128,6 +128,7 @@ export default function AdminLayout() {
   const createActive = pathname === '/users-wallets/new';
   const offersActive = pathname === '/offers' || pathname.startsWith('/offers/');
   const createOfferActive = pathname === '/offers/new';
+  const discoverOfferActive = pathname === '/offers/discover';
   const feesActive = pathname === '/fees' || pathname.startsWith('/fees/');
   const [openGroup, setOpenGroup] = useState<'users' | 'offers' | 'fees' | null>(
     usersActive ? 'users' : offersActive ? 'offers' : feesActive ? 'fees' : null,
@@ -165,8 +166,9 @@ export default function AdminLayout() {
               key={item.path} label="Offers" icon={item.icon} active={offersActive} open={openGroup === 'offers'}
               onToggle={() => toggleGroup('offers')} onNavigate={() => { setOpenGroup('offers'); setMenuOpen(false); }}
               items={[
-                { label: 'Offers', path: '/offers', selected: offersActive && !createOfferActive },
+                { label: 'Offers', path: '/offers', selected: offersActive && !createOfferActive && !discoverOfferActive },
                 { label: 'Create Offers', path: '/offers/new', selected: createOfferActive },
+                { label: 'Find offers', path: '/offers/discover', selected: discoverOfferActive },
               ]}
             />
           ) : item.path === '/fees' ? (

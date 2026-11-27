@@ -19,6 +19,7 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       [/^\/api\/v1\/admin\/fees\/configs\/[0-9a-fA-F-]{36}\/activate$/, 'PATCH'],
       [/^\/api\/v1\/admin\/fees\/calculations$/, 'GET'],
       [/^\/api\/v2\/offers$/, 'POST'],
+      [/^\/api\/v1\/offers\/marketplace\/cursor$/, 'GET'],
       [/^\/api\/v1\/admin\/offers$/, 'GET'],
       [/^\/api\/v1\/admin\/offers\/[0-9a-fA-F-]{36}\/cancel$/, 'POST'],
     ];
@@ -50,8 +51,8 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
         }
         request.headers['x-admin-id'] = offerAdminUserId;
       }
-      if (path === '/api/v2/offers') {
-        // Creation acts on the selected user, never on the administrative placeholder.
+      if (path === '/api/v2/offers' || path === '/api/v1/offers/marketplace/cursor') {
+        // Creation and discovery act on the selected user, not the administrative placeholder.
         delete request.headers['x-admin-id'];
         if (!request.headers['x-user-id'] || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.headers['x-user-id'])) {
           res.statusCode = 400;
@@ -78,6 +79,7 @@ export default defineConfig(({ mode }) => {
   const proxy: Record<string, string | ProxyOptions> = {
     '^/api/v1/admin/fees/': fee,
     '^/api/v1/admin/offers(?:/[0-9a-fA-F-]{36}/cancel)?(?:\\?.*)?$': offer,
+    '^/api/v1/offers/marketplace/cursor(?:\\?.*)?$': offer,
     '^/api/v2/offers(?:\\?.*)?$': offer,
     '^/api/v1/users(?:\\?.*)?$': user,
     '^/api/v1/admin/users(?:/[0-9a-fA-F-]{36})?(?:\\?.*)?$': user,

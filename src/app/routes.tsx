@@ -8,6 +8,7 @@ import CreateFeePage from '../features/fees/pages/CreateFeePage';
 import FeeCalculationHistoryPage from '../features/fees/pages/FeeCalculationHistoryPage';
 import OffersPage from '../features/offers/pages/OffersPage';
 import CreateOfferPage from '../features/offers/pages/CreateOfferPage';
+import DiscoverOffersPage from '../features/offers/pages/DiscoverOffersPage';
 import PlaceholderPage from '../shared/components/PlaceholderPage';
 
 /** Define the dashboard routes and their shared administrative layout. */
@@ -22,6 +23,7 @@ export function AppRoutes() {
         <Route path="transactions" element={<PlaceholderPage title="Transactions" />} />
         <Route path="offers" element={<OffersPage />} />
         <Route path="offers/new" element={<CreateOfferPage />} />
+        <Route path="offers/discover" element={<DiscoverOffersPage />} />
         <Route path="fees" element={<FeeConfigurationsPage />} />
         <Route path="fees/new" element={<CreateFeePage />} />
         <Route path="fees/history" element={<FeeCalculationHistoryPage />} />

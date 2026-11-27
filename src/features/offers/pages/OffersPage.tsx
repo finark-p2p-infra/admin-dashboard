@@ -177,7 +177,10 @@ export default function OffersPage() {
     <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} spacing={2} sx={{ mb: 2.5 }}>
       <Box><Typography variant="h4" component="h1" sx={{ mb: 0.75 }}>Offers</Typography>
         <Typography color="text.secondary">Review offers and their matching progress.</Typography></Box>
-      <Button component={RouterLink} to="/offers/new" variant="contained" startIcon={<AddRoundedIcon />} sx={{ alignSelf: { xs: 'flex-start', sm: 'center' } }}>Create offer</Button>
+      <Stack direction="row" spacing={1} sx={{ alignSelf: { xs: 'flex-start', sm: 'center' } }}>
+        <Button component={RouterLink} to="/offers/discover" variant="outlined">Find offers</Button>
+        <Button component={RouterLink} to="/offers/new" variant="contained" startIcon={<AddRoundedIcon />}>Create offer</Button>
+      </Stack>
     </Stack>
     {navigation?.createdOfferId && <Alert severity="success" sx={{ mb: 2.5 }}>Offer created. Its current status may have changed since creation.</Alert>}
     {success && <Alert severity="success" sx={{ mb: 2.5 }} onClose={() => setSuccess('')}>{success}</Alert>}
