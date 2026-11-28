@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Alert, Box, Button, Card, Chip, Divider, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { getAdminExchange, resumeAdminExchange, searchAdminExchanges } from '../api/adminExchangesApi';
 import type { AdminExchange, ExchangeFilters } from '../api/adminExchangesApi';
+import ParticipantFees from '../../fees/components/ParticipantFees';
 
 const statuses = ['PENDING', 'PARTIALLY_SETTLED', 'UNMATCHED', 'REQUIRES_REVIEW', 'SETTLED'];
 /** Format the current service timestamp in the operator's local timezone. */
@@ -82,7 +83,7 @@ export default function NeedsReviewPage() {
         {item.requestedSourceAmount != null && <Typography>Original request: {item.requestedSourceAmount} {item.sourceCurrency} · Quoted: {item.quotedSourceAmount} {item.sourceCurrency} · Unmatched: {item.unallocatedSourceAmount} {item.sourceCurrency}</Typography>}
         <Typography>Quoted settlement target: {item.requestedAmount} {item.targetCurrency} · Settled: {item.allocatedAmount} {item.targetCurrency} · Remaining: {item.remainingAmount} {item.targetCurrency}</Typography>
         {item.status === 'REQUIRES_REVIEW' && <Alert severity="warning">This exchange requires investigation. Automatic resume is unavailable.</Alert>}
-        {item.legs?.map((leg, index) => <Box key={leg.matchId}><Divider sx={{ mb: 1.5 }} /><Typography fontWeight={700}>Leg {index + 1} · {leg.status.replaceAll('_', ' ')}</Typography><Typography sx={{ overflowWrap: 'anywhere' }}>Offer: {leg.offerId}</Typography><Typography>Send: {leg.counterAmount} {item.sourceCurrency} · Receive: {leg.matchedAmount} {item.targetCurrency} · Rate: {leg.rate}</Typography><Typography sx={{ overflowWrap: 'anywhere' }}>Transaction: {leg.transactionId ?? 'Not yet created'}</Typography></Box>)}
+        {item.legs?.map((leg, index) => <Box key={leg.matchId}><Divider sx={{ mb: 1.5 }} /><Typography fontWeight={700}>Leg {index + 1} · {leg.status.replaceAll('_', ' ')}</Typography><Typography sx={{ overflowWrap: 'anywhere' }}>Offer: {leg.offerId}</Typography><Typography>Send: {leg.counterAmount} {item.sourceCurrency} · Receive: {leg.matchedAmount} {item.targetCurrency} · Rate: {leg.rate}</Typography><Typography sx={{ overflowWrap: 'anywhere' }}>Transaction: {leg.transactionId ?? 'Not yet created'}</Typography>{leg.transactionId && <ParticipantFees transactionId={leg.transactionId} />}</Box>)}
         <Stack direction="row" spacing={1} flexWrap="wrap"><Button variant="outlined" disabled={busy || detail.isFetching} onClick={() => void detail.refetch()}>Refresh status</Button>{item.status === 'PENDING' && <Button variant="contained" disabled={busy || detail.isFetching || detail.isError} onClick={() => void resume(item)}>{busy ? 'Resuming…' : 'Resume pending exchange'}</Button>}</Stack>
       </Stack>}
     </Card>}

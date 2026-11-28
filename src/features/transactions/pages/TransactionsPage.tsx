@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Alert, Box, Button, Card, Chip, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { searchTransactions, transactionHistory, type TransactionFilters } from '../api/transactionsApi';
+import ParticipantFees from '../../fees/components/ParticipantFees';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const statuses = ['INITIATED', 'PROCESSING', 'COMPLETED', 'FAILED', 'CANCELLED'];
@@ -77,6 +78,7 @@ export default function TransactionsPage() {
           <Typography variant="body2">Creator debit: {selected.creatorDebitAmount}</Typography>
           <Typography variant="body2">Matcher debit: {selected.matcherDebitAmount}</Typography>
           <Typography variant="caption" color="text.secondary">Currency details are not included in this API response.</Typography>
+          <ParticipantFees transactionId={selected.transactionId} />
           {history.isFetching && <LoadingStatus label="Loading history…" />}
           {history.isError && <Alert severity="error" sx={{ mt: 2 }}>{history.error instanceof Error ? history.error.message : 'Unable to load history.'} <Button onClick={() => void history.refetch()}>Retry</Button></Alert>}
           {history.isSuccess && <Stack spacing={1.5} sx={{ mt: 2 }}>{history.data.length ? history.data.map((item) => <Box key={item.historyId} sx={{ borderLeft: 2, borderColor: 'primary.main', pl: 1.5 }}><Typography variant="body2" fontWeight={700}>{item.previousStatus ? `${item.previousStatus} → ` : ''}{item.newStatus}</Typography><Typography variant="caption" color="text.secondary">{new Date(item.createdAt).toLocaleString()}</Typography>{item.reason && <Typography variant="body2">{item.reason}</Typography>}</Box>) : <Typography variant="body2" color="text.secondary">No history recorded.</Typography>}</Stack>}

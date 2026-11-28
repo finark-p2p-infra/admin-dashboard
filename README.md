@@ -217,6 +217,14 @@ reload can safely retry an uncertain outcome. Clearing browser storage removes
 that local recovery record. A settlement's target-currency totals describe its
 quoted legs; review the source-currency quote shortfall separately.
 
+Transaction details and exchange legs show both participants' recorded fees
+using Settlement's internal admin endpoint. A missing fee is shown as unavailable,
+not zero. The calculation-history link searches Fee Revenue by transaction ID.
+User details display Wallet ledger entries and allow profile updates using the
+selected user's local identity header; email updates remain unavailable. These
+internal reads and placeholder identity headers require an authenticated and
+authorized admin gateway before deployment.
+
 Set `MATCHING_API_URL` to the Matching service origin when it differs from the
 local default, `http://127.0.0.1:8084`, and restart the dashboard development
 server after changing it. User, Wallet, Offer, Matching, Settlement, and Fee

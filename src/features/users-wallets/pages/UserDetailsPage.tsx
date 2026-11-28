@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
 import {
-  Alert, Avatar, Box, Button, Card, Chip, Divider, Stack, Table, TableBody,
-  TableCell, TableContainer, TableHead, TableRow, Typography,
+  Alert, Avatar, Box, Button, Card, Chip, Divider, Stack, Typography,
 } from '@mui/material';
 import { Link as RouterLink, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -11,6 +10,7 @@ import { ApiError, getAvailability, getUser, mapWallets } from '../api/usersApi'
 import UpdateProfileDialog from '../components/UpdateProfileDialog';
 import WalletActions from '../components/WalletActions';
 import CreateWallets from '../components/CreateWallets';
+import WalletHistory from '../components/WalletHistory';
 
 /** Derive avatar initials from the user's display name. */
 const initials = (name: string) => name.split(' ').map((part) => part[0]).join('');
@@ -143,36 +143,7 @@ export default function UserDetailsPage() {
         </Card>
       </Box>
 
-      <Card variant="outlined" component="section" aria-labelledby="activity-heading" sx={{ mt: 2.5 }}>
-        <Box sx={{ p: { xs: 2.5, md: 3 } }}>
-          <Typography id="activity-heading" variant="h6" component="h2">Recent activity</Typography>
-          <Typography variant="body2" color="text.secondary">Activity is not connected yet.</Typography>
-        </Box>
-        <Divider />
-        {user.activity.length === 0 ? (
-          <Typography variant="body2" color="text.secondary" sx={{ p: 3 }}>Activity is not connected yet.</Typography>
-        ) : (
-          <TableContainer>
-            <Table aria-label="Recent activity" sx={{ minWidth: 600 }}>
-              <TableHead>
-                <TableRow sx={(theme) => ({ bgcolor: theme.palette.mode === 'dark' ? '#252f42' : '#f8f9fc' })}>
-                  <TableCell>Activity</TableCell><TableCell>Reference</TableCell><TableCell>Date</TableCell>
-                  <TableCell>Status</TableCell><TableCell align="right">Amount</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {user.activity.map((item) => (
-                  <TableRow key={item.id}>
-                    <TableCell>{item.title}</TableCell><TableCell>{item.id}</TableCell>
-                    <TableCell sx={{ whiteSpace: 'nowrap' }}>{item.date}</TableCell><TableCell>{item.status}</TableCell>
-                    <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>{item.amount}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </TableContainer>
-        )}
-      </Card>
+      <WalletHistory key={user.id} userId={user.id} />
     </Box>
   );
 }

@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
 import {
   Alert, Box, Button, Card, Chip, FormControl, InputLabel, MenuItem, Select, Stack,
@@ -18,10 +19,12 @@ const referenceTypes = [
 
 /** Search recorded fee snapshots by their exact reference and show their participant when available. */
 export default function FeeCalculationHistoryPage() {
+  const [params] = useSearchParams();
+  const initialReference = params.get('referenceId') || '';
   const [referenceType, setReferenceType] = useState('TRANSACTION_PARTICIPANT');
-  const [referenceId, setReferenceId] = useState('');
+  const [referenceId, setReferenceId] = useState(initialReference);
   const [error, setError] = useState('');
-  const [submitted, setSubmitted] = useState<{ id: string; type: string } | null>(null);
+  const [submitted, setSubmitted] = useState<{ id: string; type: string } | null>(UUID_PATTERN.test(initialReference) ? { id: initialReference, type: 'TRANSACTION_PARTICIPANT' } : null);
   const [page, setPage] = useState(0);
   const [selectedId, setSelectedId] = useState('');
   const result = useQuery({

@@ -56,6 +56,14 @@ export async function listUsers(query: string, status: string, page: number): Pr
 export async function getUser(id: string): Promise<UserRecord> {
   return mapUser(await request<ApiUser>(`/api/v1/admin/users/${encodeURIComponent(id)}`));
 }
+/** Update editable profile fields for the selected local-test user. */
+export async function updateProfile(userId: string, values: { firstName: string; lastName: string; phoneNumber: string; countryOfResidence: string; nationality: string }): Promise<UserRecord> {
+  const response = await request<ApiUser>('/api/v1/users/me', { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-User-Id': userId },
+    body: JSON.stringify({ firstName: values.firstName.trim(), lastName: values.lastName.trim(), phoneNumber: values.phoneNumber.trim() || null,
+      countryOfResidence: values.countryOfResidence.trim() || null, nationality: values.nationality.trim() || null }) });
+  if (response.userId !== userId) throw new ApiError('The service returned a different user; refresh the profile.');
+  return mapUser(response);
+}
 /** Create a User record; wallet provisioning is a separate request. */
 export async function createUser(values: CreateUserFormValues): Promise<UserRecord> {
   const { firstName, lastName, email, phoneNumber, countryOfResidence, nationality } = values;

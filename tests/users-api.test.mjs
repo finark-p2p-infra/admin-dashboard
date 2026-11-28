@@ -15,6 +15,15 @@ const sample = { userId: '123', firstName: 'Jo', lastName: 'Smith', email: 'jo@e
 /** Build a JSON response for the API client's simulated fetch calls. */
 const response = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
+test('profile updates target the selected user and exclude the email field', async () => {
+  let sent;
+  globalThis.fetch = async (url, init) => { sent = {url, init}; return response(sample); };
+  await api.updateProfile('123', {firstName: ' Jo ', lastName: 'Smith', phoneNumber: '', countryOfResidence: 'Canada', nationality: ''});
+  assert.equal(sent.url, '/api/v1/users/me');
+  assert.equal(sent.init.headers['X-User-Id'], '123');
+  assert.deepEqual(JSON.parse(sent.init.body), {firstName: 'Jo', lastName: 'Smith', phoneNumber: null, countryOfResidence: 'Canada', nationality: null});
+});
+
 test('user creation sends the service contract and returns the created profile', async () => {
   let request;
   globalThis.fetch = async (url, init) => { request = { url, init }; return response(sample, 201); };

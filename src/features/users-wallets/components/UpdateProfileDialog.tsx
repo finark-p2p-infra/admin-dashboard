@@ -3,6 +3,8 @@ import {
   Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, TextField,
 } from '@mui/material';
 import type { UserRecord } from '../types';
+import { useQueryClient } from '@tanstack/react-query';
+import { updateProfile } from '../api/usersApi';
 
 interface UpdateProfileDialogProps {
   open: boolean;
@@ -10,6 +12,7 @@ interface UpdateProfileDialogProps {
   user: UserRecord;
 }
 
+/** Populate editable fields from the selected user. */
 function profileFields(user: UserRecord) {
   // The original example records only store a display name; newer samples have
   // separate names. This fallback is only for prefilling the prototype form.
@@ -23,24 +26,38 @@ function profileFields(user: UserRecord) {
   };
 }
 
+/** Edit a selected profile and refresh cached user records on success. */
 export default function UpdateProfileDialog({ open, onClose, user }: UpdateProfileDialogProps) {
   const [fields, setFields] = useState(() => profileFields(user));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const queryClient = useQueryClient();
 
   useEffect(() => {
     if (open) setFields(profileFields(user));
   }, [open, user]);
 
+  /** Update the corresponding form field. */
   function setField(field: keyof typeof fields, value: string) {
     setFields((current) => ({ ...current, [field]: value }));
+  }
+
+  /** Save editable fields; on failure retain the form for review. */
+  async function save() {
+    if (!fields.firstName.trim() || !fields.lastName.trim() || (fields.phoneNumber && !/^\+[1-9]\d{7,14}$/.test(fields.phoneNumber))) {
+      setError('Enter a first and last name and a valid international phone number.'); return;
+    }
+    setBusy(true); setError('');
+    try { await updateProfile(user.id, fields); await queryClient.invalidateQueries({ queryKey: ['user', user.id] }); await queryClient.invalidateQueries({ queryKey: ['users'] }); onClose(); }
+    catch (err) { setError(err instanceof Error ? err.message : 'Unable to update profile.'); }
+    finally { setBusy(false); }
   }
 
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm" aria-labelledby="update-profile-title">
       <DialogTitle id="update-profile-title">Update profile</DialogTitle>
       <DialogContent>
-        <Alert severity="info" sx={{ mb: 2.5 }}>
-          This form is a preview. Saving profile changes will be available after API integration.
-        </Alert>
+        {error && <Alert severity="error" sx={{ mb: 2.5 }}>{error}</Alert>}
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 2, pt: 0.5 }}>
           <TextField label="First name" value={fields.firstName} required fullWidth autoFocus
             onChange={(event) => setField('firstName', event.target.value)}
@@ -62,8 +79,8 @@ export default function UpdateProfileDialog({ open, onClose, user }: UpdateProfi
         </Box>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2.5 }}>
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="contained" disabled>Save changes</Button>
+        <Button onClick={onClose} disabled={busy}>Cancel</Button>
+        <Button variant="contained" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save changes'}</Button>
       </DialogActions>
     </Dialog>
   );

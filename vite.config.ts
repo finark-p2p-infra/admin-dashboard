@@ -11,6 +11,7 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
     if (!path.startsWith('/api/') && !path.startsWith('/internal/')) return next();
     const routes: Array<[RegExp, string]> = [
       [/^\/api\/v1\/users$/, 'POST'],
+      [/^\/api\/v1\/users\/me$/, 'PATCH'],
       [/^\/api\/v1\/deposits$/, 'POST'],
       [/^\/api\/v1\/admin\/users(?:\/[0-9a-fA-F-]{36})?$/, 'GET'],
       [/^\/internal\/wallets\/currencies$/, 'GET'],
@@ -33,6 +34,8 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       [/^\/api\/v1\/exchanges\/[0-9a-fA-F-]{36}$/, 'GET'],
       [/^\/internal\/admin\/transactions$/, 'GET'],
       [/^\/internal\/admin\/transactions\/[0-9a-fA-F-]{36}\/history$/, 'GET'],
+      [/^\/internal\/admin\/transactions\/[0-9a-fA-F-]{36}\/participant-fees$/, 'GET'],
+      [/^\/internal\/wallets\/users\/[0-9a-fA-F-]{36}\/ledger$/, 'GET'],
       [/^\/internal\/admin\/exchanges$/, 'GET'],
       [/^\/internal\/admin\/exchanges\/[0-9a-fA-F-]{36}$/, 'GET'],
       [/^\/internal\/admin\/exchanges\/[0-9a-fA-F-]{36}\/resume$/, 'POST'],
@@ -46,6 +49,12 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ code: 'INVALID_ORIGIN', message: 'This action requires a same-origin local request.' }));
         return;
+      }
+      if (request.method === 'PATCH' && path === '/api/v1/users/me' && !isAllowedLocalWriteOrigin(request.headers.origin, request.headers.host)) {
+        res.statusCode = 403; res.end('Same-origin request required'); return;
+      }
+      if (request.method === 'PATCH' && path === '/api/v1/users/me' && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.headers['x-user-id'] || '')) {
+        res.statusCode = 400; res.end('Select a valid user'); return;
       }
       if (path === '/api/v1/deposits') {
         delete request.headers['x-admin-id'];
@@ -138,16 +147,16 @@ export default defineConfig(({ mode }) => {
     '^/api/v1/admin/deposits(?:/[0-9a-fA-F-]{36}(?:/(?:approve|reject|wallet-credit/retry))?)?(?:\\?.*)?$': deposit,
     '^/api/v1/admin/transfers(?:/[0-9a-fA-F-]{36}(?:/(?:retry|refund))?)?(?:\\?.*)?$': transfer,
     '^/internal/admin/exchanges(?:/[0-9a-fA-F-]{36}(?:/resume)?)?(?:\\?.*)?$': matching,
-    '^/internal/admin/transactions(?:/[0-9a-fA-F-]{36}/history)?(?:\\?.*)?$': settlement,
+    '^/internal/admin/transactions(?:/[0-9a-fA-F-]{36}/(?:history|participant-fees))?(?:\\?.*)?$': settlement,
     '^/api/v1/exchanges(?:/quote|/[0-9a-fA-F-]{36})?(?:\\?.*)?$': matching,
     '^/api/v1/admin/fees/': fee,
     '^/api/v1/admin/offers(?:/[0-9a-fA-F-]{36}/cancel)?(?:\\?.*)?$': offer,
     '^/api/v1/offers/marketplace/cursor(?:\\?.*)?$': offer,
     '^/api/v2/offers(?:\\?.*)?$': offer,
-    '^/api/v1/users(?:\\?.*)?$': user,
+    '^/api/v1/users(?:/me)?(?:\\?.*)?$': user,
     '^/api/v1/admin/users(?:/[0-9a-fA-F-]{36})?(?:\\?.*)?$': user,
     '^/internal/wallets/currencies(?:\\?.*)?$': wallet,
-    '^/internal/wallets/users/[0-9a-fA-F-]{36}(?:/availability)?(?:\\?.*)?$': wallet,
+    '^/internal/wallets/users/[0-9a-fA-F-]{36}(?:/availability|/ledger)?(?:\\?.*)?$': wallet,
   };
   const localApiRoutes: Plugin = {
     name: 'local-api-routes',
