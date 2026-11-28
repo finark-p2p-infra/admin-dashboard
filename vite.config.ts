@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv, type Connect, type Plugin, type ProxyOptions } from 'vite';
 import react from '@vitejs/plugin-react';
+import { isAllowedLocalWriteOrigin } from './localProxyOrigin';
 
 /** Permit only the local dashboard's required API methods and routes through the proxy. */
 function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string | undefined, offerAdminUserId: string | undefined) {
@@ -25,8 +26,27 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       [/^\/api\/v1\/exchanges\/quote$/, 'POST'],
       [/^\/api\/v1\/exchanges$/, 'POST'],
       [/^\/api\/v1\/exchanges\/[0-9a-fA-F-]{36}$/, 'GET'],
+      [/^\/internal\/admin\/transactions$/, 'GET'],
+      [/^\/internal\/admin\/transactions\/[0-9a-fA-F-]{36}\/history$/, 'GET'],
+      [/^\/internal\/admin\/exchanges$/, 'GET'],
+      [/^\/internal\/admin\/exchanges\/[0-9a-fA-F-]{36}$/, 'GET'],
+      [/^\/internal\/admin\/exchanges\/[0-9a-fA-F-]{36}\/resume$/, 'POST'],
     ];
     if (routes.some(([pattern, method]) => pattern.test(path) && request.method === method)) {
+      // Reject cross-origin browser writes before they can reach the trusted Matching endpoint.
+      if (request.method === 'POST' && /^\/internal\/admin\/exchanges\/[0-9a-fA-F-]{36}\/resume$/.test(path)
+          && !isAllowedLocalWriteOrigin(request.headers.origin, request.headers.host)) {
+        res.statusCode = 403;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ code: 'INVALID_ORIGIN', message: 'Exchange recovery requires a same-origin local request.' }));
+        return;
+      }
+      if (path.startsWith('/internal/admin/')) {
+        // Internal admin endpoints rely on a trusted network, never caller-supplied identities.
+        delete request.headers['x-admin-id'];
+        delete request.headers['x-user-id'];
+        delete request.headers['x-service-name'];
+      }
       if (path.startsWith('/api/v1/admin/fees/')) {
         // These headers are placeholders only; this bridge is for local development.
         delete request.headers['x-admin-user-id'];
@@ -74,13 +94,16 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
 // These routes are a local-development bridge, not an authenticated API gateway.
 // Keep the list narrow: Wallet's other internal endpoints must not be exposed.
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, '.', ['USER_API_URL', 'WALLET_API_URL', 'FEE_API_URL', 'FEE_ADMIN_USER_ID', 'OFFER_API_URL', 'OFFER_ADMIN_USER_ID', 'MATCHING_API_URL']);
+  const env = loadEnv(mode, '.', ['USER_API_URL', 'WALLET_API_URL', 'FEE_API_URL', 'FEE_ADMIN_USER_ID', 'OFFER_API_URL', 'OFFER_ADMIN_USER_ID', 'MATCHING_API_URL', 'SETTLEMENT_API_URL']);
   const user = env.USER_API_URL || 'http://127.0.0.1:8081';
   const wallet = env.WALLET_API_URL || 'http://127.0.0.1:8080';
   const fee = env.FEE_API_URL || 'http://127.0.0.1:8085';
   const offer = env.OFFER_API_URL || 'http://127.0.0.1:8083';
   const matching = env.MATCHING_API_URL || 'http://127.0.0.1:8084';
+  const settlement = env.SETTLEMENT_API_URL || 'http://127.0.0.1:8085';
   const proxy: Record<string, string | ProxyOptions> = {
+    '^/internal/admin/exchanges(?:/[0-9a-fA-F-]{36}(?:/resume)?)?(?:\\?.*)?$': matching,
+    '^/internal/admin/transactions(?:/[0-9a-fA-F-]{36}/history)?(?:\\?.*)?$': settlement,
     '^/api/v1/exchanges(?:/quote|/[0-9a-fA-F-]{36})?(?:\\?.*)?$': matching,
     '^/api/v1/admin/fees/': fee,
     '^/api/v1/admin/offers(?:/[0-9a-fA-F-]{36}/cancel)?(?:\\?.*)?$': offer,

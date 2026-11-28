@@ -166,7 +166,8 @@ export default function AdminLayout() {
             <NavigationGroup key={item.path} label="Transactions" icon={item.icon} active={transactionsActive} open={openGroup === 'transactions'}
               onToggle={() => toggleGroup('transactions')} onNavigate={() => { setOpenGroup('transactions'); setMenuOpen(false); }}
               items={[{ label: 'Transactions', path: '/transactions', selected: pathname === '/transactions' },
-                { label: 'Exchanges', path: '/transactions/exchanges', selected: pathname === '/transactions/exchanges' }]} />
+                { label: 'Exchanges', path: '/transactions/exchanges', selected: pathname === '/transactions/exchanges' },
+                { label: 'Needs Review', path: '/transactions/review', selected: pathname === '/transactions/review' }]} />
           ) : item.path === '/offers' ? (
             <NavigationGroup
               key={item.path} label="Offers" icon={item.icon} active={offersActive} open={openGroup === 'offers'}

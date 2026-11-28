@@ -190,3 +190,28 @@ Set `MATCHING_API_URL` to the Matching service origin when it differs from the
 local default, `http://127.0.0.1:8084`, and restart the dashboard development
 server after changing it. User, Wallet, Offer, Matching, Settlement, and Fee
 services must be available for the complete exchange flow.
+
+### Transactions
+
+The Transactions screen searches Settlement's internal admin API by participant
+user ID, status and creation time, and shows the recorded status history for a
+selected transaction. The API does not currently provide reference or transaction
+ID search, or currency fields in its transaction response.
+
+Set `SETTLEMENT_API_URL` to the Settlement service origin and restart the
+dashboard development server. The default is `http://127.0.0.1:8085`, which
+also matches the default `FEE_API_URL`; assign distinct local ports to these
+services and configure both URLs to match. These internal endpoints and the
+development proxy are for trusted local use, not production authentication.
+
+### Needs Review
+
+Under **Transactions → Needs Review**, search persisted exchanges by user or
+status, or find a specific exchange by ID. Details show the original quoted
+source shortfall, target-currency settlement totals and ordered leg statuses.
+A partially covered quote is listed as partially settled even when every
+quoted leg has settled. Pending work may be resumed using its original
+downstream identifiers; refresh status after an uncertain response. Cases
+marked **Requires Review** cannot be resumed here and need investigation.
+The Matching service's scheduled recovery also processes eligible pending work
+when enabled; the review screen does not depend on browser storage.
