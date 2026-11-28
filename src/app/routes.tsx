@@ -12,6 +12,7 @@ import DiscoverOffersPage from '../features/offers/pages/DiscoverOffersPage';
 import TransactionsPage from '../features/transactions/pages/TransactionsPage';
 import NeedsReviewPage from '../features/exchanges/pages/NeedsReviewPage';
 import DepositsPage from '../features/deposits/pages/DepositsPage';
+import CreateDepositPage from '../features/deposits/pages/CreateDepositPage';
 import TransfersPage from '../features/transfers/pages/TransfersPage';
 import PlaceholderPage from '../shared/components/PlaceholderPage';
 
@@ -23,6 +24,7 @@ export function AppRoutes() {
         <Route index element={<Navigate replace to="/users-wallets" />} />
         <Route path="overview" element={<PlaceholderPage title="Overview" />} />
         <Route path="deposits" element={<DepositsPage />} />
+        <Route path="deposits/new" element={<CreateDepositPage />} />
         <Route path="transfers" element={<TransfersPage />} />
         <Route path="transactions" element={<TransactionsPage />} />
         <Route path="transactions/exchanges" element={<DiscoverOffersPage exchangeMode />} />

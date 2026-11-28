@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import { Alert, Box, Button, Card, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { actOnDeposit, getDeposit, isDefinitiveFirstRejection, listDeposits } from '../api/depositsApi';
 import type { Deposit, DepositAction, DepositAttempt } from '../api/depositsApi';
@@ -17,10 +18,12 @@ function loadAttempt(): DepositAttempt | null {
 function message(error: unknown): string { return error instanceof Error ? error.message : 'The deposit request failed.'; }
 /** Provide deposit review, approval, rejection and safe wallet-credit recovery. */
 export default function DepositsPage() {
+  const [params] = useSearchParams();
+  const initialDeposit = params.get('depositId') || '';
   const [status, setStatus] = useState('PENDING');
   const [page, setPage] = useState(0);
-  const [reference, setReference] = useState('');
-  const [selected, setSelected] = useState<string | null>(null);
+  const [reference, setReference] = useState(initialDeposit);
+  const [selected, setSelected] = useState<string | null>(initialDeposit || null);
   const [note, setNote] = useState('');
   const [reason, setReason] = useState('');
   const [amount, setAmount] = useState('');
@@ -57,7 +60,7 @@ export default function DepositsPage() {
   /** Create a stable action identity after the operator reviews the selected record. */
   function act(action: DepositAction) {
     if (!item || busy || attempt) return;
-    const body = action === 'approve' ? {confirmedAmount: amount, adminNote: note} : action === 'reject' ? {rejectionReason: reason.trim()} : {};
+    const body = action === 'approve' ? {confirmedAmount: amount || item.amount, adminNote: note} : action === 'reject' ? {rejectionReason: reason.trim()} : {};
     void submit({depositId: item.depositId, action, body, key: crypto.randomUUID()});
   }
   /** Clear an uncertain request only after a fresh service state has moved past initial review. */
@@ -86,7 +89,7 @@ export default function DepositsPage() {
       {item && <Stack spacing={1.5} sx={{mt:2}}><Typography>Deposit: {item.depositId}</Typography><Typography>Reference: {item.depositReference}</Typography><Typography>User: {item.userId}</Typography><Typography>Bank reference: {item.externalBankReference || 'Not provided'}</Typography><Typography>Amount: {item.amount} {item.currency}</Typography><Typography>Status: {item.status.replaceAll('_',' ')}</Typography>
         {item.proofFileUrl && <Typography sx={{overflowWrap:'anywhere'}}>Proof file reference: {item.proofFileUrl}</Typography>}
         {item.status === 'FAILED_REQUIRES_REVIEW' && <Alert severity="warning">This credit requires investigation. Automatic retry is unavailable.</Alert>}
-        {(item.status === 'PENDING' || item.status === 'VERIFIED') && <><TextField label="Confirmed amount" value={amount} onChange={e=>setAmount(e.target.value)} helperText="Must match the deposit amount exactly."/><TextField label="Admin note" value={note} onChange={e=>setNote(e.target.value)} /><Button variant="contained" disabled={busy || Boolean(attempt) || detail.isFetching || detail.isError || !amount.trim()} onClick={()=>act('approve')}>Approve and credit wallet</Button></>}
+        {(item.status === 'PENDING' || item.status === 'VERIFIED') && <><TextField label="Confirmed amount" value={amount || item.amount} onChange={e=>setAmount(e.target.value)} helperText="Must match the deposit amount exactly."/><TextField label="Admin note" value={note} onChange={e=>setNote(e.target.value)} /><Button variant="contained" disabled={busy || Boolean(attempt) || detail.isFetching || detail.isError || !(amount || item.amount).trim()} onClick={()=>act('approve')}>Approve and credit wallet</Button></>}
         {item.status === 'PENDING' && <><TextField label="Rejection reason" value={reason} onChange={e=>setReason(e.target.value)} /><Button variant="outlined" disabled={busy || Boolean(attempt) || detail.isFetching || detail.isError || !reason.trim()} onClick={()=>act('reject')}>Reject deposit</Button></>}
         {item.status === 'CREDIT_PENDING' && <Button variant="contained" disabled={busy || Boolean(attempt) || detail.isFetching || detail.isError} onClick={()=>act('wallet-credit/retry')}>Retry wallet credit</Button>}
         <Button disabled={detail.isFetching} onClick={()=>void detail.refetch()}>Refresh status</Button>

@@ -62,6 +62,12 @@ browser storage loses that local recovery record. Review-required credits cannot
 be automatically retried. Restart Deposit after updating it for the admin detail
 endpoint.
 
+Under **Deposits → Create Deposit**, choose an active user and wallet and create
+a pending test deposit. The review link opens that record for approval and
+wallet credit. Creating a deposit does not verify a bank payment. The creation
+request is saved in the current browser session for same-key recovery if its
+response is lost; clearing session storage removes that local recovery record.
+
 Transfers and withdrawals share a list with service-provided retry and refund
 eligibility. Payout adapters currently simulate transfers and do not send money to
 a bank. Refunds with an uncertain Wallet response remain pending and can be

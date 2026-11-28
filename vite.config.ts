@@ -11,6 +11,7 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
     if (!path.startsWith('/api/') && !path.startsWith('/internal/')) return next();
     const routes: Array<[RegExp, string]> = [
       [/^\/api\/v1\/users$/, 'POST'],
+      [/^\/api\/v1\/deposits$/, 'POST'],
       [/^\/api\/v1\/admin\/users(?:\/[0-9a-fA-F-]{36})?$/, 'GET'],
       [/^\/internal\/wallets\/currencies$/, 'GET'],
       [/^\/internal\/wallets\/users\/[0-9a-fA-F-]{36}$/, 'POST'],
@@ -39,12 +40,20 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
     if (routes.some(([pattern, method]) => pattern.test(path) && request.method === method)) {
       // Reject cross-origin browser writes before they can reach the trusted Matching endpoint.
       if (request.method === 'POST' && (/^\/internal\/admin\/exchanges\/[0-9a-fA-F-]{36}\/resume$/.test(path)
-          || /^\/api\/v1\/admin\/(?:deposits|transfers)\//.test(path))
+          || path === '/api/v1/deposits' || /^\/api\/v1\/admin\/(?:deposits|transfers)\//.test(path))
           && !isAllowedLocalWriteOrigin(request.headers.origin, request.headers.host)) {
         res.statusCode = 403;
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ code: 'INVALID_ORIGIN', message: 'This action requires a same-origin local request.' }));
         return;
+      }
+      if (path === '/api/v1/deposits') {
+        delete request.headers['x-admin-id'];
+        delete request.headers['x-user-role'];
+        if (!request.headers['x-user-id'] || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.headers['x-user-id'])) {
+          res.statusCode = 400; res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ code: 'USER_IDENTITY_NOT_CONFIGURED', message: 'Select a valid user.' })); return;
+        }
       }
       if (path.startsWith('/api/v1/admin/deposits') || path.startsWith('/api/v1/admin/transfers')) {
         // These identities are local placeholders; an authenticated gateway is required in production.
@@ -125,6 +134,7 @@ export default defineConfig(({ mode }) => {
   const deposit = env.DEPOSIT_API_URL || 'http://127.0.0.1:8082';
   const transfer = env.TRANSFER_API_URL || 'http://127.0.0.1:8080';
   const proxy: Record<string, string | ProxyOptions> = {
+    '^/api/v1/deposits(?:\\?.*)?$': deposit,
     '^/api/v1/admin/deposits(?:/[0-9a-fA-F-]{36}(?:/(?:approve|reject|wallet-credit/retry))?)?(?:\\?.*)?$': deposit,
     '^/api/v1/admin/transfers(?:/[0-9a-fA-F-]{36}(?:/(?:retry|refund))?)?(?:\\?.*)?$': transfer,
     '^/internal/admin/exchanges(?:/[0-9a-fA-F-]{36}(?:/resume)?)?(?:\\?.*)?$': matching,

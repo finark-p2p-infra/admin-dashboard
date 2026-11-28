@@ -68,3 +68,11 @@ test('deposit and transfer proxy routes include search, detail and approved acti
     `/api/v1/admin/transfers/${id}`, `/api/v1/admin/transfers/${id}/refund`,
   ]) assert.equal(routes.some(pattern => new RegExp(pattern).test(path)), true, path);
 });
+
+test('deposit creation requires a same-origin request and selected user identity', () => {
+  const path = '/api/v1/deposits';
+  assert.equal(guard('POST', path, {host: '127.0.0.1:5173', origin: 'https://attacker.example', 'x-user-id': id}).status, 403);
+  assert.equal(guard('POST', path, {host: '127.0.0.1:5173', origin: 'http://127.0.0.1:5173'}).status, 400);
+  assert.equal(guard('POST', path, {host: '127.0.0.1:5173', origin: 'http://127.0.0.1:5173', 'x-user-id': id}).next, true);
+  assert.equal(Object.keys(loaded.config.server.proxy).some(pattern => new RegExp(pattern).test(path)), true);
+});

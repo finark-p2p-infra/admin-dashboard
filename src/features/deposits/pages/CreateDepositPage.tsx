@@ -1,0 +1,98 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
+import { Alert, Autocomplete, Box, Button, Card, CircularProgress, MenuItem, Stack, TextField, Typography } from '@mui/material';
+import { getAvailability, listUsers } from '../../users-wallets/api/usersApi';
+import type { UserRecord } from '../../users-wallets/types';
+import { createDeposit, type CreateDepositAttempt, type CreatedDeposit } from '../api/createDepositApi';
+import { isDefinitiveFirstRejection } from '../api/depositsApi';
+
+const storageKey = 'p2p-admin.pending-deposit-create';
+
+/** Restore a request saved before submission, preserving its idempotency key after reload. */
+function readPending(): { attempt: CreateDepositAttempt | null; unavailable: boolean } {
+  try {
+    const raw = sessionStorage.getItem(storageKey);
+    if (!raw) return { attempt: null, unavailable: false };
+    const value = JSON.parse(raw) as CreateDepositAttempt;
+    if (!value || !/^[0-9a-f-]{36}$/i.test(value.userId) || !/^[0-9a-f-]{36}$/i.test(value.key)
+      || typeof value.userLabel !== 'string' || !['CAD', 'NGN'].includes(value.currency)
+      || typeof value.amount !== 'string') throw new Error('Invalid pending request');
+    return { attempt: value, unavailable: false };
+  } catch { return { attempt: null, unavailable: true }; }
+}
+
+/** Create a pending test deposit for a user with an active wallet in the selected currency. */
+export default function CreateDepositPage() {
+  const [user, setUser] = useState<UserRecord | null>(null);
+  const [input, setInput] = useState('');
+  const [search, setSearch] = useState('');
+  const [currency, setCurrency] = useState('');
+  const [amount, setAmount] = useState('');
+  const [pendingState, setPendingState] = useState(readPending);
+  const [result, setResult] = useState<CreatedDeposit | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const client = useQueryClient();
+  useEffect(() => { const timer = window.setTimeout(() => setSearch(input.trim()), 300); return () => window.clearTimeout(timer); }, [input]);
+  const users = useQuery({ queryKey: ['deposit-user-search', search], queryFn: () => listUsers(search, 'Active', 0), enabled: search.length >= 2 && !user, retry: false });
+  const wallets = useQuery({ queryKey: ['deposit-wallets', user?.id], queryFn: () => getAvailability(user!.id), enabled: Boolean(user), retry: false });
+  const supported = (wallets.data?.wallets ?? []).filter(w => w.status === 'ACTIVE' && ['CAD', 'NGN'].includes(w.currency));
+
+  /** Persist the exact request before sending and retain it if the outcome is unknown. */
+  async function send(attempt: CreateDepositAttempt) {
+    if (busyRef.current) return;
+    const hadEarlierAttempt = Boolean(pendingState.attempt);
+    busyRef.current = true; setBusy(true); setError('');
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify(attempt));
+      setPendingState({ attempt, unavailable: false });
+    } catch { setError('Unable to save recovery details. No deposit was sent.'); setBusy(false); busyRef.current = false; return; }
+    try {
+      const created = await createDeposit(attempt);
+      sessionStorage.removeItem(storageKey); setPendingState({ attempt: null, unavailable: false });
+      setResult(created); void client.invalidateQueries({ queryKey: ['admin-deposits'] });
+    } catch (err) {
+      if (isDefinitiveFirstRejection(err, hadEarlierAttempt)) {
+        try { sessionStorage.removeItem(storageKey); setPendingState({ attempt: null, unavailable: false }); } catch { /* Keep the recovery record if storage cannot be changed. */ }
+        setError(err instanceof Error ? err.message : 'The deposit was rejected.');
+      } else setError(`${err instanceof Error ? err.message : 'The request failed.'} The result may be uncertain; retry the same request.`);
+    }
+    finally { setBusy(false); busyRef.current = false; }
+  }
+
+  /** Validate the chosen user, active wallet and exact amount before creating the request. */
+  function submit(event: FormEvent) {
+    event.preventDefault(); setError('');
+    const match = /^(\d{1,15})(?:\.(\d{1,4}))?$/.exec(amount.trim());
+    const units = match ? BigInt(match[1]) * 10000n + BigInt((match[2] || '').padEnd(4, '0')) : 0n;
+    if (!user || !supported.some(w => w.currency === currency) || wallets.isFetching || wallets.isError || units < 100n) {
+      setError('Select a user and active wallet, and enter at least 0.01 with up to four decimal places.'); return;
+    }
+    if (!pendingState.attempt && !pendingState.unavailable) void send({ userId: user.id, userLabel: `${user.name} · ${user.email}`, key: crypto.randomUUID(), currency, amount: amount.trim() });
+  }
+
+  return <Box><Typography variant="h4" component="h1">Create test deposit</Typography>
+    <Typography color="text.secondary" sx={{ mt: 1, mb: 3 }}>Create a pending deposit for a user’s wallet.</Typography>
+    <Alert severity="info" sx={{ mb: 3 }}>This creates a test record. It does not connect to a bank or verify a payment. Approve it from the Deposits queue to credit the wallet.</Alert>
+    {pendingState.unavailable && <Alert severity="error" sx={{ mb: 2 }}>Recovery storage is unavailable or invalid. Resolve the saved request before creating another deposit.</Alert>}
+    {pendingState.attempt && <Alert severity="warning" sx={{ mb: 2 }}>A previous request for {pendingState.attempt.userLabel} may have created a deposit. <Button disabled={busy} onClick={() => void send(pendingState.attempt!)}>Retry same request</Button></Alert>}
+    {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+    {result && <Alert severity="success" sx={{ mb: 2 }}>Deposit {result.depositReference} was created with status {result.status}. Deposit ID: {result.depositId}. <Button component={Link} to={`/deposits?depositId=${encodeURIComponent(result.depositId)}`}>Review deposit</Button></Alert>}
+    <Card variant="outlined" sx={{ p: 3, maxWidth: 760 }}><Box component="form" onSubmit={submit}><Stack spacing={2.5}>
+      <Autocomplete options={input.trim() !== search ? [] : users.data?.content ?? []} value={user} inputValue={input} filterOptions={options => options}
+        getOptionLabel={option => `${option.name} · ${option.email}`} isOptionEqualToValue={(a,b) => a.id === b.id}
+        onInputChange={(_, value, reason) => { setInput(value); if (reason === 'input' && user) { setUser(null); setCurrency(''); } }}
+        onChange={(_, value) => { setUser(value); setCurrency(''); }} loading={users.isFetching}
+        disabled={busy || Boolean(pendingState.attempt) || pendingState.unavailable}
+        renderInput={params => <TextField {...params} label="User" helperText={users.isError ? 'Unable to search users.' : 'Search active users by name or email.'} error={users.isError} />} />
+      {wallets.isError && <Alert severity="error" action={<Button onClick={() => void wallets.refetch()}>Retry</Button>}>Unable to load the user’s wallets.</Alert>}
+      {user && wallets.isSuccess && supported.length === 0 && <Alert severity="warning">This user needs an active CAD or NGN wallet before crediting a deposit.</Alert>}
+      <TextField select label="Wallet currency" value={currency} onChange={e => setCurrency(e.target.value)} disabled={!user || wallets.isFetching || wallets.isError || busy || Boolean(pendingState.attempt)}>
+        {supported.map(w => <MenuItem key={w.currency} value={w.currency}>{w.currency}</MenuItem>)}
+      </TextField>
+      <TextField label="Amount" value={amount} onChange={e => setAmount(e.target.value)} disabled={busy || Boolean(pendingState.attempt)} helperText="Minimum 0.01; up to four decimal places." />
+      <Button type="submit" variant="contained" disabled={busy || !user || !currency || pendingState.unavailable || Boolean(pendingState.attempt)} startIcon={busy ? <CircularProgress size={18} /> : undefined}>{busy ? 'Creating…' : 'Create deposit'}</Button>
+    </Stack></Box></Card></Box>;
+}

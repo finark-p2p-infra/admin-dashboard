@@ -9,10 +9,24 @@ const fee = await readFile(new URL('../src/features/fees/api/feesApi.ts', import
 const moduleUrl = `data:text/javascript;base64,${Buffer.from(compile(fee)).toString('base64')}`;
 const source = (await readFile(new URL('../src/features/deposits/api/depositsApi.ts', import.meta.url), 'utf8')).replace('../../fees/api/feesApi', moduleUrl);
 const api = await import(`data:text/javascript;base64,${Buffer.from(compile(source)).toString('base64')}`);
+const depositModuleUrl = `data:text/javascript;base64,${Buffer.from(compile(source)).toString('base64')}`;
+const createSource = (await readFile(new URL('../src/features/deposits/api/createDepositApi.ts', import.meta.url), 'utf8')).replace('../../fees/api/feesApi', moduleUrl).replace('./depositsApi', depositModuleUrl);
+const createApi = await import(`data:text/javascript;base64,${Buffer.from(compile(createSource)).toString('base64')}`);
 const original = globalThis.fetch;
 afterEach(() => {globalThis.fetch = original;});
 const id = '00000000-0000-4000-8000-000000000001';
 const deposit = `{"depositId":"${id}","userId":"${id}","depositReference":"D1","externalBankReference":null,"proofFileUrl":null,"currency":"CAD","amount":12345678901234.1234,"status":"PENDING","createdAt":"2026-01-01T00:00:00Z"}`;
+
+test('deposit creation preserves the selected user, exact amount and retry key', async () => {
+  const calls = [];
+  globalThis.fetch = async (url, init) => { calls.push({url, init}); if (calls.length === 1) throw new Error('lost response'); return new Response(`{"depositId":"${id}","depositReference":"D1","status":"PENDING"}`, {status:201}); };
+  const attempt = {userId:id, userLabel:'Test User', key:'same-key', currency:'CAD', amount:'12345678901234.1234'};
+  await assert.rejects(createApi.createDeposit(attempt));
+  assert.equal((await createApi.createDeposit(attempt)).depositId, id);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.equal(calls[0].init.headers['X-User-ID'], id);
+  assert.equal(JSON.parse(calls[0].init.body).amount, attempt.amount);
+});
 
 test('deposit search and detail preserve amounts and validate identity', async () => {
   globalThis.fetch = async url => new Response(url.includes('?') ? `{"content":[${deposit}],"page":0,"size":20,"totalElements":1}` : deposit);

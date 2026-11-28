@@ -124,6 +124,7 @@ export default function AdminLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
   const { mode, toggleColorMode } = useColorMode();
   const { pathname } = useLocation();
+  const depositsActive = pathname === '/deposits' || pathname.startsWith('/deposits/');
   const transactionsActive = pathname === '/transactions' || pathname.startsWith('/transactions/');
   const usersActive = pathname === '/users-wallets' || pathname.startsWith('/users-wallets/');
   const createActive = pathname === '/users-wallets/new';
@@ -131,17 +132,17 @@ export default function AdminLayout() {
   const createOfferActive = pathname === '/offers/new';
   const discoverOfferActive = pathname === '/offers/discover';
   const feesActive = pathname === '/fees' || pathname.startsWith('/fees/');
-  const [openGroup, setOpenGroup] = useState<'users' | 'offers' | 'fees' | 'transactions' | null>(
-    usersActive ? 'users' : offersActive ? 'offers' : feesActive ? 'fees' : transactionsActive ? 'transactions' : null,
+  const [openGroup, setOpenGroup] = useState<'users' | 'offers' | 'fees' | 'transactions' | 'deposits' | null>(
+    usersActive ? 'users' : offersActive ? 'offers' : feesActive ? 'fees' : transactionsActive ? 'transactions' : depositsActive ? 'deposits' : null,
   );
 
   // Keep navigation in sync with direct links and browser history as well as sidebar clicks.
   useEffect(() => {
-    setOpenGroup(usersActive ? 'users' : offersActive ? 'offers' : feesActive ? 'fees' : transactionsActive ? 'transactions' : null);
-  }, [pathname, usersActive, offersActive, feesActive, transactionsActive]);
+    setOpenGroup(usersActive ? 'users' : offersActive ? 'offers' : feesActive ? 'fees' : transactionsActive ? 'transactions' : depositsActive ? 'deposits' : null);
+  }, [pathname, usersActive, offersActive, feesActive, transactionsActive, depositsActive]);
 
   /** Toggle one navigation group while closing any other expanded group. */
-  function toggleGroup(group: 'users' | 'offers' | 'fees' | 'transactions') {
+  function toggleGroup(group: 'users' | 'offers' | 'fees' | 'transactions' | 'deposits') {
     setOpenGroup((current) => current === group ? null : group);
   }
 
@@ -162,7 +163,12 @@ export default function AdminLayout() {
       </Typography>
       <Box component="nav" aria-label="Main navigation" sx={{ px: 1.5, flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
         <List disablePadding>
-          {navigation.map((item) => item.path === '/transactions' ? (
+          {navigation.map((item) => item.path === '/deposits' ? (
+            <NavigationGroup key={item.path} label="Deposits" icon={item.icon} active={depositsActive} open={openGroup === 'deposits'}
+              onToggle={() => toggleGroup('deposits')} onNavigate={() => { setOpenGroup('deposits'); setMenuOpen(false); }}
+              items={[{ label: 'Deposits', path: '/deposits', selected: pathname === '/deposits' },
+                { label: 'Create Deposit', path: '/deposits/new', selected: pathname === '/deposits/new' }]} />
+          ) : item.path === '/transactions' ? (
             <NavigationGroup key={item.path} label="Transactions" icon={item.icon} active={transactionsActive} open={openGroup === 'transactions'}
               onToggle={() => toggleGroup('transactions')} onNavigate={() => { setOpenGroup('transactions'); setMenuOpen(false); }}
               items={[{ label: 'Transactions', path: '/transactions', selected: pathname === '/transactions' },
