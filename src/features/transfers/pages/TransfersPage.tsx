@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import { Alert, Box, Button, Card, Chip, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { actOnTransfer, getTransfer, searchTransfers, type TransferFilters } from '../api/transfersApi';
@@ -9,12 +10,20 @@ const statuses = ['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED', 'CANCELLED'];
 /** Return a readable error without discarding service-supplied details. */
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : 'Unable to load transfers.'; }
 
-/** Search transfer and withdrawal operations and act using current service eligibility. */
+/** Open the transfer queue with the optional status supplied by the current URL. */
 export default function TransfersPage() {
+  const [params] = useSearchParams();
+  const requestedStatus = params.get('status') ?? '';
+  const initialStatus = statuses.includes(requestedStatus) ? requestedStatus : '';
+  return <TransferOperations key={initialStatus} initialStatus={initialStatus} />;
+}
+
+/** Search operations starting with the supplied status and use service-determined action eligibility. */
+function TransferOperations({ initialStatus }: { initialStatus: string }) {
   const [userId, setUserId] = useState('');
   const [reference, setReference] = useState('');
-  const [status, setStatus] = useState('');
-  const [filters, setFilters] = useState<TransferFilters>({ page: 0 });
+  const [status, setStatus] = useState(initialStatus);
+  const [filters, setFilters] = useState<TransferFilters>({ page: 0, status: initialStatus || undefined });
   const [selected, setSelected] = useState('');
   const [filterError, setFilterError] = useState('');
   const [actionError, setActionError] = useState('');

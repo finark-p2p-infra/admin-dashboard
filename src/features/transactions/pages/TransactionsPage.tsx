@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import { Alert, Box, Button, Card, Chip, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { searchTransactions, transactionHistory, type TransactionFilters } from '../api/transactionsApi';
@@ -7,19 +8,29 @@ import ParticipantFees from '../../fees/components/ParticipantFees';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const statuses = ['INITIATED', 'PROCESSING', 'COMPLETED', 'FAILED', 'CANCELLED'];
-/** Search transaction records and inspect the recorded status transitions. */
+/** Search transaction records and open history for the transaction selected in the URL. */
 export default function TransactionsPage() {
+  const [params, setParams] = useSearchParams();
   const [userId, setUserId] = useState('');
   const [status, setStatus] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [filters, setFilters] = useState<TransactionFilters>({ page: 0 });
   const [error, setError] = useState('');
-  const [selectedId, setSelectedId] = useState('');
+  const requestedId = params.get('transactionId') ?? '';
+  const selectedId = uuid.test(requestedId) ? requestedId.toLowerCase() : '';
   const results = useQuery({ queryKey: ['admin-transactions', filters], queryFn: () => searchTransactions(filters), retry: false });
   const selected = results.data?.content.find((item) => item.transactionId === selectedId);
-  const history = useQuery({ queryKey: ['admin-transaction-history', selectedId], queryFn: () => transactionHistory(selectedId), enabled: Boolean(selected), retry: false });
-  /** Validate filters and start a fresh search. Empty filters list all transactions. */
+  const history = useQuery({ queryKey: ['admin-transaction-history', selectedId], queryFn: () => transactionHistory(selectedId), enabled: Boolean(selectedId), retry: false });
+
+  /** Update the shareable history selection without changing other URL parameters. */
+  function selectTransaction(transactionId: string) {
+    if (transactionId === requestedId) return;
+    const next = new URLSearchParams(params);
+    if (transactionId) next.set('transactionId', transactionId); else next.delete('transactionId');
+    setParams(next);
+  }
+  /** Validate filters, clear the history selection and start a fresh search. */
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const user = userId.trim();
@@ -29,11 +40,11 @@ export default function TransactionsPage() {
       setError('Enter a valid date range with the start before the end.'); return;
     }
     const next = { page: 0, userId: user || undefined, status: status || undefined, fromDate: start?.toISOString(), toDate: end?.toISOString() };
-    setError(''); setSelectedId('');
+    setError(''); selectTransaction('');
     if (JSON.stringify(filters) === JSON.stringify(next)) void results.refetch(); else setFilters(next);
   }
   /** Change result pages and clear the selected record to avoid displaying stale history. */
-  function movePage(page: number) { setSelectedId(''); setFilters((current) => ({ ...current, page })); }
+  function movePage(page: number) { selectTransaction(''); setFilters((current) => ({ ...current, page })); }
   return <Box>
     <Typography variant="h4" component="h1" sx={{ mb: 0.75 }}>Transactions</Typography>
     <Typography color="text.secondary" sx={{ mb: 2.5 }}>Find settlement transactions and review their status history.</Typography>
@@ -65,20 +76,22 @@ export default function TransactionsPage() {
           <TableContainer><Table aria-label="Transactions" sx={{ minWidth: 760 }}><TableHead><TableRow><TableCell>Reference</TableCell><TableCell>Status</TableCell><TableCell>Created</TableCell><TableCell>Match ID</TableCell><TableCell align="right">Action</TableCell></TableRow></TableHead>
             <TableBody>{results.data.content.map((item) => <TableRow key={item.transactionId} selected={selectedId === item.transactionId}>
               <TableCell>{item.transactionRef}</TableCell><TableCell><Chip size="small" label={item.status} variant="outlined" /></TableCell><TableCell>{new Date(item.createdAt).toLocaleString()}</TableCell><TableCell>{item.matchId}</TableCell>
-              <TableCell align="right"><Button size="small" onClick={() => setSelectedId(item.transactionId)} aria-label={`View history for ${item.transactionRef}`}>View</Button></TableCell>
+              <TableCell align="right"><Button size="small" onClick={() => selectTransaction(item.transactionId)} aria-label={`View history for ${item.transactionRef}`}>View</Button></TableCell>
             </TableRow>)}</TableBody></Table></TableContainer>}
           <Stack direction="row" alignItems="center" spacing={1} sx={{ p: 2 }}><Button disabled={results.data.first || results.isFetching} onClick={() => movePage(filters.page - 1)}>Previous</Button><Typography variant="body2">Page {results.data.page + 1} of {Math.max(results.data.totalPages, 1)}</Typography><Button disabled={results.data.last || results.isFetching} onClick={() => movePage(filters.page + 1)}>Next</Button></Stack>
         </>}
       </Card>
       <Card variant="outlined" sx={{ p: 2.5, minWidth: 0 }}><Typography component="h2" variant="h6">Transaction history</Typography>
-        {!selected ? <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Select a transaction to inspect its history.</Typography> : <>
-          <Typography fontWeight={700} sx={{ mt: 1, overflowWrap: 'anywhere' }}>{selected.transactionRef}</Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>ID: {selected.transactionId}</Typography>
-          <Typography variant="body2" sx={{ mt: 1 }}>Status: {selected.status}</Typography>
-          <Typography variant="body2">Creator debit: {selected.creatorDebitAmount}</Typography>
-          <Typography variant="body2">Matcher debit: {selected.matcherDebitAmount}</Typography>
-          <Typography variant="caption" color="text.secondary">Currency details are not included in this API response.</Typography>
-          <ParticipantFees transactionId={selected.transactionId} />
+        {!selectedId ? <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Select a transaction to inspect its history.</Typography> : <>
+          {selected && <Typography fontWeight={700} sx={{ mt: 1, overflowWrap: 'anywhere' }}>{selected.transactionRef}</Typography>}
+          <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>ID: {selectedId}</Typography>
+          {selected && <>
+            <Typography variant="body2" sx={{ mt: 1 }}>Status: {selected.status}</Typography>
+            <Typography variant="body2">Creator debit: {selected.creatorDebitAmount}</Typography>
+            <Typography variant="body2">Matcher debit: {selected.matcherDebitAmount}</Typography>
+            <Typography variant="caption" color="text.secondary">Currency details are not included in this API response.</Typography>
+          </>}
+          {(selected || history.isSuccess) && <ParticipantFees transactionId={selectedId} />}
           {history.isFetching && <LoadingStatus label="Loading history…" />}
           {history.isError && <Alert severity="error" sx={{ mt: 2 }}>{history.error instanceof Error ? history.error.message : 'Unable to load history.'} <Button onClick={() => void history.refetch()}>Retry</Button></Alert>}
           {history.isSuccess && <Stack spacing={1.5} sx={{ mt: 2 }}>{history.data.length ? history.data.map((item) => <Box key={item.historyId} sx={{ borderLeft: 2, borderColor: 'primary.main', pl: 1.5 }}><Typography variant="body2" fontWeight={700}>{item.previousStatus ? `${item.previousStatus} → ` : ''}{item.newStatus}</Typography><Typography variant="caption" color="text.secondary">{new Date(item.createdAt).toLocaleString()}</Typography>{item.reason && <Typography variant="body2">{item.reason}</Typography>}</Box>) : <Typography variant="body2" color="text.secondary">No history recorded.</Typography>}</Stack>}

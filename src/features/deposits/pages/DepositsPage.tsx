@@ -7,6 +7,7 @@ import type { Deposit, DepositAction, DepositAttempt } from '../api/depositsApi'
 
 const STORAGE_KEY = 'p2p-deposit-action-v1';
 const statuses = ['PENDING', 'VERIFIED', 'CREDIT_PENDING', 'FAILED_REQUIRES_REVIEW', 'FAILED', 'REJECTED', 'COMPLETED', 'INITIATED'];
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Restore an unfinished request so its original idempotency key can be reused. */
 function loadAttempt(): DepositAttempt | null {
   try { const raw = localStorage.getItem(STORAGE_KEY); const item: unknown = raw ? JSON.parse(raw) : null;
@@ -16,11 +17,19 @@ function loadAttempt(): DepositAttempt | null {
 }
 /** Explain service or network failures without assuming whether a write committed. */
 function message(error: unknown): string { return error instanceof Error ? error.message : 'The deposit request failed.'; }
-/** Provide deposit review, approval, rejection and safe wallet-credit recovery. */
+/** Open the queue and optional deposit specified by the current URL. */
 export default function DepositsPage() {
   const [params] = useSearchParams();
-  const initialDeposit = params.get('depositId') || '';
-  const [status, setStatus] = useState('PENDING');
+  const requestedStatus = params.get('status') ?? '';
+  const requestedDeposit = params.get('depositId') ?? '';
+  const initialStatus = statuses.includes(requestedStatus) ? requestedStatus : 'PENDING';
+  const initialDeposit = uuid.test(requestedDeposit) ? requestedDeposit.toLowerCase() : '';
+  return <DepositReview key={`${initialStatus}:${initialDeposit}`} initialStatus={initialStatus} initialDeposit={initialDeposit} />;
+}
+
+/** Manage review and wallet-credit recovery for the initial queue and optional deposit. */
+function DepositReview({ initialStatus, initialDeposit }: { initialStatus: string; initialDeposit: string }) {
+  const [status, setStatus] = useState(initialStatus);
   const [page, setPage] = useState(0);
   const [reference, setReference] = useState(initialDeposit);
   const [selected, setSelected] = useState<string | null>(initialDeposit || null);

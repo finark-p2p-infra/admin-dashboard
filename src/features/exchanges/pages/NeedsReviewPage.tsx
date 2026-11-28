@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import { Alert, Box, Button, Card, Chip, Divider, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { getAdminExchange, resumeAdminExchange, searchAdminExchanges } from '../api/adminExchangesApi';
 import type { AdminExchange, ExchangeFilters } from '../api/adminExchangesApi';
@@ -10,12 +11,20 @@ const statuses = ['PENDING', 'PARTIALLY_SETTLED', 'UNMATCHED', 'REQUIRES_REVIEW'
 function date(value: string) { return new Date(value).toLocaleString(); }
 /** Provide readable error text without losing a useful service error. */
 function message(error: unknown) { return error instanceof Error ? error.message : 'Unable to load exchanges.'; }
-/** Present a durable exchange queue and allow safe resumption of pending legs. */
+/** Open the exchange queue with the optional status supplied by the current URL. */
 export default function NeedsReviewPage() {
+  const [params] = useSearchParams();
+  const requestedStatus = params.get('status') ?? '';
+  const initialStatus = statuses.includes(requestedStatus) ? requestedStatus : '';
+  return <ExchangeReview key={initialStatus} initialStatus={initialStatus} />;
+}
+
+/** Search durable exchanges starting with the supplied status and safely resume pending legs. */
+function ExchangeReview({ initialStatus }: { initialStatus: string }) {
   const [userId, setUserId] = useState('');
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState(initialStatus);
   const [reference, setReference] = useState('');
-  const [filters, setFilters] = useState<ExchangeFilters>({ page: 0, size: 20 });
+  const [filters, setFilters] = useState<ExchangeFilters>({ page: 0, size: 20, status: initialStatus || undefined });
   const [selected, setSelected] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
