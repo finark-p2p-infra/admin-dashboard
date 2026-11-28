@@ -12,6 +12,8 @@ import {
   MenuRounded,
   DarkModeOutlined,
   LightModeOutlined,
+  ChevronLeftRounded,
+  ChevronRightRounded,
   PercentRounded,
   SwapHorizRounded,
 } from '@mui/icons-material';
@@ -33,6 +35,8 @@ import {
   Toolbar,
   Tooltip,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from '@mui/material';
 import { useColorMode } from '../shared/theme/ColorModeContext';
 
@@ -51,37 +55,42 @@ interface NavigationGroupProps {
   icon: ReactNode;
   active: boolean;
   open: boolean;
+  compact: boolean;
   onToggle: () => void;
   onNavigate: () => void;
   items: { label: string; path: string; selected: boolean }[];
 }
 
 /** Render an expandable navigation group and its connected submenu links. */
-function NavigationGroup({ label, icon, active, open, onToggle, onNavigate, items }: NavigationGroupProps) {
+function NavigationGroup({ label, icon, active, open, compact, onToggle, onNavigate, items }: NavigationGroupProps) {
   const submenuId = useId();
   return (
     <>
       <ListItemButton
         component="button"
         type="button"
-        aria-expanded={open}
-        aria-controls={open ? submenuId : undefined}
+        aria-label={label}
+        title={compact ? label : undefined}
+        aria-expanded={open && !compact}
+        aria-controls={open && !compact ? submenuId : undefined}
         onClick={onToggle}
         sx={{
           width: '100%', border: 0, borderRadius: 2, minHeight: 46, mb: 0.4,
           color: active ? '#fff' : '#bdc7dc',
           bgcolor: active ? 'rgba(69,65,209,0.65)' : 'transparent',
-          '& .MuiListItemIcon-root': { minWidth: 38, color: 'inherit' },
+          justifyContent: compact ? 'center' : undefined,
+          px: compact ? 0 : 2,
+          '& .MuiListItemIcon-root': { minWidth: compact ? 0 : 38, color: 'inherit' },
           '& .MuiSvgIcon-root': { fontSize: 20 },
           '& .MuiListItemText-primary': { fontSize: 13.5, fontWeight: active ? 650 : 500 },
           '&:hover': { bgcolor: active ? '#4541d1' : 'rgba(255,255,255,0.07)' },
         }}
       >
         <ListItemIcon>{icon}</ListItemIcon>
-        <ListItemText primary={label} />
-        {open ? <ExpandLessRounded aria-hidden="true" /> : <ExpandMoreRounded aria-hidden="true" />}
+        {!compact && <ListItemText primary={label} />}
+        {!compact && (open ? <ExpandLessRounded aria-hidden="true" /> : <ExpandMoreRounded aria-hidden="true" />)}
       </ListItemButton>
-      <Collapse in={open} timeout="auto" unmountOnExit>
+      <Collapse in={open && !compact} timeout="auto" unmountOnExit>
         <List id={submenuId} disablePadding sx={{
           display: 'flex', flexDirection: 'column', gap: 0.75, pt: 0.5, pb: 0.5, position: 'relative',
           // The connector ends at the final submenu item and sits behind each marker.
@@ -122,6 +131,10 @@ function NavigationGroup({ label, icon, active, open, onToggle, onNavigate, item
 /** Render the navigation, theme controls, and currently selected dashboard page. */
 export default function AdminLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const theme = useTheme();
+  const desktop = useMediaQuery(theme.breakpoints.up('md'));
+  const compact = desktop && collapsed;
   const { mode, toggleColorMode } = useColorMode();
   const { pathname } = useLocation();
   const depositsActive = pathname === '/deposits' || pathname.startsWith('/deposits/');
@@ -143,40 +156,46 @@ export default function AdminLayout() {
 
   /** Toggle one navigation group while closing any other expanded group. */
   function toggleGroup(group: 'users' | 'offers' | 'fees' | 'transactions' | 'deposits') {
+    if (compact) { setCollapsed(false); setOpenGroup(group); return; }
     setOpenGroup((current) => current === group ? null : group);
   }
 
   const sidebar = (
     <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: '#101a39', color: '#fff' }}>
-      <Stack direction="row" spacing={1.5} alignItems="center" sx={{ px: 3, pt: 3.4, pb: 3.6 }}>
-        <Box sx={{ width: 38, height: 38, borderRadius: '11px', bgcolor: '#625fea', display: 'grid', placeItems: 'center' }}>
+      <Stack direction="row" spacing={1} alignItems="center" sx={{ px: compact ? 1.5 : 2, pt: 3.4, pb: 3.6, justifyContent: compact ? 'center' : undefined }}>
+        {!compact && <Box sx={{ width: 38, height: 38, flexShrink: 0, borderRadius: '11px', bgcolor: '#625fea', display: 'grid', placeItems: 'center' }}>
           <CompareArrowsRounded fontSize="small" />
-        </Box>
-        <Box>
+        </Box>}
+        {!compact && <Box sx={{ flexGrow: 1, minWidth: 0 }}>
           <Typography sx={{ fontWeight: 750, fontSize: 18, lineHeight: 1.15, letterSpacing: '-0.03em' }}>P2P Ops</Typography>
           <Typography sx={{ color: '#a1abc5', fontSize: 11, mt: 0.5 }}>Admin workspace</Typography>
-        </Box>
+        </Box>}
+        <Tooltip title={compact ? 'Expand navigation' : 'Collapse navigation'}><IconButton
+          aria-label={compact ? 'Expand navigation' : 'Collapse navigation'} onClick={() => setCollapsed(value => !value)}
+          sx={{ display: { xs: 'none', md: 'inline-flex' }, color: '#bdc7dc' }}>
+          {compact ? <ChevronRightRounded /> : <ChevronLeftRounded />}
+        </IconButton></Tooltip>
       </Stack>
       <Divider sx={{ borderColor: 'rgba(255,255,255,0.08)', mx: 2 }} />
-      <Typography sx={{ px: 3, pt: 3, pb: 1, color: '#8793b0', fontSize: 10, fontWeight: 700, letterSpacing: '0.12em' }}>
+      {!compact && <Typography sx={{ px: 3, pt: 3, pb: 1, color: '#8793b0', fontSize: 10, fontWeight: 700, letterSpacing: '0.12em' }}>
         WORKSPACE
-      </Typography>
-      <Box component="nav" aria-label="Main navigation" sx={{ px: 1.5, flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
+      </Typography>}
+      <Box component="nav" aria-label="Main navigation" sx={{ px: 1.5, pt: compact ? 3 : 0, flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
         <List disablePadding>
           {navigation.map((item) => item.path === '/deposits' ? (
-            <NavigationGroup key={item.path} label="Deposits" icon={item.icon} active={depositsActive} open={openGroup === 'deposits'}
+            <NavigationGroup key={item.path} label="Deposits" icon={item.icon} compact={compact} active={depositsActive} open={openGroup === 'deposits'}
               onToggle={() => toggleGroup('deposits')} onNavigate={() => { setOpenGroup('deposits'); setMenuOpen(false); }}
               items={[{ label: 'Deposits', path: '/deposits', selected: pathname === '/deposits' },
                 { label: 'Create Deposit', path: '/deposits/new', selected: pathname === '/deposits/new' }]} />
           ) : item.path === '/transactions' ? (
-            <NavigationGroup key={item.path} label="Transactions" icon={item.icon} active={transactionsActive} open={openGroup === 'transactions'}
+            <NavigationGroup key={item.path} label="Transactions" icon={item.icon} compact={compact} active={transactionsActive} open={openGroup === 'transactions'}
               onToggle={() => toggleGroup('transactions')} onNavigate={() => { setOpenGroup('transactions'); setMenuOpen(false); }}
               items={[{ label: 'Transactions', path: '/transactions', selected: pathname === '/transactions' },
                 { label: 'Exchanges', path: '/transactions/exchanges', selected: pathname === '/transactions/exchanges' },
                 { label: 'Needs Review', path: '/transactions/review', selected: pathname === '/transactions/review' }]} />
           ) : item.path === '/offers' ? (
             <NavigationGroup
-              key={item.path} label="Offers" icon={item.icon} active={offersActive} open={openGroup === 'offers'}
+              key={item.path} label="Offers" icon={item.icon} compact={compact} active={offersActive} open={openGroup === 'offers'}
               onToggle={() => toggleGroup('offers')} onNavigate={() => { setOpenGroup('offers'); setMenuOpen(false); }}
               items={[
                 { label: 'Offers', path: '/offers', selected: offersActive && !createOfferActive && !discoverOfferActive },
@@ -186,7 +205,7 @@ export default function AdminLayout() {
             />
           ) : item.path === '/fees' ? (
             <NavigationGroup
-              key={item.path} label="Fees" icon={item.icon} active={feesActive} open={openGroup === 'fees'}
+              key={item.path} label="Fees" icon={item.icon} compact={compact} active={feesActive} open={openGroup === 'fees'}
               onToggle={() => toggleGroup('fees')} onNavigate={() => { setOpenGroup('fees'); setMenuOpen(false); }}
               items={[
                 { label: 'Fee Configurations', path: '/fees', selected: pathname === '/fees' },
@@ -199,13 +218,17 @@ export default function AdminLayout() {
               key={item.path}
               component={NavLink}
               to={item.path}
+              aria-label={item.label}
+              title={compact ? item.label : undefined}
               onClick={() => { setOpenGroup(null); setMenuOpen(false); }}
               sx={{
                 borderRadius: 2,
                 color: '#bdc7dc',
                 minHeight: 46,
                 mb: 0.4,
-                '& .MuiListItemIcon-root': { minWidth: 38, color: 'inherit' },
+                justifyContent: compact ? 'center' : undefined,
+                px: compact ? 0 : 2,
+                '& .MuiListItemIcon-root': { minWidth: compact ? 0 : 38, color: 'inherit' },
                 '& .MuiSvgIcon-root': { fontSize: 20 },
                 '& .MuiListItemText-primary': { fontSize: 13.5, fontWeight: 500 },
                 '&:hover': { bgcolor: 'rgba(255,255,255,0.07)' },
@@ -217,11 +240,11 @@ export default function AdminLayout() {
               }}
             >
               <ListItemIcon>{item.icon}</ListItemIcon>
-              <ListItemText primary={item.label} />
+              {!compact && <ListItemText primary={item.label} />}
             </ListItemButton>
           ))}
           <NavigationGroup
-            label="Users & wallets" icon={<AccountBalanceWalletOutlined />} active={usersActive} open={openGroup === 'users'}
+            label="Users & wallets" icon={<AccountBalanceWalletOutlined />} compact={compact} active={usersActive} open={openGroup === 'users'}
             onToggle={() => toggleGroup('users')} onNavigate={() => { setOpenGroup('users'); setMenuOpen(false); }}
             items={[
               { label: 'Users', path: '/users-wallets', selected: usersActive && !createActive },
@@ -232,7 +255,7 @@ export default function AdminLayout() {
       </Box>
       <Box sx={{ flexShrink: 0, px: 3, pb: 3 }}>
         <Divider sx={{ mb: 2, borderColor: 'rgba(255,255,255,0.08)' }} />
-        <Typography sx={{ fontSize: 11, color: '#8793b0' }}>P2P Operations</Typography>
+        {!compact && <Typography sx={{ fontSize: 11, color: '#8793b0' }}>P2P Operations</Typography>}
       </Box>
     </Box>
   );
@@ -244,9 +267,9 @@ export default function AdminLayout() {
         open
         sx={{
           display: { xs: 'none', md: 'block' },
-          width: drawerWidth,
+          width: compact ? 72 : drawerWidth,
           flexShrink: 0,
-          '& .MuiDrawer-paper': { width: drawerWidth, boxSizing: 'border-box', border: 0 },
+          '& .MuiDrawer-paper': { width: compact ? 72 : drawerWidth, boxSizing: 'border-box', border: 0 },
         }}
       >
         {sidebar}

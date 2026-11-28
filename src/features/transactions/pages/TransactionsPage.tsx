@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { Alert, Box, Button, Card, Chip, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import DateTimeField from '../../../shared/components/DateTimeField';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { searchTransactions, transactionHistory, type TransactionFilters } from '../api/transactionsApi';
 import ParticipantFees from '../../fees/components/ParticipantFees';
@@ -51,15 +52,22 @@ export default function TransactionsPage() {
     <Card variant="outlined" sx={{ p: 2.5, mb: 2.5 }}>
       <Typography component="h2" variant="h6" sx={{ mb: 1 }}>Search transactions</Typography>
       <Box component="form" onSubmit={search}>
-        <Stack direction={{ xs: 'column', lg: 'row' }} gap={1.5}>
+        <Box sx={{
+          display: 'grid',
+          gridTemplateColumns: {
+            xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))',
+            xl: 'minmax(180px, 1.15fr) minmax(140px, 0.85fr) repeat(2, minmax(190px, 1fr)) auto',
+          },
+          alignItems: 'start', gap: 1.5,
+        }}>
           <TextField label="User ID" value={userId} onChange={(e) => setUserId(e.target.value)} size="small" fullWidth helperText="Optional UUID of either participant" />
-          <TextField select label="Status" value={status} onChange={(e) => setStatus(e.target.value)} size="small" sx={{ minWidth: 170 }}>
+          <TextField select label="Status" value={status} onChange={(e) => setStatus(e.target.value)} size="small" fullWidth>
             <MenuItem value="">All statuses</MenuItem>{statuses.map((item) => <MenuItem value={item} key={item}>{item}</MenuItem>)}
           </TextField>
-          <TextField label="From" type="datetime-local" value={from} onChange={(e) => setFrom(e.target.value)} size="small" slotProps={{ inputLabel: { shrink: true } }} />
-          <TextField label="To" type="datetime-local" value={to} onChange={(e) => setTo(e.target.value)} size="small" slotProps={{ inputLabel: { shrink: true } }} />
-          <Button type="submit" variant="contained" sx={{ minWidth: 100, alignSelf: 'flex-start' }}>Search</Button>
-        </Stack>
+          <DateTimeField label="From" value={from} onChange={setFrom} size="small" />
+          <DateTimeField label="To" value={to} onChange={setTo} size="small" />
+          <Button type="submit" variant="contained" sx={{ minWidth: 100, minHeight: 40, justifySelf: 'start' }}>Search</Button>
+        </Box>
         {error && <Alert severity="error" sx={{ mt: 1 }}>{error}</Alert>}
       </Box>
       <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>The service currently supports user, status and date filters. Reference and transaction ID search are not available.</Typography>

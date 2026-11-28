@@ -1,8 +1,9 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import CalendarMonthRoundedIcon from '@mui/icons-material/CalendarMonthRounded';
 import ChevronLeftRoundedIcon from '@mui/icons-material/ChevronLeftRounded';
 import ChevronRightRoundedIcon from '@mui/icons-material/ChevronRightRounded';
-import { Box, Button, IconButton, InputAdornment, Popover, Stack, TextField, Typography } from '@mui/material';
+import { alpha, Box, Button, IconButton, InputAdornment, Popover, Stack, TextField, Typography } from '@mui/material';
+import LocalTimePicker from './LocalTimePicker';
 
 interface DateTimeFieldProps {
   label: string;
@@ -12,108 +13,204 @@ interface DateTimeFieldProps {
   error?: boolean;
   required?: boolean;
   disabled?: boolean;
+  size?: 'small' | 'medium';
 }
 
-const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const monthFormat = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
+const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'full' });
+const displayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-/** Represent a local calendar date without converting through UTC. */
+/** Represent a calendar day in local time without converting it to UTC. */
 function dateKey(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  return `${String(date.getFullYear()).padStart(4, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
-/** Parse the form's local datetime value without changing its timezone. */
+/** Return the first day of a calendar month for paging and grid layout. */
+function monthStart(date: Date, offset = 0): Date {
+  return new Date(date.getFullYear(), date.getMonth() + offset, 1);
+}
+
+/** Parse a local form value, or return null for an empty or invalid value. */
 function parseLocal(value: string): Date | null {
-  if (!value) return null;
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date;
+  return Number.isFinite(date.getTime()) ? date : null;
 }
 
-/** Show a local date and time in a compact, readable field. */
-function displayDateTime(value: string): string {
-  const date = parseLocal(value);
-  return date ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date) : '';
+/** Move by whole months, keeping the day of month where the destination allows it. */
+function shiftMonth(date: Date, offset: number): Date {
+  const start = monthStart(date, offset);
+  const last = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
+  return new Date(start.getFullYear(), start.getMonth(), Math.min(date.getDate(), last));
 }
 
-/** Select a local date and time through a theme-aware calendar popover. */
-export default function DateTimeField({ label, value, onChange, helperText, error, required, disabled }: DateTimeFieldProps) {
+/** Edit a local date and time as a draft so dismissing the picker preserves the field value. */
+export default function DateTimeField({ label, value, onChange, helperText, error, required, disabled, size }: DateTimeFieldProps) {
   const dialogId = useId();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const [visibleMonth, setVisibleMonth] = useState(() => new Date());
-  const [timeDraft, setTimeDraft] = useState('');
+  const [draftDay, setDraftDay] = useState<Date | null>(null);
+  const [draftTime, setDraftTime] = useState('12:00');
+  const [panel, setPanel] = useState<'Date' | 'Time'>('Date');
+  const [focusedDay, setFocusedDay] = useState(() => new Date());
+  const [visibleMonth, setVisibleMonth] = useState(() => monthStart(new Date()));
+  const calendarRef = useRef<HTMLDivElement>(null);
+  const moveFocus = useRef(false);
   const selected = parseLocal(value);
   const today = new Date();
-  const firstDay = new Date(visibleMonth.getFullYear(), visibleMonth.getMonth(), 1);
+  const todayKey = dateKey(today);
+  const draftKey = draftDay ? dateKey(draftDay) : '';
+  const focusKey = dateKey(focusedDay);
   const monthLength = new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() + 1, 0).getDate();
-  const monthTitle = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' }).format(firstDay);
-  const cells = Array.from({ length: Math.ceil((firstDay.getDay() + monthLength) / 7) * 7 }, (_, index) => {
-    const day = index - firstDay.getDay() + 1;
-    return day > 0 && day <= monthLength ? new Date(firstDay.getFullYear(), firstDay.getMonth(), day) : null;
+  const days = Array.from({ length: 42 }, (_, index) => {
+    const day = index - visibleMonth.getDay() + 1;
+    return day >= 1 && day <= monthLength ? new Date(visibleMonth.getFullYear(), visibleMonth.getMonth(), day) : null;
   });
+  const draftValue = draftDay ? `${draftKey}T${draftTime}` : '';
+  const draftDateTime = parseLocal(draftValue);
+  // During a spring clock change some local times are skipped. Date silently normalizes those times.
+  const validTime = draftDateTime && dateKey(draftDateTime) === draftKey
+    && draftDateTime.getHours() === Number(draftTime.slice(0, 2))
+    && draftDateTime.getMinutes() === Number(draftTime.slice(3));
 
-  /** Open on the current selection (or this month) and anchor the popup to its field. */
-  function openCalendar(target: HTMLElement) {
+  useEffect(() => {
+    if (!anchor || !moveFocus.current) return;
+    moveFocus.current = false;
+    calendarRef.current?.querySelector<HTMLButtonElement>(`[data-day="${focusKey}"]`)?.focus();
+  }, [anchor, focusKey]);
+
+  /** Anchor the popup and initialize a fresh draft from the current field value. */
+  function openPicker(target: HTMLElement) {
     if (disabled) return;
     const initial = selected ?? new Date();
-    setVisibleMonth(new Date(initial.getFullYear(), initial.getMonth(), 1));
-    setTimeDraft(value.slice(11, 16));
+    setDraftDay(selected);
+    setDraftTime(/^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2})/.exec(value)?.[1] ?? '12:00');
+    setPanel('Date');
+    setVisibleMonth(monthStart(initial));
+    setFocusedDay(initial);
     setAnchor(target);
   }
 
-  /** Write the chosen local day and retain the selected time, defaulting to noon. */
-  function chooseDate(day: Date) {
-    const time = /^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2})/.exec(value)?.[1] ?? '12:00';
-    setTimeDraft(time);
-    onChange(`${dateKey(day)}T${time}`);
+  /** Browse a different month without changing the selected date. */
+  function browseMonth(offset: number) {
+    setVisibleMonth(monthStart(visibleMonth, offset));
+    setFocusedDay(shiftMonth(focusedDay, offset));
   }
 
-  /** Change only the month displayed in the calendar, keeping the selected value intact. */
-  function moveMonth(amount: number) {
-    setVisibleMonth((month) => new Date(month.getFullYear(), month.getMonth() + amount, 1));
+  /** Select a date for the draft and keep that day visible and keyboard reachable. */
+  function chooseDay(day: Date) {
+    setDraftDay(day);
+    setFocusedDay(day);
+    setVisibleMonth(monthStart(day));
   }
 
+  /** Move calendar focus with date-grid keys, including across month boundaries. */
+  function handleDayKey(event: KeyboardEvent<HTMLButtonElement>, day: Date) {
+    let next = new Date(day);
+    switch (event.key) {
+      case 'ArrowLeft': next.setDate(day.getDate() - 1); break;
+      case 'ArrowRight': next.setDate(day.getDate() + 1); break;
+      case 'ArrowUp': next.setDate(day.getDate() - 7); break;
+      case 'ArrowDown': next.setDate(day.getDate() + 7); break;
+      case 'Home': next.setDate(day.getDate() - day.getDay()); break;
+      case 'End': next.setDate(day.getDate() + 6 - day.getDay()); break;
+      case 'PageUp': next = shiftMonth(day, event.shiftKey ? -12 : -1); break;
+      case 'PageDown': next = shiftMonth(day, event.shiftKey ? 12 : 1); break;
+      default: return;
+    }
+    event.preventDefault();
+    if (dateKey(next) === dateKey(day)) return;
+    moveFocus.current = true;
+    setFocusedDay(next);
+    setVisibleMonth(monthStart(next));
+  }
+
+  /** Open the date picker with Enter or Space without submitting the surrounding form. */
+  function handleTriggerKey(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    openPicker(event.currentTarget);
+  }
+
+  /** Commit a valid local date and time, leaving the caller responsible for UTC conversion. */
+  function apply() {
+    if (!validTime || disabled) return;
+    if (draftValue !== value) onChange(draftValue);
+    setAnchor(null);
+  }
+
+  const open = Boolean(anchor) && !disabled;
   return <>
-    <TextField label={label} value={displayDateTime(value)} required={required} disabled={disabled} fullWidth
-      onClick={(event) => openCalendar(event.currentTarget)}
-      onKeyDown={(event) => { if (event.target instanceof HTMLInputElement && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openCalendar(event.currentTarget); } }}
+    <TextField label={label} value={selected ? displayFormat.format(selected) : ''} required={required} disabled={disabled}
+      fullWidth size={size} onClick={(event) => openPicker(event.currentTarget)} onKeyDown={handleTriggerKey}
       sx={{ '& input': { cursor: disabled ? 'default' : 'pointer' } }}
       error={error} helperText={helperText} placeholder="Choose date and time"
-      slotProps={{ inputLabel: { shrink: true }, htmlInput: { 'aria-haspopup': 'dialog', 'aria-expanded': Boolean(anchor), 'aria-controls': anchor ? dialogId : undefined }, input: { readOnly: true, endAdornment: <InputAdornment position="end">
-        <IconButton aria-label={`Choose ${label.toLowerCase()} date and time`} aria-haspopup="dialog" aria-expanded={Boolean(anchor)}
-          aria-controls={anchor ? dialogId : undefined} disabled={disabled} edge="end">
-          <CalendarMonthRoundedIcon />
-        </IconButton>
-      </InputAdornment> } }} />
-    <Popover open={Boolean(anchor)} anchorEl={anchor} onClose={() => setAnchor(null)}
+      slotProps={{ inputLabel: { shrink: true }, htmlInput: { 'aria-haspopup': 'dialog', 'aria-expanded': open, 'aria-controls': open ? dialogId : undefined },
+        input: { readOnly: true, endAdornment: <InputAdornment position="end"><CalendarMonthRoundedIcon fontSize="small" color="primary" /></InputAdornment> } }} />
+    <Popover open={open} anchorEl={anchor} onClose={() => setAnchor(null)}
       anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}
-      slotProps={{ paper: { id: dialogId, role: 'dialog', 'aria-label': `Choose ${label.toLowerCase()} date and time`, sx: { mt: 1, width: 320, maxWidth: 'calc(100vw - 32px)', border: '1px solid', borderColor: 'divider', borderRadius: 3, p: 2, boxShadow: 8 } } }}>
-      <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
-        <Box><Typography fontWeight={700}>Select date &amp; time</Typography><Typography variant="caption" color="text.secondary">Your local time</Typography></Box>
-        <Stack direction="row"><IconButton size="small" aria-label="Previous month" onClick={() => moveMonth(-1)}><ChevronLeftRoundedIcon /></IconButton>
-          <IconButton size="small" aria-label="Next month" onClick={() => moveMonth(1)}><ChevronRightRoundedIcon /></IconButton></Stack>
+      slotProps={{ paper: { id: dialogId, role: 'dialog', 'aria-label': `Choose ${label.toLowerCase()} date and time`,
+        sx: { mt: 1, width: 560, maxWidth: 'calc(100vw - 32px)', border: '1px solid', borderColor: 'divider', borderRadius: 3, boxShadow: 12 } } }}>
+      <Box sx={(theme) => ({ px: 2.5, py: 1.75, borderBottom: '1px solid', borderColor: 'divider',
+        background: `linear-gradient(110deg, ${alpha(theme.palette.primary.main, 0.12)}, ${alpha(theme.palette.primary.main, 0.025)})` })}>
+        <Stack direction="row" spacing={1.4} alignItems="center">
+          <Box sx={(theme) => ({ width: 36, height: 36, flexShrink: 0, display: 'grid', placeItems: 'center', borderRadius: 2,
+            color: 'primary.main', bgcolor: alpha(theme.palette.primary.main, 0.12) })}><CalendarMonthRoundedIcon fontSize="small" /></Box>
+          <Box><Typography fontWeight={750}>{label}</Typography>
+            <Typography variant="caption" color="text.secondary">{validTime ? displayFormat.format(draftDateTime) : 'Choose a date and time'} · Local time</Typography>
+          </Box>
+        </Stack>
+      </Box>
+      <Stack direction="row" spacing={0.5} sx={{ display: { xs: 'flex', sm: 'none' }, mx: 2, mt: 1.5,
+        p: 0.5, bgcolor: 'action.hover', borderRadius: 2 }} role="group" aria-label="Picker view">
+        {(['Date', 'Time'] as const).map(view => <Button key={view} type="button" fullWidth size="small"
+          aria-pressed={panel === view} variant={panel === view ? 'contained' : 'text'} onClick={() => setPanel(view)}>{view}</Button>)}
       </Stack>
-      <Typography fontWeight={700} sx={{ mb: 1 }} aria-live="polite">{monthTitle}</Typography>
-      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', textAlign: 'center', mb: 0.5 }}>
-        {weekdays.map((day) => <Typography key={day} variant="caption" color="text.secondary" aria-label={day} fontWeight={700}>{day[0]}</Typography>)}
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1fr) minmax(0, 224px)' } }}>
+        <Box sx={{ display: { xs: panel === 'Date' ? 'block' : 'none', sm: 'block' }, p: { xs: 1.75, sm: 2.25 } }}>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.25 }}>
+            <Typography fontWeight={750} aria-live="polite">{monthFormat.format(visibleMonth)}</Typography>
+            <Stack direction="row" spacing={0.5}>
+              <IconButton type="button" size="small" aria-label="Previous month" onClick={() => browseMonth(-1)}
+                sx={{ bgcolor: 'action.hover', borderRadius: 1.5 }}><ChevronLeftRoundedIcon fontSize="small" /></IconButton>
+              <IconButton type="button" size="small" aria-label="Next month" onClick={() => browseMonth(1)}
+                sx={{ bgcolor: 'action.hover', borderRadius: 1.5 }}><ChevronRightRoundedIcon fontSize="small" /></IconButton>
+            </Stack>
+          </Stack>
+          <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', textAlign: 'center', mb: 0.5 }}>
+            {weekdays.map(day => <Typography key={day} variant="caption" color="text.secondary" fontWeight={650}>{day}</Typography>)}
+          </Box>
+          <Box ref={calendarRef} role="group" aria-label="Calendar dates" sx={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 0.35 }}>
+            {days.map((day, index) => {
+              if (!day) return <Box key={index} aria-hidden sx={{ height: 36 }} />;
+              const key = dateKey(day);
+              const chosen = key === draftKey;
+              const isToday = key === todayKey;
+              return <Button key={key} data-day={key} type="button" aria-label={dayFormat.format(day)}
+                aria-current={isToday ? 'date' : undefined} aria-pressed={chosen}
+                tabIndex={key === focusKey ? 0 : -1} autoFocus={key === focusKey} onKeyDown={(event) => handleDayKey(event, day)}
+                onClick={() => chooseDay(day)}
+                sx={{ minWidth: 0, height: 36, p: 0, borderRadius: 1.5, fontVariantNumeric: 'tabular-nums',
+                  color: chosen ? 'primary.contrastText' : isToday ? 'primary.main' : 'text.primary',
+                  bgcolor: chosen ? 'primary.main' : 'transparent', fontWeight: chosen || isToday ? 750 : 500,
+                  border: '1px solid', borderColor: isToday ? 'primary.main' : 'transparent',
+                  '&:hover': { bgcolor: chosen ? 'primary.dark' : 'action.hover' },
+                  '&.Mui-focusVisible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 1 } }}>{day.getDate()}</Button>;
+            })}
+          </Box>
+        </Box>
+        <Box sx={{ display: { xs: panel === 'Time' ? 'block' : 'none', sm: 'block' }, p: { xs: 1.75, sm: 2.25 },
+          borderLeftWidth: { xs: 0, sm: 1 }, borderLeftStyle: 'solid', borderColor: 'divider', bgcolor: 'action.hover' }}>
+          <LocalTimePicker value={draftTime} onChange={setDraftTime} />
+          {draftDay && !validTime && <Typography variant="caption" color="error">This local time is skipped by the clock change. Choose another time.</Typography>}
+        </Box>
       </Box>
-      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 0.25 }}>
-        {cells.map((day, index) => day ? <Button key={dateKey(day)} type="button" aria-label={new Intl.DateTimeFormat(undefined, { dateStyle: 'full' }).format(day)}
-          aria-pressed={selected ? dateKey(day) === dateKey(selected) : false}
-          autoFocus={dateKey(day) === dateKey(selected ?? today)} onClick={() => chooseDate(day)}
-          sx={{ minWidth: 0, width: 36, height: 36, p: 0, borderRadius: 2, mx: 'auto',
-            color: selected && dateKey(day) === dateKey(selected) ? 'primary.contrastText' : 'text.primary',
-            bgcolor: selected && dateKey(day) === dateKey(selected) ? 'primary.main' : 'transparent',
-            border: dateKey(day) === dateKey(today) ? '1px solid' : '1px solid transparent', borderColor: dateKey(day) === dateKey(today) ? 'primary.main' : 'transparent',
-            '&:hover': { bgcolor: selected && dateKey(day) === dateKey(selected) ? 'primary.dark' : 'action.hover' } }}>{day.getDate()}</Button>
-          : <Box key={`empty-${index}`} />)}
-      </Box>
-      <TextField type="time" label="Time" value={selected ? timeDraft : ''} disabled={!selected}
-        onChange={(event) => { setTimeDraft(event.target.value); if (selected && event.target.value) onChange(`${dateKey(selected)}T${event.target.value}`); }}
-        onBlur={() => { if (!timeDraft) setTimeDraft(value.slice(11, 16)); }}
-        fullWidth size="small" sx={{ mt: 2 }} slotProps={{ inputLabel: { shrink: true } }} />
-      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 1.5 }}>
-        <Button size="small" onClick={() => { onChange(''); setAnchor(null); }} disabled={!value}>Clear</Button>
-        <Stack direction="row" spacing={0.5}><Button size="small" onClick={() => { setVisibleMonth(new Date(today.getFullYear(), today.getMonth(), 1)); chooseDate(today); }}>Today</Button>
-          <Button size="small" variant="contained" onClick={() => setAnchor(null)}>Done</Button></Stack>
+      <Stack direction="row" flexWrap="wrap" columnGap={0.75} rowGap={0.5} alignItems="center"
+        sx={{ position: 'sticky', bottom: 0, px: 2, py: 1.5, borderTop: '1px solid', borderColor: 'divider', bgcolor: 'background.paper' }}>
+        {value && <Button type="button" size="small" color="inherit" onClick={() => { onChange(''); setAnchor(null); }}>Clear</Button>}
+        <Button type="button" size="small" onClick={() => chooseDay(today)}>Today</Button>
+        <Box sx={{ flex: 1 }} />
+        <Button type="button" size="small" color="inherit" onClick={() => setAnchor(null)}>Cancel</Button>
+        <Button type="button" size="small" variant="contained" onClick={apply} disabled={!validTime}>Apply</Button>
       </Stack>
     </Popover>
   </>;
