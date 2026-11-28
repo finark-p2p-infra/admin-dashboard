@@ -18,3 +18,4 @@ src/shared/api/.gitkeep
 src/shared/utils/.gitkeep
 tests/e2e/.gitkeep
 src/features/transfers/pages/.gitkeep
+AGENTS.md
