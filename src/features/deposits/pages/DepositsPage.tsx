@@ -1,9 +1,10 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { Alert, Box, Button, Card, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { actOnDeposit, getDeposit, isDefinitiveFirstRejection, listDeposits } from '../api/depositsApi';
-import type { Deposit, DepositAction, DepositAttempt } from '../api/depositsApi';
+import type { DepositAction, DepositAttempt } from '../api/depositsApi';
+import DepositDetails from '../components/DepositDetails';
 
 const STORAGE_KEY = 'p2p-deposit-action-v1';
 const statuses = ['PENDING', 'VERIFIED', 'CREDIT_PENDING', 'FAILED_REQUIRES_REVIEW', 'FAILED', 'REJECTED', 'COMPLETED', 'INITIATED'];
@@ -27,15 +28,12 @@ export default function DepositsPage() {
   return <DepositReview key={`${initialStatus}:${initialDeposit}`} initialStatus={initialStatus} initialDeposit={initialDeposit} />;
 }
 
-/** Manage review and wallet-credit recovery for the initial queue and optional deposit. */
+/** Manage review and wallet-credit recovery across the queue and selected deposit. */
 function DepositReview({ initialStatus, initialDeposit }: { initialStatus: string; initialDeposit: string }) {
   const [status, setStatus] = useState(initialStatus);
   const [page, setPage] = useState(0);
   const [reference, setReference] = useState(initialDeposit);
   const [selected, setSelected] = useState<string | null>(initialDeposit || null);
-  const [note, setNote] = useState('');
-  const [reason, setReason] = useState('');
-  const [amount, setAmount] = useState('');
   const [attempt, setAttempt] = useState<DepositAttempt | null>(loadAttempt);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -43,11 +41,43 @@ function DepositReview({ initialStatus, initialDeposit }: { initialStatus: strin
   const list = useQuery({queryKey: ['admin-deposits', status, page], queryFn: () => listDeposits(status, page), retry: false});
   const detail = useQuery({queryKey: ['admin-deposit', selected], queryFn: () => getDeposit(selected!), enabled: Boolean(selected), retry: false});
   const item = detail.data;
+  const detailsRef = useRef<HTMLDivElement>(null);
+  const lastFocusedId = useRef<string | null>(null);
 
-  /** Select a record and initialise the approval amount from its unrounded service value. */
-  function select(value: Deposit) { setSelected(value.depositId); setAmount(value.amount); setNote(''); setReason(''); setError(''); setResult(''); }
+  /** Bring the details below the queue into view and move keyboard focus to its heading. */
+  function focusDetails() {
+    detailsRef.current?.scrollIntoView({ block: 'start' });
+    detailsRef.current?.querySelector<HTMLElement>('h2')?.focus({ preventScroll: true });
+  }
+
+  useEffect(() => {
+    if (!selected) {
+      lastFocusedId.current = null;
+      return;
+    }
+    // Initial results and detail content can both move the panel down as they load.
+    if (list.isLoading || detail.isLoading || lastFocusedId.current === selected) return;
+    lastFocusedId.current = selected;
+    focusDetails();
+  }, [selected, list.isLoading, detail.isLoading]);
+
+  /** Open a deposit and refresh the record if the selection is repeated. */
+  function openDeposit(id: string) {
+    setError('');
+    setResult('');
+    if (id === selected) {
+      focusDetails();
+      void detail.refetch();
+    } else {
+      setSelected(id || null);
+    }
+  }
+
   /** Look up a deposit by ID, including one no longer present in the current queue. */
-  function find(event: FormEvent) { event.preventDefault(); setError(''); const id = reference.trim(); if (id === selected) void detail.refetch(); else { setSelected(id || null); setAmount(''); } }
+  function find(event: FormEvent) {
+    event.preventDefault();
+    openDeposit(reference.trim().toLowerCase());
+  }
   /** Save the action before sending so an interrupted write can be replayed unchanged. */
   async function submit(value: DepositAttempt) {
     setBusy(true); setError(''); setResult('');
@@ -56,7 +86,7 @@ function DepositReview({ initialStatus, initialDeposit }: { initialStatus: strin
     try {
       await actOnDeposit(value);
       localStorage.removeItem(STORAGE_KEY); setAttempt(null);
-      setSelected(value.depositId); setResult('Request received. Check the current deposit status below.');
+      setSelected(value.depositId); setResult('Request received. Check the latest deposit status.');
     } catch (error) {
       // A first-attempt client rejection is definitive; after an earlier timeout,
       // even a rejection cannot prove whether the prior attempt was committed.
@@ -66,10 +96,11 @@ function DepositReview({ initialStatus, initialDeposit }: { initialStatus: strin
     }
     finally { await Promise.all([list.refetch(), selected === value.depositId ? detail.refetch() : Promise.resolve()]); setBusy(false); }
   }
-  /** Create a stable action identity after the operator reviews the selected record. */
-  function act(action: DepositAction) {
-    if (!item || busy || attempt) return;
-    const body = action === 'approve' ? {confirmedAmount: amount || item.amount, adminNote: note} : action === 'reject' ? {rejectionReason: reason.trim()} : {};
+  const actionsDisabled = busy || Boolean(attempt) || detail.isFetching || detail.isError;
+
+  /** Save and send a review action for the current record, using the supplied exact payload. */
+  function act(action: DepositAction, body: DepositAttempt['body']) {
+    if (!item || actionsDisabled) return;
     void submit({depositId: item.depositId, action, body, key: crypto.randomUUID()});
   }
   /** Clear an uncertain request only after a fresh service state has moved past initial review. */
@@ -79,29 +110,37 @@ function DepositReview({ initialStatus, initialDeposit }: { initialStatus: strin
     try { localStorage.removeItem(STORAGE_KEY); setAttempt(null); setError(''); }
     catch { setError('Could not clear local recovery details.'); }
   }
+  const actionFeedback = (attempt || error || result) && <Stack spacing={1}>
+    {attempt && <Alert severity="warning">A {attempt.action} request for {attempt.depositId} needs attention. Check its status before retrying.
+      <Stack direction="row" gap={0.5} flexWrap="wrap" sx={{ mt: 0.5 }}>
+        <Button disabled={busy} onClick={() => { setReference(attempt.depositId); openDeposit(attempt.depositId); }}>Check status</Button>
+        <Button disabled={busy} onClick={() => void submit(attempt)}>Retry same request</Button>
+        {item?.depositId === attempt.depositId && ['CREDIT_PENDING', 'COMPLETED', 'REJECTED', 'FAILED_REQUIRES_REVIEW'].includes(item.status)
+          && <Button disabled={busy || detail.isError || detail.isFetching} onClick={acknowledgeCurrentState}>Acknowledge current state</Button>}
+      </Stack>
+    </Alert>}
+    {error && <Alert severity="error">{error}</Alert>}
+    {result && <Alert severity="info">{result}</Alert>}
+  </Stack>;
+
   return <Box>
     <Typography variant="h4" component="h1" fontWeight={750}>Deposits</Typography>
     <Typography color="text.secondary" sx={{mt: 1, mb: 3}}>Review deposits and their wallet credit status.</Typography>
     <Alert severity="info" sx={{mb:3}}>Verify the bank payment before approving. Approval starts wallet credit; a pending or uncertain response is not proof that credit failed.</Alert>
-    {attempt && <Alert severity="warning" sx={{mb:3}}>A {attempt.action} request for {attempt.depositId} needs attention. Check its status before retrying. <Button disabled={busy} onClick={() => {setSelected(attempt.depositId); setReference(attempt.depositId); if (selected === attempt.depositId) void detail.refetch();}}>Check status</Button> <Button disabled={busy} onClick={() => void submit(attempt)}>Retry same request</Button>{item?.depositId === attempt.depositId && ['CREDIT_PENDING', 'COMPLETED', 'REJECTED', 'FAILED_REQUIRES_REVIEW'].includes(item.status) && <Button disabled={busy || detail.isError || detail.isFetching} onClick={acknowledgeCurrentState}>Acknowledge current state</Button>}</Alert>}
-    {error && <Alert severity="error" sx={{mb:2}}>{error}</Alert>}{result && <Alert severity="success" sx={{mb:2}}>{result}</Alert>}
+    {!selected && actionFeedback && <Box sx={{ mb: 3 }}>{actionFeedback}</Box>}
     <Card variant="outlined" sx={{p:3, mb:3}}><Typography variant="h6">Review queue</Typography>
       <Stack direction={{xs:'column', md:'row'}} spacing={2} sx={{mt:2}}><TextField select label="Status" value={status} onChange={e => {setStatus(e.target.value); setPage(0);}} sx={{minWidth:240}}>{statuses.map(s => <MenuItem key={s} value={s}>{s.replaceAll('_',' ')}</MenuItem>)}</TextField><Button onClick={() => void list.refetch()} disabled={list.isFetching}>Refresh</Button></Stack>
       <Box component="form" onSubmit={find} sx={{mt:2}}><Stack direction={{xs:'column', md:'row'}} spacing={2}><TextField fullWidth label="Deposit ID" value={reference} onChange={e=>setReference(e.target.value)} /><Button type="submit" disabled={!reference.trim()}>Find deposit</Button></Stack></Box>
     </Card>
     <Card variant="outlined" sx={{mb:3}}>{list.isLoading && <Typography sx={{p:3}}>Loading deposits…</Typography>}{list.isError && <Alert severity="error">{message(list.error)} <Button onClick={() => void list.refetch()}>Retry</Button></Alert>}
-      {list.data && <><TableContainer><Table aria-label="Deposits"><TableHead><TableRow><TableCell>Reference</TableCell><TableCell>User</TableCell><TableCell>Amount</TableCell><TableCell>Status</TableCell><TableCell>Created</TableCell><TableCell>Action</TableCell></TableRow></TableHead><TableBody>{list.data.content.map(row => <TableRow key={row.depositId} selected={selected === row.depositId}><TableCell>{row.depositReference}</TableCell><TableCell sx={{overflowWrap:'anywhere'}}>{row.userId}</TableCell><TableCell>{row.amount} {row.currency}</TableCell><TableCell>{row.status.replaceAll('_',' ')}</TableCell><TableCell>{new Date(row.createdAt).toLocaleString()}</TableCell><TableCell><Button onClick={()=>select(row)}>View</Button></TableCell></TableRow>)}</TableBody></Table></TableContainer>
+      {list.data && <><TableContainer><Table aria-label="Deposits"><TableHead><TableRow><TableCell>Reference</TableCell><TableCell>User</TableCell><TableCell>Amount</TableCell><TableCell>Status</TableCell><TableCell>Created</TableCell><TableCell>Action</TableCell></TableRow></TableHead><TableBody>{list.data.content.map(row => <TableRow key={row.depositId} selected={selected === row.depositId}><TableCell>{row.depositReference}</TableCell><TableCell sx={{overflowWrap:'anywhere'}}>{row.userId}</TableCell><TableCell>{row.amount} {row.currency}</TableCell><TableCell>{row.status.replaceAll('_',' ')}</TableCell><TableCell>{new Date(row.createdAt).toLocaleString()}</TableCell><TableCell><Button onClick={() => openDeposit(row.depositId)} aria-label={`View deposit ${row.depositReference}`}>View</Button></TableCell></TableRow>)}</TableBody></Table></TableContainer>
         {!list.data.content.length && <Typography sx={{p:3}}>No deposits in this queue.</Typography>}
         <Stack direction="row" alignItems="center" spacing={2} sx={{p:2}}><Button disabled={page===0 || list.isFetching} onClick={()=>setPage(page-1)}>Previous</Button><Typography>Page {page+1} · {list.data.totalElements} deposits</Typography><Button disabled={(page+1)*list.data.size >= list.data.totalElements || list.isFetching} onClick={()=>setPage(page+1)}>Next</Button></Stack></>}
     </Card>
-    {selected && <Card variant="outlined" sx={{p:3}}><Typography variant="h6">Deposit details</Typography>{detail.isLoading && <Typography>Loading…</Typography>}{detail.isError && <Alert severity="error">{message(detail.error)} <Button onClick={()=>void detail.refetch()}>Retry</Button></Alert>}
-      {item && <Stack spacing={1.5} sx={{mt:2}}><Typography>Deposit: {item.depositId}</Typography><Typography>Reference: {item.depositReference}</Typography><Typography>User: {item.userId}</Typography><Typography>Bank reference: {item.externalBankReference || 'Not provided'}</Typography><Typography>Amount: {item.amount} {item.currency}</Typography><Typography>Status: {item.status.replaceAll('_',' ')}</Typography>
-        {item.proofFileUrl && <Typography sx={{overflowWrap:'anywhere'}}>Proof file reference: {item.proofFileUrl}</Typography>}
-        {item.status === 'FAILED_REQUIRES_REVIEW' && <Alert severity="warning">This credit requires investigation. Automatic retry is unavailable.</Alert>}
-        {(item.status === 'PENDING' || item.status === 'VERIFIED') && <><TextField label="Confirmed amount" value={amount || item.amount} onChange={e=>setAmount(e.target.value)} helperText="Must match the deposit amount exactly."/><TextField label="Admin note" value={note} onChange={e=>setNote(e.target.value)} /><Button variant="contained" disabled={busy || Boolean(attempt) || detail.isFetching || detail.isError || !(amount || item.amount).trim()} onClick={()=>act('approve')}>Approve and credit wallet</Button></>}
-        {item.status === 'PENDING' && <><TextField label="Rejection reason" value={reason} onChange={e=>setReason(e.target.value)} /><Button variant="outlined" disabled={busy || Boolean(attempt) || detail.isFetching || detail.isError || !reason.trim()} onClick={()=>act('reject')}>Reject deposit</Button></>}
-        {item.status === 'CREDIT_PENDING' && <Button variant="contained" disabled={busy || Boolean(attempt) || detail.isFetching || detail.isError} onClick={()=>act('wallet-credit/retry')}>Retry wallet credit</Button>}
-        <Button disabled={detail.isFetching} onClick={()=>void detail.refetch()}>Refresh status</Button>
-      </Stack>}</Card>}
+    {selected && <Box ref={detailsRef} sx={{ scrollMarginTop: { xs: 80, md: 88 } }}>
+      <DepositDetails deposit={item} loading={detail.isLoading} refreshing={detail.isFetching}
+        error={detail.isError ? message(detail.error) : undefined} actionFeedback={actionFeedback || null} actionsDisabled={actionsDisabled}
+        onRefresh={() => void detail.refetch()} onAction={act} />
+    </Box>}
   </Box>;
 }
