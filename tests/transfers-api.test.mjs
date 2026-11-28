@@ -1,0 +1,43 @@
+import { test, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import ts from 'typescript';
+
+/** Transpile the client and its shared lossless JSON parser for Node. */
+const compile = (source) => ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+const fees = await readFile(new URL('../src/features/fees/api/feesApi.ts', import.meta.url), 'utf8');
+const feeModule = `data:text/javascript;base64,${Buffer.from(compile(fees)).toString('base64')}`;
+const source = (await readFile(new URL('../src/features/transfers/api/transfersApi.ts', import.meta.url), 'utf8')).replace('../../fees/api/feesApi', feeModule);
+const api = await import(`data:text/javascript;base64,${Buffer.from(compile(source)).toString('base64')}`);
+const originalFetch = globalThis.fetch;
+afterEach(() => { globalThis.fetch = originalFetch; });
+const id = '00000000-0000-4000-8000-000000000001';
+const item = `{"transferId":"${id}","userId":"${id}","walletId":"${id}","transferReference":"TR-1","status":"FAILED","amount":12345678901234.1234,"fee":1.0000,"totalDebitAmount":12345678901235.1234,"currency":"CAD","payoutMethod":"INTERAC","providerReference":null,"failureCode":"FAILED","failureReason":"Not paid","walletDebitReference":"debit","walletRefundReference":null,"refunded":false,"createdAt":"2026-11-01T00:00:00Z","updatedAt":"2026-11-01T00:00:00Z","transferType":"WITHDRAWAL","payoutMode":"SIMULATED","retryEligible":false,"retryUnavailableReason":"Refund pending","refundEligible":true,"refundUnavailableReason":null,"refundPending":true}`;
+
+test('transfer list forwards filters and preserves amount and service eligibility', async () => {
+  let path;
+  globalThis.fetch = async (url) => { path = url; return new Response(`{"content":[${item}],"number":0,"totalElements":1,"totalPages":1,"first":true,"last":true}`); };
+  const page = await api.searchTransfers({ page: 0, userId: id, status: 'FAILED', transferReference: 'TR-1' });
+  const query = new URL(path, 'http://localhost').searchParams;
+  assert.equal(query.get('userId'), id); assert.equal(query.get('transferReference'), 'TR-1');
+  assert.equal(page.content[0].amount, '12345678901234.1234');
+  assert.equal(page.content[0].retryEligible, false); assert.equal(page.content[0].refundPending, true);
+});
+
+test('detail validates identity and does not invent action eligibility', async () => {
+  globalThis.fetch = async () => new Response(item);
+  assert.equal((await api.getTransfer(id)).payoutMode, 'SIMULATED');
+  globalThis.fetch = async () => new Response(item.replace('"retryEligible":false', '"retryEligible":null'));
+  await assert.rejects(api.getTransfer(id), /invalid transfer details/);
+});
+
+test('writes require a reason, never retry automatically, and report uncertain responses', async () => {
+  let calls = 0, sent;
+  globalThis.fetch = async (url, init) => { calls++; sent = { url, init }; return new Response('{"message":"timeout"}', { status: 503 }); };
+  await assert.rejects(api.actOnTransfer(id, 'retry', '   '), /reason/);
+  await assert.rejects(api.actOnTransfer(id, 'retry', 'Investigation complete'), /outcome may be unknown/);
+  assert.equal(calls, 1); assert.equal(sent.url, `/api/v1/admin/transfers/${id}/retry`);
+  assert.deepEqual(JSON.parse(sent.init.body), { reason: 'Investigation complete' });
+  globalThis.fetch = async () => new Response(null, { status: 204 });
+  await api.actOnTransfer(id, 'refund', 'Refund approved');
+});

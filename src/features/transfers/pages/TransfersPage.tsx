@@ -1,0 +1,105 @@
+import { useState, type FormEvent } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Alert, Box, Button, Card, Chip, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import LoadingStatus from '../../../shared/components/LoadingStatus';
+import { actOnTransfer, getTransfer, searchTransfers, type TransferFilters } from '../api/transfersApi';
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const statuses = ['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED', 'CANCELLED'];
+/** Return a readable error without discarding service-supplied details. */
+function errorMessage(error: unknown): string { return error instanceof Error ? error.message : 'Unable to load transfers.'; }
+
+/** Search transfer and withdrawal operations and act using current service eligibility. */
+export default function TransfersPage() {
+  const [userId, setUserId] = useState('');
+  const [reference, setReference] = useState('');
+  const [status, setStatus] = useState('');
+  const [filters, setFilters] = useState<TransferFilters>({ page: 0 });
+  const [selected, setSelected] = useState('');
+  const [filterError, setFilterError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [action, setAction] = useState<'retry' | 'refund' | null>(null);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const list = useQuery({ queryKey: ['admin-transfers', filters], queryFn: () => searchTransfers(filters), retry: false });
+  const detail = useQuery({ queryKey: ['admin-transfer', selected], queryFn: () => getTransfer(selected), enabled: Boolean(selected), retry: false });
+
+  /** Validate filters and reload when the same search is submitted again. */
+  function search(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const user = userId.trim();
+    if (user && !uuid.test(user)) { setFilterError('Enter a valid user ID.'); return; }
+    const next = { page: 0, userId: user || undefined, status: status || undefined, transferReference: reference.trim() || undefined };
+    setFilterError(''); setSelected(''); setActionError('');
+    if (JSON.stringify(filters) === JSON.stringify(next)) void list.refetch(); else setFilters(next);
+  }
+  /** Open a reason prompt only for the server-authorized operation on the current details. */
+  function beginAction(next: 'retry' | 'refund') {
+    if (!detail.data || detail.isFetching || detail.isError || busy || (next === 'retry' ? !detail.data.retryEligible : !detail.data.refundEligible)) return;
+    setReason(''); setActionError(''); setAction(next);
+  }
+  /** Perform one operation, then read status again; never repeat a payout automatically. */
+  async function submitAction() {
+    if (!action || !detail.data || busy || !reason.trim() || reason.length > 500) return;
+    const id = detail.data.transferId;
+    setBusy(true); setActionError(''); setAction(null);
+    try { await actOnTransfer(id, action, reason); }
+    catch (error) { setActionError(errorMessage(error)); }
+    finally { await Promise.all([detail.refetch(), list.refetch()]); setBusy(false); }
+  }
+  const item = detail.data;
+  return <Box>
+    <Typography variant="h4" component="h1" sx={{ mb: 0.75 }}>Transfers &amp; withdrawals</Typography>
+    <Typography color="text.secondary" sx={{ mb: 2.5 }}>Review operations, payout failures and available recovery actions.</Typography>
+    <Alert severity="info" sx={{ mb: 2.5 }}>Payout adapters in this environment are simulations. A completed simulation does not mean money was sent to a bank.</Alert>
+    <Card variant="outlined" sx={{ p: 2.5, mb: 2.5 }}>
+      <Typography variant="h6" component="h2" sx={{ mb: 1 }}>Find transfers</Typography>
+      <Box component="form" onSubmit={search}><Stack direction={{ xs: 'column', lg: 'row' }} gap={1.5}>
+        <TextField label="User ID" value={userId} onChange={e => setUserId(e.target.value)} size="small" fullWidth />
+        <TextField label="Transfer reference" value={reference} onChange={e => setReference(e.target.value)} size="small" fullWidth />
+        <TextField select label="Status" value={status} onChange={e => setStatus(e.target.value)} size="small" sx={{ minWidth: 175 }}><MenuItem value="">All statuses</MenuItem>{statuses.map(s => <MenuItem key={s} value={s}>{s}</MenuItem>)}</TextField>
+        <Button type="submit" variant="contained" sx={{ alignSelf: 'flex-start' }}>Search</Button>
+      </Stack>{filterError && <Alert severity="error" sx={{ mt: 1 }}>{filterError}</Alert>}</Box>
+    </Card>
+    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0,1fr)', xl: 'minmax(0,1fr) 420px' }, gap: 2.5, alignItems: 'start' }}>
+      <Card variant="outlined" sx={{ minWidth: 0 }}><Box sx={{ p: 2.5 }}><Typography variant="h6" component="h2">Operations</Typography>
+        {list.isFetching && <LoadingStatus label="Loading transfers…" />}
+        {list.isError && <Alert severity="error">{errorMessage(list.error)} <Button onClick={() => void list.refetch()}>Retry</Button></Alert>}
+        {list.isSuccess && <Typography variant="body2" color="text.secondary">{list.data.totalElements} operations found</Typography>}</Box>
+        {list.isSuccess && <>{list.data.content.length === 0 ? <Typography sx={{ px: 2.5, pb: 2.5 }} color="text.secondary">No operations match these filters.</Typography> :
+          <TableContainer><Table aria-label="Transfer operations" sx={{ minWidth: 750 }}><TableHead><TableRow><TableCell>Reference</TableCell><TableCell>Type</TableCell><TableCell>Amount</TableCell><TableCell>Status</TableCell><TableCell>Created</TableCell><TableCell align="right">Action</TableCell></TableRow></TableHead>
+            <TableBody>{list.data.content.map(row => <TableRow key={row.transferId} selected={selected === row.transferId}><TableCell>{row.transferReference}</TableCell><TableCell>{row.transferType.replaceAll('_', ' ')}</TableCell><TableCell>{row.amount} {row.currency}</TableCell><TableCell><Chip size="small" variant="outlined" label={row.status} /></TableCell><TableCell>{new Date(row.createdAt).toLocaleString()}</TableCell><TableCell align="right"><Button onClick={() => { setSelected(row.transferId); setActionError(''); }}>View</Button></TableCell></TableRow>)}</TableBody>
+          </Table></TableContainer>}
+          <Stack direction="row" alignItems="center" spacing={1} sx={{ p: 2 }}><Button disabled={list.data.first || list.isFetching} onClick={() => { setSelected(''); setFilters({ ...filters, page: filters.page - 1 }); }}>Previous</Button><Typography variant="body2">Page {list.data.page + 1} of {Math.max(list.data.totalPages, 1)}</Typography><Button disabled={list.data.last || list.isFetching} onClick={() => { setSelected(''); setFilters({ ...filters, page: filters.page + 1 }); }}>Next</Button></Stack></>}
+      </Card>
+      <Card variant="outlined" sx={{ p: 2.5, minWidth: 0 }}><Typography variant="h6" component="h2">Operation details</Typography>
+        {!selected && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Select a transfer to inspect it.</Typography>}
+        {detail.isFetching && <LoadingStatus label="Loading transfer…" />}
+        {detail.isError && <Alert severity="error" sx={{ mt: 1 }}>{errorMessage(detail.error)} <Button onClick={() => void detail.refetch()}>Retry</Button></Alert>}
+        {actionError && <Alert severity="warning" sx={{ mt: 1 }}>{actionError}</Alert>}
+        {item && <Stack spacing={1} sx={{ mt: 1, overflowWrap: 'anywhere' }}>
+          <Typography fontWeight={700}>{item.transferReference}</Typography><Typography variant="body2">ID: {item.transferId}</Typography><Typography variant="body2">User: {item.userId}</Typography>
+          <Typography variant="body2">Type: {item.transferType.replaceAll('_', ' ')} · Status: {item.status}</Typography>
+          <Typography variant="body2">Amount: {item.amount} {item.currency} · Fee: {item.fee} {item.currency}</Typography><Typography variant="body2">Total debit: {item.totalDebitAmount} {item.currency}</Typography>
+          <Typography variant="body2">Payout: {item.payoutMethod.replaceAll('_', ' ')} · {item.payoutMode}</Typography>
+          {item.providerReference && <Typography variant="body2">Provider reference: {item.providerReference}</Typography>}
+          {(item.failureCode || item.failureReason) && <Alert severity="warning">{item.failureCode && `${item.failureCode}: `}{item.failureReason}</Alert>}
+          {item.refundPending && <Alert severity="warning">A refund is being reconciled. Refresh the status before taking further action.</Alert>}
+          {item.refunded && <Typography variant="body2">Refunded: {item.walletRefundReference ?? 'Yes'}</Typography>}
+          {!item.retryEligible && item.retryUnavailableReason && <Typography variant="caption" color="text.secondary">Retry: {item.retryUnavailableReason}</Typography>}
+          {!item.refundEligible && item.refundUnavailableReason && <Typography variant="caption" color="text.secondary">Refund: {item.refundUnavailableReason}</Typography>}
+          <Stack direction="row" flexWrap="wrap" gap={1}><Button disabled={busy || detail.isFetching} onClick={() => void detail.refetch()}>Refresh</Button>
+            <Button variant="outlined" disabled={busy || detail.isFetching || detail.isError || !item.retryEligible} onClick={() => beginAction('retry')}>Retry payout</Button>
+            <Button variant="outlined" disabled={busy || detail.isFetching || detail.isError || !item.refundEligible} onClick={() => beginAction('refund')}>{item.refundPending ? 'Resume refund' : 'Refund'}</Button>
+          </Stack>
+        </Stack>}
+      </Card>
+    </Box>
+    <Dialog open={action !== null} onClose={() => { if (!busy) setAction(null); }} fullWidth maxWidth="sm"><DialogTitle>{action === 'retry' ? 'Retry payout' : 'Refund transfer'}</DialogTitle><DialogContent>
+      <Typography variant="body2" sx={{ mb: 2 }}>Confirm this action for {item?.transferReference}. Eligibility is checked again by the service.</Typography>
+      {action === 'retry' && <Alert severity="info" sx={{ mb: 2 }}>Payout processing is simulated in this environment.</Alert>}
+      <TextField autoFocus fullWidth multiline minRows={2} label="Reason" value={reason} onChange={e => setReason(e.target.value)} helperText={`${reason.length}/500`} slotProps={{ htmlInput: { maxLength: 500 } }} />
+      <Typography variant="caption" color="text.secondary">Reasons are not yet retained as a durable audit record.</Typography>
+    </DialogContent><DialogActions><Button onClick={() => setAction(null)}>Cancel</Button><Button variant="contained" disabled={!reason.trim() || reason.length > 500 || busy} onClick={() => void submitAction()}>Confirm {action === 'retry' ? 'retry' : 'refund'}</Button></DialogActions></Dialog>
+  </Box>;
+}

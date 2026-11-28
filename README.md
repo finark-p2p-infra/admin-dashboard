@@ -1,8 +1,8 @@
 # P2P Admin Dashboard
 
 A React and TypeScript dashboard for the P2P platform's operations team. Users,
-Wallets, Offers, and Fees connect to their services for local development. Other
-feature screens remain navigation placeholders.
+Wallets, Offers, Fees, Transactions, Deposits and Transfers connect to their
+services for local development. Some other screens remain navigation placeholders.
 
 ## Getting started
 
@@ -45,6 +45,31 @@ dashboard's environment or `.env.local`, then restart Vite. Fee Revenue accepts
 this ID as a **placeholder**; it does not authenticate or authorize that actor.
 The local bridge also sets the placeholder history header. Neither header is
 production access control.
+
+### Deposits and transfers
+
+Start Deposit and Transfer with their required databases, Wallet and Fee services.
+Set `DEPOSIT_API_URL` (default `http://127.0.0.1:8082`) and `TRANSFER_API_URL`
+(default `http://127.0.0.1:8080`) to their actual origins, with distinct ports for
+all local services. Configure `DEPOSIT_ADMIN_USER_ID` and `TRANSFER_ADMIN_USER_ID`
+as local development UUIDs in `.env.local` and restart Vite. These identities
+are placeholders, not authentication; the bridge must not be exposed publicly.
+
+Deposits supports review, approval, rejection and wallet-credit retry. An
+uncertain approval or rejection retains its original request identity in browser
+storage; use the deposit ID to inspect its current state before recovery. Clearing
+browser storage loses that local recovery record. Review-required credits cannot
+be automatically retried. Restart Deposit after updating it for the admin detail
+endpoint.
+
+Transfers and withdrawals share a list with service-provided retry and refund
+eligibility. Payout adapters currently simulate transfers and do not send money to
+a bank. Refunds with an uncertain Wallet response remain pending and can be
+resumed with their original Wallet identity; payout retry remains blocked. Before
+upgrading, reconcile any unresolved refunds from older Transfer versions because
+the new refund-intent state cannot infer prior uncertain outcomes. Real payout
+providers require durable payout idempotency and reconciliation before use.
+Transfer action reasons are not yet stored in a durable operator audit history.
 
 Open the local URL printed by Vite. To check and build the application, run
 `npm run build`; run `npm run typecheck` for TypeScript checks alone, or

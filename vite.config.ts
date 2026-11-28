@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 import { isAllowedLocalWriteOrigin } from './localProxyOrigin';
 
 /** Permit only the local dashboard's required API methods and routes through the proxy. */
-function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string | undefined, offerAdminUserId: string | undefined) {
+function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string | undefined, offerAdminUserId: string | undefined, depositAdminId: string | undefined, transferAdminId: string | undefined) {
   middlewares.use((req, res, next) => {
     // The project does not otherwise need Node's ambient type package.
     const request = req as unknown as { url?: string; method?: string; headers: Record<string, string | undefined> };
@@ -23,6 +23,10 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       [/^\/api\/v1\/offers\/marketplace\/cursor$/, 'GET'],
       [/^\/api\/v1\/admin\/offers$/, 'GET'],
       [/^\/api\/v1\/admin\/offers\/[0-9a-fA-F-]{36}\/cancel$/, 'POST'],
+      [/^\/api\/v1\/admin\/deposits(?:\/[0-9a-fA-F-]{36})?$/, 'GET'],
+      [/^\/api\/v1\/admin\/deposits\/[0-9a-fA-F-]{36}\/(?:approve|reject|wallet-credit\/retry)$/, 'POST'],
+      [/^\/api\/v1\/admin\/transfers(?:\/[0-9a-fA-F-]{36})?$/, 'GET'],
+      [/^\/api\/v1\/admin\/transfers\/[0-9a-fA-F-]{36}\/(?:retry|refund)$/, 'POST'],
       [/^\/api\/v1\/exchanges\/quote$/, 'POST'],
       [/^\/api\/v1\/exchanges$/, 'POST'],
       [/^\/api\/v1\/exchanges\/[0-9a-fA-F-]{36}$/, 'GET'],
@@ -34,12 +38,29 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
     ];
     if (routes.some(([pattern, method]) => pattern.test(path) && request.method === method)) {
       // Reject cross-origin browser writes before they can reach the trusted Matching endpoint.
-      if (request.method === 'POST' && /^\/internal\/admin\/exchanges\/[0-9a-fA-F-]{36}\/resume$/.test(path)
+      if (request.method === 'POST' && (/^\/internal\/admin\/exchanges\/[0-9a-fA-F-]{36}\/resume$/.test(path)
+          || /^\/api\/v1\/admin\/(?:deposits|transfers)\//.test(path))
           && !isAllowedLocalWriteOrigin(request.headers.origin, request.headers.host)) {
         res.statusCode = 403;
         res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ code: 'INVALID_ORIGIN', message: 'Exchange recovery requires a same-origin local request.' }));
+        res.end(JSON.stringify({ code: 'INVALID_ORIGIN', message: 'This action requires a same-origin local request.' }));
         return;
+      }
+      if (path.startsWith('/api/v1/admin/deposits') || path.startsWith('/api/v1/admin/transfers')) {
+        // These identities are local placeholders; an authenticated gateway is required in production.
+        delete request.headers['x-user-id'];
+        delete request.headers['x-user-role'];
+        delete request.headers['x-admin-id'];
+        const isDeposit = path.startsWith('/api/v1/admin/deposits');
+        const admin = isDeposit ? depositAdminId : transferAdminId;
+        if (!admin || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(admin)) {
+          res.statusCode = 503;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ code: 'ADMIN_IDENTITY_NOT_CONFIGURED', message: `Set a valid ${isDeposit ? 'DEPOSIT_ADMIN_USER_ID' : 'TRANSFER_ADMIN_USER_ID'} and restart the dashboard.` }));
+          return;
+        }
+        if (isDeposit) { request.headers['x-user-id'] = admin; request.headers['x-user-role'] = 'ADMIN'; }
+        else request.headers['x-admin-id'] = admin;
       }
       if (path.startsWith('/internal/admin/')) {
         // Internal admin endpoints rely on a trusted network, never caller-supplied identities.
@@ -94,14 +115,18 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
 // These routes are a local-development bridge, not an authenticated API gateway.
 // Keep the list narrow: Wallet's other internal endpoints must not be exposed.
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, '.', ['USER_API_URL', 'WALLET_API_URL', 'FEE_API_URL', 'FEE_ADMIN_USER_ID', 'OFFER_API_URL', 'OFFER_ADMIN_USER_ID', 'MATCHING_API_URL', 'SETTLEMENT_API_URL']);
+  const env = loadEnv(mode, '.', ['USER_API_URL', 'WALLET_API_URL', 'FEE_API_URL', 'FEE_ADMIN_USER_ID', 'OFFER_API_URL', 'OFFER_ADMIN_USER_ID', 'MATCHING_API_URL', 'SETTLEMENT_API_URL', 'DEPOSIT_API_URL', 'DEPOSIT_ADMIN_USER_ID', 'TRANSFER_API_URL', 'TRANSFER_ADMIN_USER_ID']);
   const user = env.USER_API_URL || 'http://127.0.0.1:8081';
   const wallet = env.WALLET_API_URL || 'http://127.0.0.1:8080';
   const fee = env.FEE_API_URL || 'http://127.0.0.1:8085';
   const offer = env.OFFER_API_URL || 'http://127.0.0.1:8083';
   const matching = env.MATCHING_API_URL || 'http://127.0.0.1:8084';
   const settlement = env.SETTLEMENT_API_URL || 'http://127.0.0.1:8085';
+  const deposit = env.DEPOSIT_API_URL || 'http://127.0.0.1:8082';
+  const transfer = env.TRANSFER_API_URL || 'http://127.0.0.1:8080';
   const proxy: Record<string, string | ProxyOptions> = {
+    '^/api/v1/admin/deposits(?:/[0-9a-fA-F-]{36}(?:/(?:approve|reject|wallet-credit/retry))?)?(?:\\?.*)?$': deposit,
+    '^/api/v1/admin/transfers(?:/[0-9a-fA-F-]{36}(?:/(?:retry|refund))?)?(?:\\?.*)?$': transfer,
     '^/internal/admin/exchanges(?:/[0-9a-fA-F-]{36}(?:/resume)?)?(?:\\?.*)?$': matching,
     '^/internal/admin/transactions(?:/[0-9a-fA-F-]{36}/history)?(?:\\?.*)?$': settlement,
     '^/api/v1/exchanges(?:/quote|/[0-9a-fA-F-]{36})?(?:\\?.*)?$': matching,
@@ -116,8 +141,8 @@ export default defineConfig(({ mode }) => {
   };
   const localApiRoutes: Plugin = {
     name: 'local-api-routes',
-    configureServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID),
-    configurePreviewServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID),
+    configureServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID, env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID),
+    configurePreviewServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID, env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID),
   };
 
   return {

@@ -11,6 +11,8 @@ import CreateOfferPage from '../features/offers/pages/CreateOfferPage';
 import DiscoverOffersPage from '../features/offers/pages/DiscoverOffersPage';
 import TransactionsPage from '../features/transactions/pages/TransactionsPage';
 import NeedsReviewPage from '../features/exchanges/pages/NeedsReviewPage';
+import DepositsPage from '../features/deposits/pages/DepositsPage';
+import TransfersPage from '../features/transfers/pages/TransfersPage';
 import PlaceholderPage from '../shared/components/PlaceholderPage';
 
 /** Define the dashboard routes and their shared administrative layout. */
@@ -20,8 +22,8 @@ export function AppRoutes() {
       <Route element={<AdminLayout />}>
         <Route index element={<Navigate replace to="/users-wallets" />} />
         <Route path="overview" element={<PlaceholderPage title="Overview" />} />
-        <Route path="deposits" element={<PlaceholderPage title="Deposits" />} />
-        <Route path="transfers" element={<PlaceholderPage title="Transfers" />} />
+        <Route path="deposits" element={<DepositsPage />} />
+        <Route path="transfers" element={<TransfersPage />} />
         <Route path="transactions" element={<TransactionsPage />} />
         <Route path="transactions/exchanges" element={<DiscoverOffersPage exchangeMode />} />
         <Route path="transactions/review" element={<NeedsReviewPage />} />
