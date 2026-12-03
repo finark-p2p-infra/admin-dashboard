@@ -139,9 +139,9 @@ export default defineConfig(({ mode }) => {
   const fee = env.FEE_API_URL || 'http://127.0.0.1:8085';
   const offer = env.OFFER_API_URL || 'http://127.0.0.1:8083';
   const matching = env.MATCHING_API_URL || 'http://127.0.0.1:8084';
-  const settlement = env.SETTLEMENT_API_URL || 'http://127.0.0.1:8085';
+  const settlement = env.SETTLEMENT_API_URL || 'http://127.0.0.1:8086';
   const deposit = env.DEPOSIT_API_URL || 'http://127.0.0.1:8082';
-  const transfer = env.TRANSFER_API_URL || 'http://127.0.0.1:8080';
+  const transfer = env.TRANSFER_API_URL || 'http://127.0.0.1:8087';
   const proxy: Record<string, string | ProxyOptions> = {
     '^/api/v1/deposits(?:\\?.*)?$': deposit,
     '^/api/v1/admin/deposits(?:/[0-9a-fA-F-]{36}(?:/(?:approve|reject|wallet-credit/retry))?)?(?:\\?.*)?$': deposit,
