@@ -41,8 +41,8 @@ To view or cancel offers, set `OFFER_ADMIN_USER_ID` to a local development UUID
 in `.env.local` and restart Vite. This identity is a placeholder, not
 authentication or authorization.
 
-Fee Revenue also defaults to port 8080, so configure its `SERVER_PORT=8085`
-when running it alongside Wallet. Start it with a PostgreSQL datasource and
+Fee Revenue defaults to port 8085, so it can run alongside Wallet. Start it
+with a PostgreSQL datasource and
 the `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and
 `SPRING_DATASOURCE_PASSWORD` appropriate for that database. Rebuild or restart
 Fee Revenue after pulling the participant-history changes. Fee configuration
