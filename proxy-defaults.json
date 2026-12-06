@@ -1,0 +1,10 @@
+{
+  "USER_API_URL": "http://127.0.0.1:8081",
+  "WALLET_API_URL": "http://127.0.0.1:8080",
+  "FEE_API_URL": "http://127.0.0.1:8085",
+  "OFFER_API_URL": "http://127.0.0.1:8083",
+  "MATCHING_API_URL": "http://127.0.0.1:8084",
+  "SETTLEMENT_API_URL": "http://127.0.0.1:8086",
+  "DEPOSIT_API_URL": "http://127.0.0.1:8082",
+  "TRANSFER_API_URL": "http://127.0.0.1:8087"
+}
