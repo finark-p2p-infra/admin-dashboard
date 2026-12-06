@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv, type Connect, type Plugin, type ProxyOptions } from 'vite';
 import react from '@vitejs/plugin-react';
 import { isAllowedLocalWriteOrigin } from './localProxyOrigin';
+import proxyDefaults from './proxy-defaults.json';
 
 /** Permit only the local dashboard's required API methods and routes through the proxy. */
 function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string | undefined, offerAdminUserId: string | undefined, depositAdminId: string | undefined, transferAdminId: string | undefined) {
@@ -132,16 +133,17 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
 
 // These routes are a local-development bridge, not an authenticated API gateway.
 // Keep the list narrow: Wallet's other internal endpoints must not be exposed.
+/** Configure the local dev and preview proxies from environment overrides and external defaults. */
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', ['USER_API_URL', 'WALLET_API_URL', 'FEE_API_URL', 'FEE_ADMIN_USER_ID', 'OFFER_API_URL', 'OFFER_ADMIN_USER_ID', 'MATCHING_API_URL', 'SETTLEMENT_API_URL', 'DEPOSIT_API_URL', 'DEPOSIT_ADMIN_USER_ID', 'TRANSFER_API_URL', 'TRANSFER_ADMIN_USER_ID']);
-  const user = env.USER_API_URL || 'http://127.0.0.1:8081';
-  const wallet = env.WALLET_API_URL || 'http://127.0.0.1:8080';
-  const fee = env.FEE_API_URL || 'http://127.0.0.1:8085';
-  const offer = env.OFFER_API_URL || 'http://127.0.0.1:8083';
-  const matching = env.MATCHING_API_URL || 'http://127.0.0.1:8084';
-  const settlement = env.SETTLEMENT_API_URL || 'http://127.0.0.1:8086';
-  const deposit = env.DEPOSIT_API_URL || 'http://127.0.0.1:8082';
-  const transfer = env.TRANSFER_API_URL || 'http://127.0.0.1:8087';
+  const user = env.USER_API_URL || proxyDefaults.USER_API_URL;
+  const wallet = env.WALLET_API_URL || proxyDefaults.WALLET_API_URL;
+  const fee = env.FEE_API_URL || proxyDefaults.FEE_API_URL;
+  const offer = env.OFFER_API_URL || proxyDefaults.OFFER_API_URL;
+  const matching = env.MATCHING_API_URL || proxyDefaults.MATCHING_API_URL;
+  const settlement = env.SETTLEMENT_API_URL || proxyDefaults.SETTLEMENT_API_URL;
+  const deposit = env.DEPOSIT_API_URL || proxyDefaults.DEPOSIT_API_URL;
+  const transfer = env.TRANSFER_API_URL || proxyDefaults.TRANSFER_API_URL;
   const proxy: Record<string, string | ProxyOptions> = {
     '^/api/v1/deposits(?:\\?.*)?$': deposit,
     '^/api/v1/admin/deposits(?:/[0-9a-fA-F-]{36}(?:/(?:approve|reject|wallet-credit/retry))?)?(?:\\?.*)?$': deposit,

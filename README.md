@@ -25,6 +25,13 @@ proxy defaults to User at `http://127.0.0.1:8081`, Wallet at
 and `FEE_API_URL` in the environment or the dashboard's `.env.local` to match
 the services you are running, then restart Vite.
 
+The eight local proxy defaults are in `proxy-defaults.json`. For each service,
+a non-empty `*_API_URL` override takes precedence over that file. Vite applies
+environment values before `.env.[mode].local`, `.env.[mode]`, `.env.local`,
+and `.env`, in that order; an empty selected value uses the default. These
+settings apply to the local Vite development and preview proxies and do not
+configure deployed dashboard hosting.
+
 Start Offer and its PostgreSQL database with `docker compose up --build` from
 `../offer-service-api`. Its Compose configuration expects Wallet on host port
 8080; override `WALLET_SERVICE_BASE_URL` when necessary. New offers become
@@ -50,7 +57,7 @@ production access control.
 
 Start Deposit and Transfer with their required databases, Wallet and Fee services.
 Set `DEPOSIT_API_URL` (default `http://127.0.0.1:8082`) and `TRANSFER_API_URL`
-(default `http://127.0.0.1:8080`) to their actual origins, with distinct ports for
+(default `http://127.0.0.1:8087`) to their actual origins, with distinct ports for
 all local services. Configure `DEPOSIT_ADMIN_USER_ID` and `TRANSFER_ADMIN_USER_ID`
 as local development UUIDs in `.env.local` and restart Vite. These identities
 are placeholders, not authentication; the bridge must not be exposed publicly.
