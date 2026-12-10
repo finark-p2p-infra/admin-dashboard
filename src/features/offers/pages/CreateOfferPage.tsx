@@ -6,8 +6,8 @@ import PersonOutlineRoundedIcon from '@mui/icons-material/PersonOutlineRounded';
 import SwapHorizRoundedIcon from '@mui/icons-material/SwapHorizRounded';
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded';
 import {
-  Alert, Autocomplete, Box, Button, Card, Chip, CircularProgress, Dialog, DialogActions,
-  DialogContent, DialogTitle, Divider, InputAdornment, MenuItem, Stack, TextField, Typography,
+  Alert, Autocomplete, Box, Button, Card, Checkbox, Chip, CircularProgress, Dialog, DialogActions,
+  DialogContent, DialogTitle, Divider, FormControlLabel, InputAdornment, MenuItem, Stack, TextField, Typography,
 } from '@mui/material';
 import DateTimeField from '../../../shared/components/DateTimeField';
 import { getAvailability, getCurrencies, listUsers } from '../../users-wallets/api/usersApi';
@@ -22,12 +22,20 @@ interface OfferForm {
   receiveAmount: string;
   minimum: string;
   maximum: string;
+  autoExpire: boolean;
   expiresAt: string;
 }
 interface PendingOffer { userId: string; userLabel: string; key: string; payload: CreateOfferPayload; uncertain: boolean }
 type FieldErrors = Partial<Record<'user' | 'fromCurrency' | 'toCurrency' | 'amount' | 'receiveAmount' | 'minimum' | 'maximum' | 'expiresAt', string>>;
 const PENDING_KEY = 'p2p-admin.pending-offer-creation';
-const emptyValues: OfferForm = { user: null, fromCurrency: '', toCurrency: '', amount: '', receiveAmount: '', minimum: '', maximum: '', expiresAt: '' };
+const emptyValues: OfferForm = { user: null, fromCurrency: '', toCurrency: '', amount: '', receiveAmount: '', minimum: '', maximum: '', autoExpire: false, expiresAt: '' };
+
+/** Accept the original dated or open-ended terms without changing the body used for a replay. */
+function validSavedExpiry({ expiresAt, autoExpire }: CreateOfferPayload): boolean {
+  if (autoExpire === false) return expiresAt == null;
+  return (autoExpire === undefined || autoExpire === true)
+    && typeof expiresAt === 'string' && Number.isFinite(Date.parse(expiresAt));
+}
 
 /** Restore the exact unfinished request so a retry cannot reserve funds with a new key. */
 function readPendingOffer(): { pending: PendingOffer | null; unavailable: boolean } {
@@ -39,7 +47,7 @@ function readPendingOffer(): { pending: PendingOffer | null; unavailable: boolea
     if (!saved || typeof saved.userId !== 'string' || !uuid.test(saved.userId) || typeof saved.userLabel !== 'string' || typeof saved.key !== 'string' || !uuid.test(saved.key) || typeof saved.uncertain !== 'boolean' || !saved.payload ||
       typeof saved.payload.fromCurrency !== 'string' || !/^[A-Z]{3}$/.test(saved.payload.fromCurrency) || typeof saved.payload.toCurrency !== 'string' || !/^[A-Z]{3}$/.test(saved.payload.toCurrency) ||
       typeof saved.payload.amount !== 'string' || typeof saved.payload.expectedReceiveAmount !== 'string' ||
-      typeof saved.payload.expiresAt !== 'string' || !Number.isFinite(Date.parse(saved.payload.expiresAt)) ||
+      !validSavedExpiry(saved.payload) ||
       !(saved.payload.minMatchAmount === null || typeof saved.payload.minMatchAmount === 'string') ||
       !(saved.payload.maxMatchAmount === null || typeof saved.payload.maxMatchAmount === 'string')) throw new Error('Invalid saved request');
     // A reload may interrupt a request after it was sent, regardless of its previous flag.
@@ -77,8 +85,10 @@ function validate(values: OfferForm): FieldErrors {
     else if (amount !== null && bound > amount) errors[field] = 'Cannot exceed the amount sent.';
   }
   if (values.minimum && values.maximum && !errors.minimum && !errors.maximum && units(values.minimum)! > units(values.maximum)!) errors.maximum = 'Must be at least the minimum match amount.';
-  const expiry = new Date(values.expiresAt).getTime();
-  if (!values.expiresAt || !Number.isFinite(expiry) || expiry <= Date.now()) errors.expiresAt = 'Choose a future date and time.';
+  if (values.autoExpire) {
+    const expiry = Date.parse(values.expiresAt);
+    if (!Number.isFinite(expiry) || expiry <= Date.now()) errors.expiresAt = 'Choose a future date and time.';
+  }
   return errors;
 }
 
@@ -118,7 +128,7 @@ export default function CreateOfferPage() {
   const searchPending = !values.user && userInput.trim() !== search;
 
   /** Update a field and clear its validation error when the operator edits it. */
-  function updateField(field: keyof Omit<OfferForm, 'user'>, value: string) {
+  function updateField(field: keyof Omit<OfferForm, 'user' | 'autoExpire'>, value: string) {
     setValues((current) => ({ ...current, [field]: value }));
     setErrors((current) => ({ ...current, [field]: undefined, ...(field === 'fromCurrency' && { toCurrency: undefined }) }));
   }
@@ -167,7 +177,9 @@ export default function CreateOfferPage() {
       } else {
         try { sessionStorage.removeItem(PENDING_KEY); setPending(null); }
         catch { setPending({ ...attempt, uncertain: true }); }
-        setMessage(error instanceof Error ? error.message : 'Unable to create the offer.');
+        setMessage(attempt.payload.autoExpire === false && error instanceof OfferApiError && error.validationErrors?.expiresAt
+          ? 'The Offer service requires an expiry date. Select automatic expiry and choose a date and time.'
+          : error instanceof Error ? error.message : 'Unable to create the offer.');
       }
     } finally { busyRef.current = false; setBusy(false); }
   }
@@ -190,9 +202,10 @@ export default function CreateOfferPage() {
         setMessage('The offer details or wallet information need to be reviewed again.');
         return;
       }
+      const expiry = values.autoExpire ? { expiresAt: new Date(values.expiresAt).toISOString() } : { autoExpire: false };
       const payload: CreateOfferPayload = { fromCurrency: values.fromCurrency, toCurrency: values.toCurrency,
         amount: values.amount, expectedReceiveAmount: values.receiveAmount, minMatchAmount: values.minimum || null,
-        maxMatchAmount: values.maximum || null, expiresAt: new Date(values.expiresAt).toISOString() };
+        maxMatchAmount: values.maximum || null, ...expiry };
       attempt = { userId: values.user.id, userLabel: `${values.user.name} · ${values.user.email}`, key: crypto.randomUUID(), payload, uncertain: false };
     } catch {
       if (mountedRef.current) { setReviewOpen(false); setMessage('Unable to verify wallet information or create a request ID. No offer was sent.'); }
@@ -214,7 +227,7 @@ export default function CreateOfferPage() {
     ['Indicative rate', rate === '—' ? rate : `1 ${values.fromCurrency} = ${rate} ${values.toCurrency}`],
     ['Minimum match', values.minimum ? `${values.minimum} ${values.fromCurrency}` : 'Not set'],
     ['Maximum match', values.maximum ? `${values.maximum} ${values.fromCurrency}` : 'Not set'],
-    ['Expires', values.expiresAt && Number.isFinite(new Date(values.expiresAt).getTime()) ? new Date(values.expiresAt).toLocaleString() : 'Not set'],
+    ['Expiry', values.autoExpire ? (values.expiresAt ? new Date(values.expiresAt).toLocaleString() : 'Choose a date and time') : 'No expiry'],
   ];
 
   return <Box>
@@ -225,8 +238,9 @@ export default function CreateOfferPage() {
     {recovery.unavailable && <Alert severity="error" sx={{ mb: 3 }}>Offer creation is unavailable because the recovery record could not be read. Check browser session storage before proceeding.</Alert>}
     {pending && <Alert severity="warning" sx={{ mb: 3 }}>
       <Typography fontWeight={700}>{busy ? 'Creating offer…' : 'Offer creation needs review'}</Typography>
-      <Typography variant="body2">{busy ? 'Waiting for the Offer service to respond.' : 'The request may have created an offer or reserved funds. Retry only with this original request and key, or check the user’s offers and wallet before clearing it. A retry after expiry may not reveal the original outcome.'}</Typography>
-      <Typography variant="body2" sx={{ mt: 1 }}>User: {pending.userLabel || pending.userId} ({pending.userId}) · Sending: {pending.payload.amount} {pending.payload.fromCurrency} · Receiving: {pending.payload.expectedReceiveAmount} {pending.payload.toCurrency} · Expires: {pending.payload.expiresAt}</Typography>
+      <Typography variant="body2">{busy ? 'Waiting for the Offer service to respond.' : 'The request may have created an offer or reserved funds. Retry with this original request and key, or check the user’s offers and wallet before clearing it.'}</Typography>
+      {!busy && pending.payload.expiresAt && <Typography variant="body2">After the expiry time, check the user’s offers and wallet to establish the outcome.</Typography>}
+      <Typography variant="body2" sx={{ mt: 1 }}>User: {pending.userLabel || pending.userId} ({pending.userId}) · Sending: {pending.payload.amount} {pending.payload.fromCurrency} · Receiving: {pending.payload.expectedReceiveAmount} {pending.payload.toCurrency} · Expiry: {pending.payload.expiresAt ? new Date(pending.payload.expiresAt).toLocaleString() : 'No expiry'}</Typography>
       <Typography variant="body2">Minimum: {pending.payload.minMatchAmount ?? 'None'} · Maximum: {pending.payload.maxMatchAmount ?? 'None'} · Request key: {pending.key}</Typography>
       <Stack direction={{ xs: 'column', sm: 'row' }} gap={1} sx={{ mt: 1.5 }}>
         <Button size="small" variant="outlined" disabled={busy} startIcon={busy ? <CircularProgress size={16} /> : undefined} onClick={() => void sendOffer({ ...pending, uncertain: true })}>{busy ? 'Creating…' : 'Retry original request'}</Button>
@@ -269,7 +283,16 @@ export default function CreateOfferPage() {
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 2.5 }}>
               <TextField fullWidth label="Minimum match amount" value={values.minimum} onChange={(event) => updateField('minimum', event.target.value)} error={Boolean(errors.minimum)} helperText={errors.minimum || `Optional · in ${values.fromCurrency || 'sending currency'}`} disabled={Boolean(pending) || busy} slotProps={{ htmlInput: { inputMode: 'decimal' }, input: { endAdornment: <InputAdornment position="end">{values.fromCurrency}</InputAdornment> } }} />
               <TextField fullWidth label="Maximum match amount" value={values.maximum} onChange={(event) => updateField('maximum', event.target.value)} error={Boolean(errors.maximum)} helperText={errors.maximum || `Optional · in ${values.fromCurrency || 'sending currency'}`} disabled={Boolean(pending) || busy} slotProps={{ htmlInput: { inputMode: 'decimal' }, input: { endAdornment: <InputAdornment position="end">{values.fromCurrency}</InputAdornment> } }} />
-              <DateTimeField required label="Offer expires" value={values.expiresAt} onChange={(value) => updateField('expiresAt', value)} error={Boolean(errors.expiresAt)} helperText={errors.expiresAt || 'Select a future date and time.'} disabled={Boolean(pending) || busy} />
+              <Box sx={{ gridColumn: '1 / -1' }}>
+                <FormControlLabel label="Expire automatically" control={<Checkbox checked={values.autoExpire}
+                  onChange={(_, autoExpire) => {
+                    setValues((current) => ({ ...current, autoExpire }));
+                    setErrors((current) => ({ ...current, expiresAt: undefined }));
+                  }} disabled={Boolean(pending) || busy} />} />
+                {values.autoExpire && <DateTimeField required label="Offer expires" value={values.expiresAt}
+                  onChange={(value) => updateField('expiresAt', value)} error={Boolean(errors.expiresAt)}
+                  helperText={errors.expiresAt || 'Select a future date and time.'} disabled={Boolean(pending) || busy} />}
+              </Box>
             </Box>
           </Card>
         </Stack>

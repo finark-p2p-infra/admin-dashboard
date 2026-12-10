@@ -10,8 +10,9 @@ import {
   TableContainer, TableHead, TableRow, TextField, Typography,
 } from '@mui/material';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import { cancelOffer, listOffers, uncertainOutcome } from '../api/offersApi';
+import { cancelOffer, isPositiveDecimal, listOffers, uncertainOutcome } from '../api/offersApi';
 import type { Offer, OfferStatus } from '../api/offersApi';
+import OfferRecoveryPanel from '../components/OfferRecoveryPanel';
 
 const statuses: OfferStatus[] = ['OPEN', 'PARTIALLY_FILLED', 'FULLY_FILLED', 'EXPIRED', 'CANCELLED'];
 const statusLabels: Record<OfferStatus, string> = {
@@ -86,6 +87,8 @@ export default function OffersPage() {
   const selected = offers.find((offer) => offer.offerId === selectedId) ?? offers[0];
   const updating = result.isFetching || result.isPlaceholderData;
   const pending = storage.pending;
+  const confirmationIsCurrent = confirmation && selected?.offerId === confirmation.offerId
+    && (selected.status === 'OPEN' || selected.status === 'PARTIALLY_FILLED') && !updating && !result.isError;
 
   /** Apply a complete user UUID as a server-side filter. */
   function applyUserFilter(event: FormEvent<HTMLFormElement>) {
@@ -95,13 +98,13 @@ export default function OffersPage() {
     setUserError(''); setUserInput(next); setUserId(next); setPage(0); setSelectedId('');
   }
 
-  /** Submit exactly one cancellation attempt after saving its original key and reason. */
-  async function sendCancellation(request: PendingCancellation) {
+  /** Submit the original cancellation and display the confirmed release in the offer's source currency. */
+  async function sendCancellation(request: PendingCancellation, currency: string) {
     if (busyRef.current || storage.unavailable) return;
     const wasPending = storage.pending?.offerId === request.offerId;
     busyRef.current = true; setBusy(true); setMessage(''); setSuccess(''); setChecked(null); setCheckedMissing(false);
     try {
-      // Wallet release can occur before the response; recovery needs the original request even after reload.
+      // Preserve the original request if the service closes the offer before a response arrives.
       sessionStorage.setItem(pendingKey, JSON.stringify(request));
       setStorage({ pending: request, unavailable: false });
     } catch {
@@ -110,11 +113,15 @@ export default function OffersPage() {
       busyRef.current = false; setBusy(false); return;
     }
     try {
-      await cancelOffer(request.offerId, request.key, request.reason);
-      sessionStorage.removeItem(pendingKey);
-      setStorage({ pending: null, unavailable: false });
+      const cancellation = await cancelOffer(request.offerId, request.key, request.reason);
+      try {
+        sessionStorage.removeItem(pendingKey);
+        setStorage({ pending: null, unavailable: false });
+      } catch { setStorage({ pending: null, unavailable: true }); }
       setConfirmation(null); setReason('');
-      setSuccess('The offer was cancelled. Its remaining reservation was released.');
+      setSuccess(isPositiveDecimal(cancellation.releasedAmount)
+        ? `The offer was cancelled. ${cancellation.releasedAmount} ${currency} was released to the available balance.`
+        : 'The offer was cancelled. Check fund recovery for its reservation status.');
     } catch (error) {
       setConfirmation(null);
       // Any uncertain response retains the exact original request; never create a fresh retry key.
@@ -134,12 +141,12 @@ export default function OffersPage() {
     }
   }
 
-  /** Validate the operator's reason and persist a new idempotency key before contacting the service. */
+  /** Require the current offer and review reason before generating a cancellation key. */
   function confirmCancellation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!confirmation || pending || storage.unavailable || busyRef.current || !reason.trim() || reason.trim().length > 500) return;
+    if (!confirmation || !confirmationIsCurrent || pending || storage.unavailable || busyRef.current || !reason.trim() || reason.trim().length > 500) return;
     try {
-      void sendCancellation({ offerId: confirmation.offerId, userId: confirmation.userId, key: crypto.randomUUID(), reason: reason.trim() });
+      void sendCancellation({ offerId: confirmation.offerId, userId: confirmation.userId, key: crypto.randomUUID(), reason: reason.trim() }, confirmation.fromCurrency);
     } catch { setMessage('Unable to generate a cancellation request ID. No request was sent.'); }
   }
 
@@ -193,9 +200,9 @@ export default function OffersPage() {
       <Button size="small" onClick={() => void checkCancellation()} disabled={checking || busy} startIcon={checking ? <CircularProgress size={16} /> : undefined} sx={{ mt: 1 }}>{checking ? 'Checking…' : 'Check offer status'}</Button>
       {checkedMissing && <Typography variant="body2">The offer was not found in the returned pages. This does not establish the outcome; check again before proceeding.</Typography>}
       {checked && <Box sx={{ mt: 1 }}>
-        <Typography variant="body2">Current status: {statusLabels[checked.status]}; remaining amount: {checked.remainingAmount} {checked.fromCurrency}.</Typography>
-        <Typography variant="body2" sx={{ mt: 0.5 }}>Current status does not prove who made a change or whether an earlier request is still running.</Typography>
-        {(checked.status === 'OPEN' || checked.status === 'PARTIALLY_FILLED') ? <Button size="small" disabled={busy} onClick={() => void sendCancellation(pending)} sx={{ mt: 1 }}>Retry original request</Button>
+        <Typography variant="body2">Current status: {statusLabels[checked.status]}. Unmatched amount: {checked.remainingAmount} {checked.fromCurrency}.</Typography>
+        <Typography variant="body2" sx={{ mt: 0.5 }}>Check the wallet ledger separately to confirm any fund movement.</Typography>
+        {(checked.status === 'OPEN' || checked.status === 'PARTIALLY_FILLED') ? <Button size="small" disabled={busy} onClick={() => void sendCancellation(pending, checked.fromCurrency)} sx={{ mt: 1 }}>Retry original request</Button>
           : <Button size="small" onClick={acknowledgeReview} disabled={busy} sx={{ mt: 1 }}>I reviewed the current status</Button>}
       </Box>}
     </Alert>}
@@ -245,22 +252,24 @@ export default function OffersPage() {
           <Box sx={{ p: 2, bgcolor: 'action.hover', borderRadius: 2, mb: 2 }}><Typography variant="caption" color="text.secondary">Offer amount</Typography><Typography variant="h6">{selected.totalAmount} {selected.fromCurrency}</Typography>
             {selected.expectedReceiveAmount != null && <Typography variant="body2" color="text.secondary">Expected {selected.expectedReceiveAmount} {selected.toCurrency} before fees</Typography>}</Box>
           <Typography variant="subtitle2" fontWeight={700}>Matching progress</Typography><Detail label="Matched" value={`${selected.filledAmount} ${selected.fromCurrency}`} /><Detail label="Unmatched" value={`${selected.remainingAmount} ${selected.fromCurrency}`} />
-          {(selected.status === 'CANCELLED' || selected.status === 'EXPIRED') && <Typography variant="caption" color="text.secondary">The unmatched amount is no longer available for matching; its reservation was released.</Typography>}
           <Divider sx={{ my: 2 }} /><Detail label="Offer ID" value={selected.offerId} /><Detail label="User ID" value={selected.userId} /><Detail label="Rate" value={`1 ${selected.fromCurrency} = ${selected.rate} ${selected.toCurrency}`} />
           <Detail label="Minimum match" value={selected.minMatchAmount == null ? 'Not set' : `${selected.minMatchAmount} ${selected.fromCurrency}`} /><Detail label="Maximum match" value={selected.maxMatchAmount == null ? 'Not set' : `${selected.maxMatchAmount} ${selected.fromCurrency}`} />
-          <Detail label="Created" value={displayDate(selected.createdAt)} /><Detail label="Expires" value={displayDate(selected.expiresAt)} />
+          <Detail label="Created" value={displayDate(selected.createdAt)} /><Detail label="Expiry" value={selected.expiresAt === null ? 'No expiry' : displayDate(selected.expiresAt)} />
           {(selected.status === 'OPEN' || selected.status === 'PARTIALLY_FILLED') && <Button fullWidth variant="outlined" sx={{ mt: 2 }} disabled={Boolean(pending) || storage.unavailable || updating || result.isError || busy}
             onClick={() => { setReason(''); setConfirmation(selected); }}>Cancel offer</Button>}
           <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1.5 }}>Fee amounts are calculated separately for each participant when the offer is matched.</Typography>
+          {result.isSuccess && !result.isPlaceholderData && (selected.status === 'CANCELLED' || selected.status === 'EXPIRED')
+            && <OfferRecoveryPanel key={selected.offerId} offer={selected} />}
         </> : <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>Select an offer to see its details.</Typography>}
       </Card>
     </Box>
-    <Dialog open={Boolean(confirmation)} onClose={() => { if (!busy) setConfirmation(null); }} fullWidth maxWidth="sm">
-      <Box component="form" onSubmit={confirmCancellation}><DialogTitle>Cancel offer?</DialogTitle><DialogContent>
-        <Typography sx={{ mb: 2 }}>This cancels offer {confirmation?.offerId} and releases its remaining {confirmation?.fromCurrency} reservation. Matched amounts may already be in progress.</Typography>
+    <Dialog open={Boolean(confirmation)} onClose={() => { if (!busy) setConfirmation(null); }} fullWidth maxWidth="sm" aria-labelledby="cancel-offer-title">
+      <Box component="form" onSubmit={confirmCancellation}><DialogTitle id="cancel-offer-title">Cancel offer?</DialogTitle><DialogContent>
+        <Typography sx={{ mb: 2 }}>Cancellation stops new matches for offer {confirmation?.offerId}. The Offer service will report any funds released.</Typography>
+        {confirmation && !updating && !confirmationIsCurrent && <Alert severity="warning" sx={{ mb: 2 }}>Close this dialog and review the current offer status.</Alert>}
         <TextField label="Reason" value={reason} onChange={(event) => setReason(event.target.value)} fullWidth required multiline minRows={2}
           helperText={`${reason.length}/500 characters`} slotProps={{ htmlInput: { maxLength: 500 } }} />
-      </DialogContent><DialogActions><Button disabled={busy} onClick={() => setConfirmation(null)}>Back</Button><Button variant="contained" type="submit" disabled={busy || !reason.trim()} startIcon={busy ? <CircularProgress size={16} color="inherit" /> : undefined}>{busy ? 'Cancelling…' : 'Cancel offer'}</Button></DialogActions></Box>
+      </DialogContent><DialogActions><Button disabled={busy} onClick={() => setConfirmation(null)}>Back</Button><Button variant="contained" type="submit" disabled={!confirmationIsCurrent || busy || !reason.trim()} startIcon={busy ? <CircularProgress size={16} color="inherit" /> : undefined}>{busy ? 'Cancelling…' : 'Cancel offer'}</Button></DialogActions></Box>
     </Dialog>
   </Box>;
 }

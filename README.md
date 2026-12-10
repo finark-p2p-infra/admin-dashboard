@@ -136,9 +136,12 @@ The root route opens `/users-wallets`.
 The **Offers** navigation group includes **Offers** (`/offers`), **Create Offers**
 (`/offers/new`), and **Find offers** (`/offers/discover`). The list uses the Offer service's user ID and
 status filters and server-side pagination. Creating an offer requires active
-wallets in both currencies for settlement; it reserves the user's sending funds
-and becomes available for customers to select. Cancelling releases its remaining
-reservation and requires an operator reason. Find offers uses the live marketplace
+wallets in both currencies for settlement. It reserves the user's sending funds
+and becomes available for customers to select. Turn on **Expire automatically**
+to require a future date and time. Creating an open-ended offer requires Offer's
+`OFFER_MANUAL_RECOVERY_ENABLED` setting. Cancellation requires an operator
+reason. The dashboard displays a release amount when the cancellation receipt
+confirms it. Find offers uses the live marketplace
 for the selected user and collects an ordered selection in the current screen;
 results are indicative and do not reserve funds or offer capacity. To review a
 quote and confirm an exchange, use the Exchanges workflow under Transactions.
@@ -150,6 +153,19 @@ original result. Admin cancellation does not replay a completed response. When
 its result is uncertain, check the current offer status and use only the saved
 key and reason for an explicit retry. Keep the tab and its session storage
 available while reconciling either operation.
+
+On an inactive offer, **Fund recovery** shows the Offer service's eligible,
+protected, and confirmed recovered amounts. The current available Wallet
+balance is shown separately. Starting recovery uses the saved request key
+and the service determines the eligible amount. Check a pending operation
+by its ID and resume that operation if Wallet confirmation is still pending.
+
+Recovery calls require `OFFER_INACTIVE_RECOVERY_ENABLED` and the authenticated
+same-origin operator gateway for the `inactive-funds` read and `recoveries`
+read, start and resume routes. The gateway must enforce operator authorization
+and write-origin or CSRF controls on both POST routes. The local Vite allowlist
+continues to serve the existing Offer routes. Shared gateway wiring is tracked
+under [Dashboard #6](https://github.com/finark-p2p-infra/admin-dashboard/issues/6).
 
 The **Fees** group includes **Fee configurations** (`/fees`), **Create fee**
 (`/fees/new`), and **Calculation history** (`/fees/history`). The list uses

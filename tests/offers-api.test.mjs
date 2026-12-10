@@ -127,3 +127,117 @@ test('marketplace discovery rejects malformed or mismatched pages rather than hi
   globalThis.fetch = async () => new Response('{"content":[],"nextCursor":null}');
   assert.deepEqual(await api.searchMarketplaceOffers(valid), { content: [], nextCursor: null });
 });
+
+test('admin and marketplace reads accept explicit no-expiry and reject a malformed timestamp', async () => {
+  const openEnded = offer.replace('"expiresAt":"2035-01-01T12:00:00Z"', '"expiresAt":null');
+  globalThis.fetch = async () => pageResponse(openEnded);
+  assert.equal((await api.listOffers()).content[0].expiresAt, null);
+
+  const search = { userId: '00000000-0000-4000-8000-000000000010', sourceCurrency: 'NGN', targetCurrency: 'CAD', sendAmount: '40' };
+  const row = '{"offerId":"ae86aa75-1c52-4e1e-a93f-70966bed7714","fromCurrency":"CAD","toCurrency":"NGN","remainingAmount":12.3456,"rate":1000,"status":"OPEN","expiresAt":null}';
+  globalThis.fetch = async () => new Response(`{"content":[${row}],"nextCursor":null}`);
+  const page = await api.searchMarketplaceOffers(search);
+  assert.equal(page.content[0].expiresAt, null);
+  assert.equal(page.content[0].remainingAmount, '12.3456');
+  globalThis.fetch = async () => pageResponse(openEnded.replace('"expiresAt":null', '"expiresAt":"unknown"'));
+  await assert.rejects(api.listOffers(), /invalid offer/);
+});
+
+test('open-ended creation sends the original key without a timestamp', async () => {
+  const requests = [];
+  const openEnded = offer.replace('"expiresAt":"2035-01-01T12:00:00Z"', '"expiresAt":null');
+  globalThis.fetch = async (url, init) => { requests.push({ url, init }); return new Response(openEnded, { status: 201 }); };
+  const { expiresAt, ...terms } = payload;
+  const original = { ...terms, autoExpire: false };
+  const userId = '00000000-0000-4000-8000-000000000010';
+  assert.equal((await api.createOffer(userId, 'open-ended-key', original)).expiresAt, null);
+  await api.createOffer(userId, 'open-ended-key', original);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.deepEqual(JSON.parse(requests[0].init.body), original);
+
+  for (const invalid of [{ ...original, expiresAt }, { ...terms, autoExpire: true }, { ...payload, expiresAt: 'invalid' }]) {
+    await assert.rejects(api.createOffer(userId, 'key', invalid), (error) => error.code === 'INVALID_OFFER_EXPIRY');
+  }
+  assert.equal(requests.length, 2);
+});
+
+const recoveryOffer = {
+  offerId: 'ae86aa75-1c52-4e1e-a93f-70966bed7714',
+  userId: '00000000-0000-4000-8000-000000000010',
+  fromCurrency: 'CAD',
+};
+const recoveryId = '086dd07c-39e1-4378-bd4d-8e33e93121cb';
+const recoveryKey = 'b8305a38-3721-4299-b758-ee0ef2731747';
+const recoveryPath = `/api/v1/offers/${recoveryOffer.offerId}/recoveries`;
+
+/** Create a service-shaped recovery result with exact number tokens. */
+function recoveryResponse(status, amount, timestamp = null, httpStatus = 200) {
+  return new Response(`{"offerId":"${recoveryOffer.offerId}","recoveryId":"${recoveryId}","currency":"CAD",
+    "status":"${status}","amount":${amount},"createdAt":"2026-12-10T15:00:00Z","confirmedAt":${JSON.stringify(timestamp)}}`,
+  { status: httpStatus });
+}
+
+test('inactive recovery data preserves exact accounting and checks ownership and currency', async () => {
+  const contents = `{"offerId":"${recoveryOffer.offerId}","userId":"${recoveryOffer.userId}","currency":"CAD",
+    "offerStatus":"EXPIRED","remainingUnmatchedAmount":12345678901234.1234,"recoverableAmount":12345678901234.1233,
+    "confirmedRecoveredAmount":0.0000,"unavailableClaimedAmount":40.0000,"pendingRecoveryId":"${recoveryId}","requiresReview":false}`;
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, `/api/v1/offers/${recoveryOffer.offerId}/inactive-funds`);
+    assert.deepEqual(init, { credentials: 'same-origin' });
+    return new Response(contents);
+  };
+  const result = await api.getInactiveOfferFunds(recoveryOffer);
+  assert.equal(result.recoverableAmount, '12345678901234.1233');
+  assert.equal(result.confirmedRecoveredAmount, '0.0000');
+  assert.equal(result.unavailableClaimedAmount, '40.0000');
+  assert.equal(result.pendingRecoveryId, recoveryId);
+  for (const body of [contents.replace('"CAD"', '"NGN"'), contents.replace(recoveryOffer.userId, recoveryId),
+    contents.replace('"EXPIRED"', '"OPEN"'), contents.replace('12345678901234.1233', '-1')]) {
+    globalThis.fetch = async () => new Response(body);
+    await assert.rejects(api.getInactiveOfferFunds(recoveryOffer), /invalid recovery details/);
+  }
+});
+
+test('recovery replays the same key, checks status via GET, and resumes the exact operation', async () => {
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url, init });
+    return url.endsWith('/resume')
+      ? recoveryResponse('CONFIRMED', '12345678901234.1234', '2026-12-10T15:00:02Z')
+      : recoveryResponse('PENDING', '12345678901234.1234', null, url === recoveryPath ? 202 : 200);
+  };
+  const pending = await api.startOfferRecovery(recoveryOffer, recoveryKey);
+  await api.startOfferRecovery(recoveryOffer, recoveryKey);
+  const read = await api.getOfferRecovery(recoveryOffer, pending.recoveryId);
+  const confirmed = await api.resumeOfferRecovery(recoveryOffer, pending.recoveryId);
+  assert.equal(pending.status, 'PENDING');
+  assert.equal(pending.confirmedAt, null);
+  assert.equal(read.amount, '12345678901234.1234');
+  assert.equal(confirmed.status, 'CONFIRMED');
+  assert.equal(confirmed.amount, pending.amount);
+  assert.deepEqual(requests, [
+    { url: recoveryPath, init: { method: 'POST', credentials: 'same-origin', headers: { 'Idempotency-Key': recoveryKey } } },
+    { url: recoveryPath, init: { method: 'POST', credentials: 'same-origin', headers: { 'Idempotency-Key': recoveryKey } } },
+    { url: `${recoveryPath}/${recoveryId}`, init: { credentials: 'same-origin' } },
+    { url: `${recoveryPath}/${recoveryId}/resume`, init: { method: 'POST', credentials: 'same-origin' } },
+  ]);
+});
+
+test('absent or contradictory recovery receipts cannot mark a payment as confirmed', async () => {
+  const malformed = [
+    new Response('{}', { status: 202 }),
+    recoveryResponse('CONFIRMED', '80', null),
+    recoveryResponse('CONFIRMED', '80', '2026-12-10T15:00:02Z', 202),
+    recoveryResponse('PENDING', '80', '2026-12-10T15:00:02Z', 202),
+    recoveryResponse('PENDING', '80', null, 200),
+    recoveryResponse('NO_FUNDS', '80'),
+  ];
+  for (const result of malformed) {
+    globalThis.fetch = async () => result;
+    await assert.rejects(api.startOfferRecovery(recoveryOffer, recoveryKey), (error) => api.uncertainOutcome(error));
+  }
+  globalThis.fetch = async () => recoveryResponse('CONFIRMED', '80', '2026-12-10T15:00:02Z');
+  await assert.rejects(api.getOfferRecovery(recoveryOffer, recoveryKey), /invalid recovery result/);
+  globalThis.fetch = async () => recoveryResponse('NO_FUNDS', '0.0000');
+  assert.equal((await api.startOfferRecovery(recoveryOffer, recoveryKey)).status, 'NO_FUNDS');
+});
