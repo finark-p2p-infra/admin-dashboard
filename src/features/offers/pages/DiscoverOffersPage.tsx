@@ -31,8 +31,9 @@ function validAmount(value: string): boolean {
   return BigInt(match[1]) * 10000n + BigInt((match[2] ?? '').padEnd(4, '0')) > 0n;
 }
 
-/** Format a service timestamp in the operator's local time. */
-function displayExpiry(value: string): string {
+/** Show open-ended offers and format dated offers in the operator's local time. */
+function displayExpiry(value: string | null): string {
+  if (value === null) return 'No expiry';
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
 }

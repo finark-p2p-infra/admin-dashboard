@@ -5,14 +5,14 @@ export interface Offer {
   offerId: string; userId: string; fromCurrency: string; toCurrency: string;
   totalAmount: string; filledAmount: string; remainingAmount: string; rate: string;
   minMatchAmount: string | null; maxMatchAmount: string | null; expectedReceiveAmount?: string | null;
-  status: OfferStatus; expiresAt: string; createdAt: string;
+  status: OfferStatus; expiresAt: string | null; createdAt: string;
 }
 
 export interface OfferPage { content: Offer[]; page: number; size: number; totalElements: number; totalPages: number }
 /** One indicative marketplace offer. Amounts are in the maker's fromCurrency. */
 export interface MarketplaceOffer {
   offerId: string; fromCurrency: string; toCurrency: string; remainingAmount: string;
-  rate: string; status: 'OPEN' | 'PARTIALLY_FILLED'; expiresAt: string;
+  rate: string; status: 'OPEN' | 'PARTIALLY_FILLED'; expiresAt: string | null;
 }
 /** Exact last-row ordering fields returned by the live marketplace cursor. */
 export interface MarketplaceCursor { rate: string; createdAt: string; offerId: string }
@@ -23,11 +23,39 @@ export interface MarketplaceSearch {
 }
 export interface CreateOfferPayload {
   fromCurrency: string; toCurrency: string; amount: string; expectedReceiveAmount: string;
-  minMatchAmount: string | null; maxMatchAmount: string | null; expiresAt: string;
+  minMatchAmount: string | null; maxMatchAmount: string | null;
+  expiresAt?: string | null; autoExpire?: boolean;
 }
 export interface CancelOfferResponse {
   offerId: string; adminId: string; status: 'CANCELLED'; releasedAmount: string; reason: string; cancelledAt: string;
 }
+
+/** Authoritative inactive-offer accounting, in the maker's source currency. */
+export interface InactiveOfferFunds {
+  offerId: string;
+  userId: string;
+  currency: string;
+  offerStatus: 'CANCELLED' | 'EXPIRED' | 'FULLY_FILLED';
+  remainingUnmatchedAmount: string;
+  recoverableAmount: string;
+  confirmedRecoveredAmount: string;
+  unavailableClaimedAmount: string;
+  pendingRecoveryId: string | null;
+  requiresReview: boolean;
+}
+
+/** Original, immutable financial terms and current status of an Offer recovery. */
+export interface OfferFundRecovery {
+  recoveryId: string;
+  offerId: string;
+  currency: string;
+  amount: string;
+  status: 'PENDING' | 'CONFIRMED' | 'NO_FUNDS';
+  createdAt: string;
+  confirmedAt: string | null;
+}
+
+type RecoveryOffer = Pick<Offer, 'offerId' | 'userId' | 'fromCurrency'>;
 
 export class OfferApiError extends Error {
   /** Preserve HTTP and field details so the UI can explain rejection and reconcile uncertain writes. */
@@ -65,6 +93,11 @@ function parseLosslessJson(raw: string): unknown {
 
 /** Send an Offer request while retaining exact decimals and backend error information. */
 async function request(url: string, init?: RequestInit): Promise<unknown> {
+  return (await requestWithStatus(url, init)).body;
+}
+
+/** Retain the successful HTTP status for operations with both HTTP and financial outcomes. */
+async function requestWithStatus(url: string, init?: RequestInit): Promise<{ body: unknown; status: number }> {
   let response: Response;
   try { response = await fetch(url, init); }
   catch { throw new OfferApiError('The Offer service could not be reached. The request outcome may be unknown.'); }
@@ -79,7 +112,7 @@ async function request(url: string, init?: RequestInit): Promise<unknown> {
     throw new OfferApiError(error?.message || `Offer service request failed (${response.status}).`, response.status,
       error?.errorCode || error?.code, error?.validationErrors);
   }
-  return body;
+  return { body, status: response.status };
 }
 
 /** Classify a write response that may require reconciliation before any new request. */
@@ -95,15 +128,25 @@ const decimalPattern = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Test a JSON decimal string for positivity without rounding through JavaScript Number. */
-function isPositiveDecimal(value: unknown): value is string {
-  if (typeof value !== 'string' || !decimalPattern.test(value) || value.startsWith('-')) return false;
+export function isPositiveDecimal(value: unknown): value is string {
+  if (!isNonnegativeDecimal(value)) return false;
   return /[1-9]/.test(value.split(/[eE]/, 1)[0]);
+}
+
+/** Validate a nonnegative monetary value without reading it as a floating-point number. */
+export function isNonnegativeDecimal(value: unknown): value is string {
+  return typeof value === 'string' && decimalPattern.test(value) && !value.startsWith('-');
 }
 
 /** Check a service offset timestamp without changing the original cursor text. */
 function isOffsetTimestamp(value: unknown): value is string {
   return typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(value)
     && Number.isFinite(Date.parse(value));
+}
+
+/** Decode the explicit null that represents an offer without an automatic expiry. */
+function isOfferExpiry(value: unknown): value is string | null {
+  return value === null || isOffsetTimestamp(value);
 }
 
 /** Fetch one live page for a customer's send budget and retain its exact continuation cursor. */
@@ -141,7 +184,7 @@ export async function searchMarketplaceOffers(search: MarketplaceSearch): Promis
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new OfferApiError('The Offer service returned an invalid marketplace offer.');
     const row = entry as Record<string, unknown>;
     if (typeof row.offerId !== 'string' || !uuidPattern.test(row.offerId) || row.fromCurrency !== target || row.toCurrency !== source
-        || !isPositiveDecimal(row.remainingAmount) || !isPositiveDecimal(row.rate) || !isOffsetTimestamp(row.expiresAt)
+        || !isPositiveDecimal(row.remainingAmount) || !isPositiveDecimal(row.rate) || !isOfferExpiry(row.expiresAt)
         || (row.status !== 'OPEN' && row.status !== 'PARTIALLY_FILLED')) {
       throw new OfferApiError('The Offer service returned an invalid marketplace offer.');
     }
@@ -166,10 +209,10 @@ export async function searchMarketplaceOffers(search: MarketplaceSearch): Promis
 function mapOffer(value: unknown): Offer {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new OfferApiError('The Offer service returned an invalid offer.');
   const offer = value as Record<string, unknown>;
-  const strings = ['offerId', 'userId', 'fromCurrency', 'toCurrency', 'expiresAt', 'createdAt'];
+  const strings = ['offerId', 'userId', 'fromCurrency', 'toCurrency', 'createdAt'];
   const decimals = ['totalAmount', 'filledAmount', 'remainingAmount', 'rate'];
   const optionalDecimals = ['minMatchAmount', 'maxMatchAmount'];
-  if (!strings.every((key) => typeof offer[key] === 'string' && offer[key] !== '')
+  if (!strings.every((key) => typeof offer[key] === 'string' && offer[key] !== '') || !isOfferExpiry(offer.expiresAt)
       || !decimals.every((key) => typeof offer[key] === 'string' && decimalPattern.test(offer[key] as string))
       || !optionalDecimals.every((key) => offer[key] === null || (typeof offer[key] === 'string' && decimalPattern.test(offer[key] as string)))
       || (offer.expectedReceiveAmount !== undefined && offer.expectedReceiveAmount !== null
@@ -208,9 +251,16 @@ export async function createOffer(userId: string, key: string, payload: CreateOf
       && value.split('.')[0].replace(/^0+/, '').length <= 15))) {
     throw new OfferApiError('Offer amounts must have no more than 15 whole digits and four decimal places.', 400, 'INVALID_OFFER_AMOUNT');
   }
+  if ((payload.autoExpire !== undefined && typeof payload.autoExpire !== 'boolean')
+      || (payload.expiresAt != null && !isOffsetTimestamp(payload.expiresAt))
+      || (payload.autoExpire === true && payload.expiresAt == null)
+      || (payload.autoExpire === false && payload.expiresAt != null)) {
+    throw new OfferApiError('Choose a valid expiry date or select no expiry.', 400, 'INVALID_OFFER_EXPIRY');
+  }
   const body: CreateOfferPayload = { fromCurrency: payload.fromCurrency, toCurrency: payload.toCurrency,
     amount: payload.amount, expectedReceiveAmount: payload.expectedReceiveAmount,
-    minMatchAmount: payload.minMatchAmount, maxMatchAmount: payload.maxMatchAmount, expiresAt: payload.expiresAt };
+    minMatchAmount: payload.minMatchAmount, maxMatchAmount: payload.maxMatchAmount,
+    expiresAt: payload.expiresAt, autoExpire: payload.autoExpire };
   return mapOffer(await request('/api/v2/offers', { method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-User-ID': userId, 'Idempotency-Key': key },
     body: JSON.stringify(body) }));
@@ -223,8 +273,76 @@ export async function cancelOffer(offerId: string, key: string, reason: string):
   const result = value as Record<string, unknown> | null;
   if (!result || result.offerId !== offerId || result.status !== 'CANCELLED'
       || typeof result.adminId !== 'string' || typeof result.reason !== 'string' || typeof result.cancelledAt !== 'string'
-      || typeof result.releasedAmount !== 'string' || !decimalPattern.test(result.releasedAmount)) {
+      || !isNonnegativeDecimal(result.releasedAmount)) {
     throw new OfferApiError('The Offer service returned an invalid cancellation response.');
   }
   return result as unknown as CancelOfferResponse;
+}
+
+/** Construct a scoped route for the selected offer, before contacting the gateway. */
+function offerRecoveryBase(offer: RecoveryOffer): string {
+  if (!uuidPattern.test(offer.offerId) || !uuidPattern.test(offer.userId) || !/^[A-Z]{3}$/.test(offer.fromCurrency)) {
+    throw new OfferApiError('Select a valid offer before checking its recovery.', 400);
+  }
+  return `/api/v1/offers/${encodeURIComponent(offer.offerId)}`;
+}
+
+/** Construct a scoped route for an existing backend recovery operation. */
+function existingRecoveryPath(offer: RecoveryOffer, recoveryId: string): string {
+  if (!uuidPattern.test(recoveryId)) throw new OfferApiError('The recovery ID is invalid.', 400);
+  return `${offerRecoveryBase(offer)}/recoveries/${encodeURIComponent(recoveryId)}`;
+}
+
+/** Read authoritative offer accounting through the same-origin operator gateway. */
+export async function getInactiveOfferFunds(offer: RecoveryOffer): Promise<InactiveOfferFunds> {
+  const value = await request(`${offerRecoveryBase(offer)}/inactive-funds`, { credentials: 'same-origin' });
+  const funds = value as Record<string, unknown> | null;
+  if (!funds || funds.offerId !== offer.offerId || funds.userId !== offer.userId || funds.currency !== offer.fromCurrency
+      || (funds.offerStatus !== 'CANCELLED' && funds.offerStatus !== 'EXPIRED' && funds.offerStatus !== 'FULLY_FILLED')
+      || !isNonnegativeDecimal(funds.remainingUnmatchedAmount) || !isNonnegativeDecimal(funds.recoverableAmount)
+      || !isNonnegativeDecimal(funds.confirmedRecoveredAmount) || !isNonnegativeDecimal(funds.unavailableClaimedAmount)
+      || typeof funds.requiresReview !== 'boolean'
+      || (funds.pendingRecoveryId !== null && (typeof funds.pendingRecoveryId !== 'string' || !uuidPattern.test(funds.pendingRecoveryId)))) {
+    throw new OfferApiError('The Offer service returned invalid recovery details.');
+  }
+  return funds as unknown as InactiveOfferFunds;
+}
+
+/** Retain the exact amount and distinguish a terminal backend result from an unresolved write. */
+function mapRecovery(response: { body: unknown; status: number }, offer: RecoveryOffer,
+                    method: 'GET' | 'POST', expectedId?: string): OfferFundRecovery {
+  const result = response.body as Record<string, unknown> | null;
+  if (!result || result.offerId !== offer.offerId || result.currency !== offer.fromCurrency
+      || typeof result.recoveryId !== 'string' || !uuidPattern.test(result.recoveryId)
+      || (expectedId !== undefined && result.recoveryId !== expectedId)
+      || !isOffsetTimestamp(result.createdAt) || !isNonnegativeDecimal(result.amount)
+      || (result.status !== 'PENDING' && result.status !== 'CONFIRMED' && result.status !== 'NO_FUNDS')
+      || (result.status === 'NO_FUNDS' ? isPositiveDecimal(result.amount) : !isPositiveDecimal(result.amount))
+      || (result.status === 'CONFIRMED' ? !isOffsetTimestamp(result.confirmedAt) : result.confirmedAt !== null)
+      || response.status !== (method === 'POST' && result.status === 'PENDING' ? 202 : 200)) {
+    throw new OfferApiError('The Offer service returned an invalid recovery result.');
+  }
+  return result as unknown as OfferFundRecovery;
+}
+
+/** Starts or replays all-eligible recovery using the exact original key and no caller-supplied amount. */
+export async function startOfferRecovery(offer: RecoveryOffer, key: string): Promise<OfferFundRecovery> {
+  if (!uuidPattern.test(key)) throw new OfferApiError('The recovery request ID is invalid.', 400);
+  const value = await requestWithStatus(`${offerRecoveryBase(offer)}/recoveries`, { method: 'POST', credentials: 'same-origin',
+    headers: { 'Idempotency-Key': key } });
+  return mapRecovery(value, offer, 'POST');
+}
+
+/** Reads one existing operation without starting or retrying Wallet work. */
+export async function getOfferRecovery(offer: RecoveryOffer, recoveryId: string): Promise<OfferFundRecovery> {
+  const value = await requestWithStatus(existingRecoveryPath(offer, recoveryId), { credentials: 'same-origin' });
+  return mapRecovery(value, offer, 'GET', recoveryId);
+}
+
+/** Resumes the backend's original financial operation under the authenticated gateway identity. */
+export async function resumeOfferRecovery(offer: RecoveryOffer, recoveryId: string): Promise<OfferFundRecovery> {
+  const value = await requestWithStatus(`${existingRecoveryPath(offer, recoveryId)}/resume`, {
+    method: 'POST', credentials: 'same-origin',
+  });
+  return mapRecovery(value, offer, 'POST', recoveryId);
 }
