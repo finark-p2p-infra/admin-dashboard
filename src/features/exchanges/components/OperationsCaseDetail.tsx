@@ -1,0 +1,167 @@
+import { useEffect, useRef, useState } from 'react';
+import { Alert, Box, Button, Card, Chip, Divider, Stack, Typography } from '@mui/material';
+import { useQuery } from '@tanstack/react-query';
+import LoadingStatus from '../../../shared/components/LoadingStatus';
+import { getOperationsExchangeCase, type OperationsExchangeCase } from '../api/operationsCasesApi';
+import { caseDate, confirmedRelease, evidenceLabel, readableCaseCode, recoveryAvailability, recoveryLabel } from '../casePresentation';
+
+const auditSize = 10;
+
+/** Read one original Matching case and page through its durable audit history. */
+export default function OperationsCaseDetail({ matchId, onClose }: { matchId: string; onClose: () => void }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [auditPage, setAuditPage] = useState(0);
+  const query = useQuery({
+    queryKey: ['operations-exchange-case', matchId, auditPage],
+    queryFn: ({ signal }) => getOperationsExchangeCase(matchId, { auditPage, auditSize }, signal),
+    retry: false,
+  });
+
+  useEffect(() => {
+    heading.current?.focus();
+  }, [matchId]);
+
+  /** Keep focus in the case when its audit controls are replaced by loading feedback. */
+  function changeAuditPage(page: number) {
+    heading.current?.focus();
+    setAuditPage(page);
+  }
+
+  return <Card component="section" aria-labelledby="operations-case-detail-heading" aria-busy={query.isFetching}
+    variant="outlined" sx={{ p: 2.5, minWidth: 0 }}>
+    <Stack spacing={2}>
+      <Stack direction="row" alignItems="flex-start" justifyContent="space-between" spacing={1} sx={{ flexWrap: 'wrap' }}>
+        <Box sx={{ minWidth: 0 }}>
+          <Typography id="operations-case-detail-heading" ref={heading} tabIndex={-1} component="h2" variant="h6">Case details</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>Match {matchId}</Typography>
+        </Box>
+        <Stack direction="row" spacing={1} sx={{ pt: 0.25 }}>
+          <Button size="small" variant="outlined" disabled={query.isFetching} onClick={() => void query.refetch()}>Refresh evidence</Button>
+          <Button size="small" aria-label="Close case details" onClick={onClose}>Close</Button>
+        </Stack>
+      </Stack>
+      {query.isFetching && <LoadingStatus label="Reading case evidence…" />}
+      {query.isError && <Alert severity="error"
+        action={<Button color="inherit" onClick={() => void query.refetch()}>Retry</Button>}>
+        {query.error instanceof Error ? query.error.message : 'Unable to load the case.'}
+      </Alert>}
+      {query.isSuccess && !query.isFetching && <>
+        <CaseEvidence item={query.data} />
+        <Divider />
+        <CaseAudit audit={query.data.audit} onPage={changeAuditPage} />
+      </>}
+    </Stack>
+  </Card>;
+}
+
+/** Display source references, fresh evidence, exact amounts and current recovery separately. */
+function CaseEvidence({ item }: { item: OperationsExchangeCase }) {
+  const { summary, evidence } = item;
+  const recovery = evidence.recovery;
+  const released = confirmedRelease(recovery);
+  return <>
+    <Box component="section" aria-labelledby="operations-case-reference-title">
+      <Typography id="operations-case-reference-title" variant="subtitle1" component="h3" fontWeight={700}>Original exchange</Typography>
+      <CaseFields fields={[
+        ['Path', summary.path === 'QUOTED' ? 'Quoted exchange' : 'Manual batch'],
+        ['Matching status', readableCaseCode(evidence.matchingStatus)],
+        ['Batch ID', summary.batchId],
+        ['Transaction ID', evidence.transactionId ?? 'Unavailable'],
+        ['Customer ID', summary.customerId],
+        ['Offer ID', evidence.offerId],
+        ['Source principal', evidence.sourceAmount + ' ' + summary.sourceCurrency],
+        ['Target principal', evidence.targetAmount + ' ' + summary.targetCurrency],
+        ['Opened', caseDate(summary.openedAt)],
+        ...(summary.heldAt ? [['Held since', caseDate(summary.heldAt)] as const] : []),
+        ...(summary.dispatchStartedAt ? [['Dispatch started', caseDate(summary.dispatchStartedAt)] as const] : []),
+        ...(evidence.operationPhase ? [['Operation phase', readableCaseCode(evidence.operationPhase)] as const] : []),
+        ...(summary.holdReason ? [['Hold reason', readableCaseCode(summary.holdReason)] as const] : []),
+      ]} />
+    </Box>
+
+    <Divider />
+    <Box component="section" aria-labelledby="operations-case-evidence-title">
+      <Typography id="operations-case-evidence-title" variant="subtitle1" component="h3" fontWeight={700}>Current settlement evidence</Typography>
+      <Chip variant="outlined" size="small" sx={{ mt: 0.75 }} label={evidenceLabel(evidence.settlementOutcome)}
+        color={evidence.settlementOutcome === 'SETTLED' ? 'success' : evidence.settlementOutcome === 'UNKNOWN' ? 'warning' : 'default'} />
+      {summary.lastRecordedEvidence && <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>
+        Last recorded evidence · {evidenceLabel(summary.lastRecordedEvidence.outcome)} · {caseDate(summary.lastRecordedEvidence.recordedAt)}
+      </Typography>}
+      <Typography variant="body2" sx={{ mt: 1.25 }} fontWeight={700}>Participant fees</Typography>
+      {evidence.fees.length === 0 ? <Typography variant="body2" color="text.secondary">Fee evidence unavailable.</Typography> :
+        <Stack component="ul" spacing={1} sx={{ listStyle: 'none', p: 0, m: 0, mt: 0.75 }}>
+          {evidence.fees.map(fee => <Box component="li" key={fee.feeCalculationId} sx={{ overflowWrap: 'anywhere' }}>
+            <Typography variant="body2">Participant {fee.userId} · {readableCaseCode(fee.deductionSource)}</Typography>
+            <Typography variant="body2">Locked {fee.lockedAmount} {fee.currency} · Charged {fee.chargedAmount === null ? 'Unavailable' : fee.chargedAmount + ' ' + fee.currency}</Typography>
+            <Typography variant="caption" color="text.secondary" display="block">Fee snapshot {fee.feeCalculationId}</Typography>
+            {fee.debitLedgerEntryId && <Typography variant="caption" color="text.secondary" display="block">Wallet debit {fee.debitLedgerEntryId}</Typography>}
+            {fee.revenueEntryId && <Typography variant="caption" color="text.secondary" display="block">Revenue entry {fee.revenueEntryId}</Typography>}
+          </Box>)}
+        </Stack>}
+    </Box>
+
+    <Divider />
+    <Box component="section" aria-labelledby="operations-case-recovery-title">
+      <Typography id="operations-case-recovery-title" variant="subtitle1" component="h3" fontWeight={700}>Recovery</Typography>
+      {recovery && <Chip variant="outlined" size="small" sx={{ mt: 0.75 }} label={recoveryLabel(recovery.status)}
+        color={recovery.status === 'COMPLETED' ? 'success' : 'warning'} />}
+      <CaseFields fields={[
+        ...(recovery?.status === 'COMPLETED' ? [] : [['Availability', recoveryAvailability(item)] as const]),
+        ...(recovery ? [
+          ['Recovery ID', recovery.recoveryId] as const,
+          ['Updated', caseDate(recovery.updatedAt)] as const,
+        ] : []),
+        ...(recovery && recovery.status !== 'COMPLETED' ? [['Step', readableCaseCode(recovery.status)] as const] : []),
+        ...(recovery?.offerOutcome ? [['Offer outcome', readableCaseCode(recovery.offerOutcome)] as const] : []),
+        ...(recovery?.reason ? [['Reason', readableCaseCode(recovery.reason)] as const] : []),
+        ...(released ? [['Confirmed release', released] as const] : []),
+      ]} />
+    </Box>
+  </>;
+}
+
+/** Keep related labels and values paired at narrow or wide dashboard widths. */
+function CaseFields({ fields }: { fields: readonly (readonly [string, string])[] }) {
+  return <Box component="dl" sx={{ m: 0, mt: 0.75, display: 'grid', gap: 0.75, gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))' } }}>
+    {fields.map(([label, value]) => <Box key={label} sx={{ minWidth: 0 }}>
+      <Typography component="dt" variant="caption" color="text.secondary">{label}</Typography>
+      <Typography component="dd" variant="body2" sx={{ m: 0, overflowWrap: 'anywhere' }}>{value}</Typography>
+    </Box>)}
+  </Box>;
+}
+
+/** Show a bounded audit page and leave the original activity records intact. */
+function CaseAudit({ audit, onPage }: { audit: OperationsExchangeCase['audit']; onPage: (page: number) => void }) {
+  return <Box component="section" aria-labelledby="operations-case-audit-title">
+    <Typography id="operations-case-audit-title" variant="subtitle1" component="h3" fontWeight={700}>Case history</Typography>
+    {audit.items.length === 0
+      ? <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>No audit records on this page.</Typography>
+      : <Stack component="ul" divider={<Divider />} spacing={1.25} sx={{ listStyle: 'none', px: 0, my: 1 }}>
+        {audit.items.map(entry => <Box component="li" key={entry.id} sx={{ overflowWrap: 'anywhere' }}>
+          <Stack direction="row" alignItems="center" spacing={1} sx={{ flexWrap: 'wrap' }}>
+            <Typography variant="body2" fontWeight={700}>{entry.action === 'INVESTIGATE' ? 'Investigation' : 'Recovery attempt'}</Typography>
+            <Chip variant="outlined" size="small" label={readableCaseCode(entry.decision)} />
+          </Stack>
+          <Typography variant="body2">{readableCaseCode(entry.actorRole)} · {entry.actorId}</Typography>
+          <Typography variant="caption" component="div" color="text.secondary">
+            Started <time dateTime={entry.startedAt}>{caseDate(entry.startedAt)}</time>
+            {entry.finishedAt && <> · Finished <time dateTime={entry.finishedAt}>{caseDate(entry.finishedAt)}</time></>}
+          </Typography>
+          {entry.evidenceOutcome && <Typography variant="body2">
+            Evidence · {evidenceLabel(entry.evidenceOutcome)}
+            {entry.evidenceAt && <> · <time dateTime={entry.evidenceAt}>{caseDate(entry.evidenceAt)}</time></>}
+          </Typography>}
+          <Typography variant="body2">
+            {readableCaseCode(entry.beforeState)}
+            {entry.afterState && entry.afterState !== entry.beforeState && <> → {readableCaseCode(entry.afterState)}</>}
+            {entry.reason && <> · {readableCaseCode(entry.reason)}</>}
+          </Typography>
+        </Box>)}
+      </Stack>}
+    {(audit.page > 0 || audit.hasNext) && <Stack direction="row" alignItems="center" spacing={1} sx={{ mt: 1 }}>
+      <Button size="small" aria-label="Previous audit page" disabled={audit.page === 0} onClick={() => onPage(audit.page - 1)}>Previous</Button>
+      <Typography variant="body2" aria-live="polite">Page {audit.page + 1}</Typography>
+      <Button size="small" aria-label="Next audit page" disabled={!audit.hasNext} onClick={() => onPage(audit.page + 1)}>Next</Button>
+    </Stack>}
+  </Box>;
+}

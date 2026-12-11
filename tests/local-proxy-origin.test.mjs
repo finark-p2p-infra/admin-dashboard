@@ -1,11 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { loadConfigFromFile } from 'vite';
 
 const path = fileURLToPath(new URL('../vite.config.ts', import.meta.url));
 process.env.DEPOSIT_ADMIN_USER_ID = '00000000-0000-4000-8000-000000000002';
 process.env.TRANSFER_ADMIN_USER_ID = '00000000-0000-4000-8000-000000000003';
+process.env.MATCHING_API_URL = 'http://127.0.0.1:48084';
+const caseReaderToken = randomBytes(32).toString('hex');
+process.env.MATCHING_OPERATIONS_CASES_READER_TOKEN = caseReaderToken;
 const loaded = await loadConfigFromFile({ command: 'serve', mode: 'test' }, path);
 const plugin = loaded.config.plugins.flat().find((item) => item?.name === 'local-api-routes');
 let middleware;
@@ -13,29 +17,58 @@ plugin.configureServer({ middlewares: { use(fn) { middleware = fn; } } });
 const id = '00000000-0000-4000-8000-000000000001';
 
 /** Run the real route guard without binding a network port or reaching Matching. */
-function guard(method, url, headers) {
+function guard(method, url, headers, remoteAddress = '127.0.0.1') {
   const state = { next: false, status: undefined, body: '', headers };
   const response = {
     set statusCode(code) { state.status = code; },
     setHeader() {},
     end(body) { state.body = body; },
   };
-  middleware({ method, url, headers }, response, () => { state.next = true; });
+  middleware({ method, url, headers, socket: { remoteAddress } }, response, () => { state.next = true; });
   return state;
 }
 
-test('exchange resume permits same-origin loopback and rejects cross-site or missing origins', () => {
-  const path = `/internal/admin/exchanges/${id}/resume`;
-  for (const host of ['127.0.0.1:5173', 'localhost:4173']) {
-    assert.equal(guard('POST', path, { host, origin: `http://${host}` }).next, true);
-    for (const origin of ['https://attacker.example', 'null', undefined, 'http://localhost:1234']) {
-      const result = guard('POST', path, { host, origin });
-      assert.equal(result.status, 403);
-      assert.equal(result.next, false);
-      assert.equal(JSON.parse(result.body).code, 'INVALID_ORIGIN');
-    }
+test('case review proxies only the original GET routes with its own reader credential', () => {
+  const root = '/internal/matching/operations/exchange-cases';
+  const host = '127.0.0.1:5173';
+  for (const url of [`${root}?page=0&size=25`, `${root}/${id}?auditPage=0`]) {
+    const result = guard('GET', url, { host, origin: `http://${host}`, 'sec-fetch-site': 'same-origin',
+      authorization: 'Bearer browser-provided', 'x-user-id': id, 'x-user-role': 'ADMIN', cookie: 'unrelated=yes',
+      'x-forwarded-for': '127.0.0.1', 'idempotency-key': 'browser-generated' });
+    assert.equal(result.next, true);
+    assert.deepEqual(result.headers, { host, accept: 'application/json', authorization: `Bearer ${caseReaderToken}` });
   }
-  assert.equal(guard('POST', path, { host: 'attacker.example', origin: 'http://attacker.example' }).status, 403);
+  for (const url of [root, `${root}/${id}`, `${root}/${id}/investigations`,
+    `/internal/admin/exchanges/${id}/resume`, `/internal/matching/recovery/batches/${id}/legs/${id}/recovery`]) {
+    assert.equal(guard('POST', url, { host, origin: `http://${host}` }).status, 404);
+  }
+  assert.equal(guard('GET', `${root}/${'-'.repeat(36)}`, { host }).status, 404);
+});
+
+test('case review rejects non-loopback, foreign origins and cross-site browser reads', () => {
+  const path = '/internal/matching/operations/exchange-cases';
+  const host = 'localhost:5173';
+  for (const headers of [
+    { host: 'dashboard.example' }, { host, origin: 'https://outside.example' },
+    { host, origin: 'http://localhost:4173' }, { host, 'sec-fetch-site': 'same-site' }, { host, 'sec-fetch-site': 'cross-site' },
+  ]) {
+    const rejected = guard('GET', path, headers);
+    assert.equal(rejected.status, 403);
+    assert.equal(rejected.headers.authorization, undefined);
+  }
+  assert.equal(guard('GET', path, { host, 'x-forwarded-for': '127.0.0.1' }, '192.0.2.5').status, 403);
+});
+
+test('case reads reject request body framing before attaching the reader credential', () => {
+  const path = '/internal/matching/operations/exchange-cases';
+  const host = '127.0.0.1:5173';
+  for (const headers of [{ 'content-length': '12' }, { 'transfer-encoding': 'chunked' }]) {
+    const rejected = guard('GET', path, { host, ...headers });
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.next, false);
+    assert.equal(rejected.headers.authorization, undefined);
+  }
+  assert.equal(guard('GET', path, { host, 'content-length': '0' }).next, true);
 });
 
 test('deposit and transfer actions require a local origin and use configured identities', () => {

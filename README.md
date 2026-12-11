@@ -268,12 +268,25 @@ development proxy are for trusted local use, not production authentication.
 
 ### Needs Review
 
-Under **Transactions → Needs Review**, search persisted exchanges by user or
-status, or find a specific exchange by ID. Details show the original quoted
-source shortfall, target-currency settlement totals and ordered leg statuses.
-A partially covered quote is listed as partially settled even when every
-quoted leg has settled. Pending work may be resumed using its original
-downstream identifiers; refresh status after an uncertain response. Cases
-marked **Requires Review** cannot be resumed here and need investigation.
-The Matching service's scheduled recovery also processes eligible pending work
-when enabled; the review screen does not depend on browser storage.
+Under **Transactions → Needs Review**, use **Unresolved cases** to find a leg by
+its batch, Settlement transaction or original match ID. The queue shows the
+last recorded evidence. Open a case and refresh its status to read fresh
+evidence, original financial references, exact amounts by currency and
+investigation and recovery history.
+
+Case review is read-only. The detail view distinguishes completed settlement,
+definitive failure, outcomes being checked and pending recovery. Authoritative
+eligibility and confirmed release amounts come from Matching. Authorized
+financial actions continue through the protected Matching recovery command.
+
+**Exchange history** retains lookup by user, status and exchange ID, including
+the original quoted source shortfall, target settlement totals and leg fees.
+Existing links with a status filter open this view.
+
+For private local case review, enable Matching's operations cases and C2
+recovery, then supply the Matching reader's bearer through
+`MATCHING_OPERATIONS_CASES_READER_TOKEN` in the dashboard process or
+`.env.local`. Use a loopback HTTP origin for `MATCHING_API_URL`. Vite forwards
+only the two case read routes from the loopback dashboard. It supplies the
+credential server-side, independently of browser headers. A shared deployment
+requires a trusted admin gateway to authenticate and authorize case reads.
