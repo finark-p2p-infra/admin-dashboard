@@ -7,6 +7,8 @@ import { loadConfigFromFile } from 'vite';
 const path = fileURLToPath(new URL('../vite.config.ts', import.meta.url));
 process.env.DEPOSIT_ADMIN_USER_ID = '00000000-0000-4000-8000-000000000002';
 process.env.TRANSFER_ADMIN_USER_ID = '00000000-0000-4000-8000-000000000003';
+process.env.OFFER_ADMIN_USER_ID = '00000000-0000-4000-8000-000000000004';
+process.env.OFFER_API_URL = 'http://127.0.0.1:48083';
 process.env.MATCHING_API_URL = 'http://127.0.0.1:48084';
 const caseReaderToken = randomBytes(32).toString('hex');
 process.env.MATCHING_OPERATIONS_CASES_READER_TOKEN = caseReaderToken;
@@ -15,6 +17,8 @@ const plugin = loaded.config.plugins.flat().find((item) => item?.name === 'local
 let middleware;
 plugin.configureServer({ middlewares: { use(fn) { middleware = fn; } } });
 const id = '00000000-0000-4000-8000-000000000001';
+const recoveryId = '00000000-0000-4000-8000-000000000005';
+const offerPath = `/api/v1/offers/${id}`;
 
 /** Run the real route guard without binding a network port or reaching Matching. */
 function guard(method, url, headers, remoteAddress = '127.0.0.1') {
@@ -69,6 +73,46 @@ test('case reads reject request body framing before attaching the reader credent
     assert.equal(rejected.headers.authorization, undefined);
   }
   assert.equal(guard('GET', path, { host, 'content-length': '0' }).next, true);
+});
+
+test('Offer recovery forwards the configured operator on only the four supported requests', () => {
+  const host = '127.0.0.1:5173';
+  const key = '00000000-0000-4000-8000-000000000006';
+  for (const [method, path, startsRecovery] of [
+    ['GET', `${offerPath}/inactive-funds`, false],
+    ['GET', `${offerPath}/recoveries/${recoveryId}`, false],
+    ['POST', `${offerPath}/recoveries`, true],
+    ['POST', `${offerPath}/recoveries/${recoveryId}/resume`, false],
+  ]) {
+    const result = guard(method, path, { host, origin: `http://${host}`, 'sec-fetch-site': 'same-origin',
+      'content-length': '0', 'x-admin-user-id': id, 'x-admin-id': id, 'x-user-id': id, 'x-user-role': 'ADMIN',
+      authorization: 'Bearer browser-provided', cookie: 'unrelated=yes', 'idempotency-key': key });
+    assert.equal(result.next, true, path);
+    assert.deepEqual(result.headers, { host, accept: 'application/json',
+      'x-admin-user-id': process.env.OFFER_ADMIN_USER_ID, ...(startsRecovery ? { 'idempotency-key': key } : {}) });
+    assert.equal(guard(method === 'GET' ? 'POST' : 'GET', path, { host, origin: `http://${host}` }).status, 404);
+  }
+  assert.equal(guard('GET', '/api/v1/offers/inactive', { host }).status, 404);
+  assert.equal(guard('GET', `${offerPath}/recoveries/invalid`, { host }).status, 404);
+});
+
+test('Offer recovery requires loopback, same-origin writes, and bodyless requests', () => {
+  const host = 'localhost:5173';
+  const read = `${offerPath}/inactive-funds`;
+  const start = `${offerPath}/recoveries`;
+  assert.equal(guard('GET', read, { host }).next, true);
+  assert.equal(guard('GET', read, { host, 'sec-fetch-site': 'cross-site' }).status, 403);
+  assert.equal(guard('GET', read, { host, 'x-forwarded-for': '127.0.0.1' }, '192.0.2.5').status, 403);
+  assert.equal(guard('POST', start, { host }).status, 403);
+  assert.equal(guard('POST', start, { host, origin: 'https://outside.example' }).status, 403);
+  for (const [method, path] of [['GET', read], ['POST', start]]) {
+    for (const framing of [{ 'content-length': '2' }, { 'transfer-encoding': 'chunked' }]) {
+      const rejected = guard(method, path, { host, origin: `http://${host}`, ...framing });
+      assert.equal(rejected.status, 400);
+      assert.equal(rejected.next, false);
+      assert.equal(rejected.headers['x-admin-user-id'], undefined);
+    }
+  }
 });
 
 test('deposit and transfer actions require a local origin and use configured identities', () => {

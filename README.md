@@ -160,12 +160,13 @@ balance is shown separately. Starting recovery uses the saved request key
 and the service determines the eligible amount. Check a pending operation
 by its ID and resume that operation if Wallet confirmation is still pending.
 
-Recovery calls require `OFFER_INACTIVE_RECOVERY_ENABLED` and the authenticated
-same-origin operator gateway for the `inactive-funds` read and `recoveries`
-read, start and resume routes. The gateway must enforce operator authorization
-and write-origin or CSRF controls on both POST routes. The local Vite allowlist
-continues to serve the existing Offer routes. Shared gateway wiring is tracked
-under [Dashboard #6](https://github.com/finark-p2p-infra/admin-dashboard/issues/6).
+For local recovery, use a loopback `OFFER_API_URL` and set `OFFER_ADMIN_USER_ID`
+to your test operator's UUID. In Offer's local profile, enable
+`OFFER_INACTIVE_RECOVERY_ENABLED` and `OFFER_RECOVERY_LOCAL_OPERATOR_HEADER_ENABLED`
+and set `OFFER_RECOVERY_LOCAL_OPERATOR_ID` to the same UUID. The Vite proxy sets
+`X-Admin-User-Id` for the four recovery requests and requires a same-origin
+request to start or resume recovery. For shared deployments, use an authenticated
+gateway that checks operator permissions and applies origin or CSRF controls to writes.
 
 The **Fees** group includes **Fee configurations** (`/fees`), **Create fee**
 (`/fees/new`), and **Calculation history** (`/fees/history`). The list uses

@@ -20,7 +20,7 @@ const routes = [
 ];
 const caseReaderEnvironment = 'MATCHING_OPERATIONS_CASES_READER_TOKEN';
 const casePath = '/internal/matching/operations/exchange-cases';
-const envKeys = [...routes.map(([key]) => key), caseReaderEnvironment];
+const envKeys = [...routes.map(([key]) => key), caseReaderEnvironment, 'OFFER_ADMIN_USER_ID'];
 
 /**
  * Load the real Vite config with isolated environment files and process overrides.
@@ -130,5 +130,34 @@ test('case read proxy opts in only with a valid credential and a loopback Matchi
       assert.equal(JSON.stringify(server.proxy).includes(token), false);
     }
     assert.equal(JSON.stringify(config.define ?? {}).includes(token), false);
+  });
+});
+
+test('Offer recovery proxy requires a configured operator UUID and a loopback Offer origin', async () => {
+  const operator = 'a0000000-0000-4000-8000-000000000001';
+  const offer = `/api/v1/offers/${operator}`;
+  const recovery = `${offer}/recoveries/${operator}`;
+  for (const variables of [
+    {},
+    { OFFER_ADMIN_USER_ID: 'invalid' },
+    { OFFER_ADMIN_USER_ID: operator, OFFER_API_URL: 'https://service.example' },
+    { OFFER_ADMIN_USER_ID: operator, OFFER_API_URL: 'http://127.0.0.1:8083/unexpected-path' },
+  ]) {
+    await withConfig('development', variables, {}, (config) => {
+      for (const server of [config.server, config.preview]) {
+        assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(`${offer}/inactive-funds`)), false);
+      }
+    });
+  }
+  const origin = 'http://127.0.0.1:49083';
+  await withConfig('development', { OFFER_ADMIN_USER_ID: operator, OFFER_API_URL: origin }, {}, (config) => {
+    for (const server of [config.server, config.preview]) {
+      for (const path of [`${offer}/inactive-funds`, `${offer}/recoveries`, recovery, `${recovery}/resume`]) {
+        assert.equal(target(server.proxy, path).target, origin);
+      }
+      assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(`${offer}/recoveries/invalid`)), false);
+      assert.equal(JSON.stringify(server.proxy).includes(operator), false);
+    }
+    assert.equal(JSON.stringify(config.define ?? {}).includes(operator), false);
   });
 });

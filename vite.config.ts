@@ -1,22 +1,35 @@
 import { defineConfig, loadEnv, type Connect, type Plugin, type ProxyOptions } from 'vite';
 import react from '@vitejs/plugin-react';
-import { isAllowedLocalCaseRead, isAllowedLocalWriteOrigin } from './localProxyOrigin';
+import { isAllowedLoopbackRequest, isAllowedLocalWriteOrigin } from './localProxyOrigin';
 import proxyDefaults from './proxy-defaults.json';
 
-const caseRoute = '^/internal/matching/operations/exchange-cases(?:/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?';
+const uuidSegment = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
+const uuidPattern = new RegExp(`^${uuidSegment}$`);
+const caseRoute = `^/internal/matching/operations/exchange-cases(?:/${uuidSegment})?`;
 const caseReadPath = new RegExp(caseRoute + '$');
 const caseReaderPattern = /^[A-Za-z0-9_-]{32,256}$/;
+const offerRecoveryRoute = `^/api/v1/offers/${uuidSegment}/(?:inactive-funds|recoveries(?:/${uuidSegment}(?:/resume)?)?)`;
+const offerRecoveryPath = new RegExp(offerRecoveryRoute + '$');
 
-/** Attach the local case credential only to an explicitly loopback Matching origin. */
-function caseReaderTarget(value: string): string | null {
+/** Return the loopback HTTP origin to which the proxy may forward a local identity. */
+function loopbackTarget(value: string): string | null {
   const origin = /^(http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?)\/?$/i.exec(value);
   if (!origin || (origin[2] && (Number(origin[2]) < 1 || Number(origin[2]) > 65_535))) return null;
   return origin[1];
 }
 
-/** Permit only the local dashboard's required API methods and routes through the proxy. */
+/** Detect request framing that is incompatible with a bodyless API route. */
+function hasBodyFraming(headers: Record<string, string | undefined>): boolean {
+  const { 'transfer-encoding': transferEncoding, 'content-length': contentLength } = headers;
+  return transferEncoding !== undefined || (contentLength !== undefined && contentLength !== '0');
+}
+
+/**
+ * Permit only the local dashboard's required API routes and attach server-configured identities.
+ * @param offerRecoveryAdminId local operator UUID enabled for a valid loopback Offer origin
+ */
 function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string | undefined, offerAdminUserId: string | undefined,
-  depositAdminId: string | undefined, transferAdminId: string | undefined, caseReaderToken?: string) {
+  depositAdminId: string | undefined, transferAdminId: string | undefined, caseReaderToken?: string, offerRecoveryAdminId?: string) {
   middlewares.use((req, res, next) => {
     // The project does not otherwise need Node's ambient type package.
     const request = req as unknown as {
@@ -26,13 +39,12 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
     if (!path.startsWith('/api/') && !path.startsWith('/internal/')) return next();
     if (caseReadPath.test(path) && request.method === 'GET') {
       const { host, origin, 'sec-fetch-site': fetchSite } = request.headers;
-      if (!isAllowedLocalCaseRead(request.socket?.remoteAddress, host, origin, fetchSite)) {
+      if (!isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, fetchSite)) {
         res.statusCode = 403;
         res.end('Operations case review requires a same-origin loopback request.');
         return;
       }
-      const { 'transfer-encoding': transferEncoding, 'content-length': contentLength } = request.headers;
-      if (transferEncoding !== undefined || (contentLength !== undefined && contentLength !== '0')) {
+      if (hasBodyFraming(request.headers)) {
         res.statusCode = 400;
         res.setHeader('Connection', 'close');
         res.end('Operations case reads require an empty request body.');
@@ -49,6 +61,36 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       }
       request.headers.accept = 'application/json';
       request.headers.authorization = `Bearer ${caseReaderToken}`;
+      return next();
+    }
+    const startOfferRecovery = path.endsWith('/recoveries');
+    const writeOfferRecovery = startOfferRecovery || path.endsWith('/resume');
+    if (offerRecoveryPath.test(path) && request.method === (writeOfferRecovery ? 'POST' : 'GET')) {
+      const { host, origin, 'sec-fetch-site': fetchSite, 'idempotency-key': recoveryKey } = request.headers;
+      if (!isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, fetchSite)
+          || (writeOfferRecovery && !isAllowedLocalWriteOrigin(origin, host))) {
+        res.statusCode = 403;
+        res.end('Offer recovery requires a same-origin loopback request.');
+        return;
+      }
+      if (hasBodyFraming(request.headers)) {
+        res.statusCode = 400;
+        res.setHeader('Connection', 'close');
+        res.end('Offer recovery requires an empty request body.');
+        return;
+      }
+      if (!offerRecoveryAdminId) {
+        res.statusCode = 503;
+        res.end('Set a valid OFFER_ADMIN_USER_ID and a loopback OFFER_API_URL for local Offer recovery.');
+        return;
+      }
+      // Derive the local operator identity on the proxy, independently of browser headers.
+      for (const header of Object.keys(request.headers)) {
+        if (header !== 'host') delete request.headers[header];
+      }
+      request.headers.accept = 'application/json';
+      request.headers['x-admin-user-id'] = offerRecoveryAdminId;
+      if (startOfferRecovery && typeof recoveryKey === 'string') request.headers['idempotency-key'] = recoveryKey;
       return next();
     }
     const routes: Array<[RegExp, string]> = [
@@ -183,9 +225,12 @@ export default defineConfig(({ mode }) => {
   const settlement = env.SETTLEMENT_API_URL || proxyDefaults.SETTLEMENT_API_URL;
   const deposit = env.DEPOSIT_API_URL || proxyDefaults.DEPOSIT_API_URL;
   const transfer = env.TRANSFER_API_URL || proxyDefaults.TRANSFER_API_URL;
-  const caseTarget = caseReaderTarget(matching);
+  const caseTarget = loopbackTarget(matching);
   const caseReaderToken = caseTarget && caseReaderPattern.test(env.MATCHING_OPERATIONS_CASES_READER_TOKEN ?? '')
     ? env.MATCHING_OPERATIONS_CASES_READER_TOKEN : undefined;
+  const offerRecoveryTarget = loopbackTarget(offer);
+  const offerRecoveryAdminId = offerRecoveryTarget && uuidPattern.test(env.OFFER_ADMIN_USER_ID ?? '')
+    ? env.OFFER_ADMIN_USER_ID : undefined;
   const proxy: Record<string, string | ProxyOptions> = {
     '^/api/v1/deposits(?:\\?.*)?$': deposit,
     '^/api/v1/admin/deposits(?:/[0-9a-fA-F-]{36}(?:/(?:approve|reject|wallet-credit/retry))?)?(?:\\?.*)?$': deposit,
@@ -203,12 +248,15 @@ export default defineConfig(({ mode }) => {
     '^/internal/wallets/users/[0-9a-fA-F-]{36}(?:/availability|/ledger)?(?:\\?.*)?$': wallet,
   };
   if (caseTarget && caseReaderToken) proxy[caseRoute + '(?:\\?.*)?$'] = { target: caseTarget, changeOrigin: true };
+  if (offerRecoveryTarget && offerRecoveryAdminId) {
+    proxy[offerRecoveryRoute + '(?:\\?.*)?$'] = { target: offerRecoveryTarget, changeOrigin: true };
+  }
   const localApiRoutes: Plugin = {
     name: 'local-api-routes',
     configureServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID,
-      env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, caseReaderToken),
+      env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, caseReaderToken, offerRecoveryAdminId),
     configurePreviewServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID,
-      env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, caseReaderToken),
+      env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, caseReaderToken, offerRecoveryAdminId),
   };
 
   return {
