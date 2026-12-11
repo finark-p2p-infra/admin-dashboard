@@ -168,13 +168,14 @@ const recoveryOffer = {
 };
 const recoveryId = '086dd07c-39e1-4378-bd4d-8e33e93121cb';
 const recoveryKey = 'b8305a38-3721-4299-b758-ee0ef2731747';
+const reference = 'offer-recovery-test-reference';
 const recoveryPath = `/api/v1/offers/${recoveryOffer.offerId}/recoveries`;
 
 /** Create a service-shaped recovery result with exact number tokens. */
-function recoveryResponse(status, amount, timestamp = null, httpStatus = 200) {
+function recoveryResponse(status, amount, timestamp = null, httpStatus = 200, failureReference = null) {
   return new Response(`{"offerId":"${recoveryOffer.offerId}","recoveryId":"${recoveryId}","currency":"CAD",
-    "status":"${status}","amount":${amount},"createdAt":"2026-12-10T15:00:00Z","confirmedAt":${JSON.stringify(timestamp)}}`,
-  { status: httpStatus });
+    "status":"${status}","amount":${amount},"createdAt":"2026-12-10T15:00:00Z","confirmedAt":${JSON.stringify(timestamp)},
+    "failureReference":${JSON.stringify(failureReference)}}`, { status: httpStatus, headers: { 'X-Correlation-Id': reference } });
 }
 
 test('inactive recovery data preserves exact accounting and checks ownership and currency', async () => {
@@ -183,7 +184,8 @@ test('inactive recovery data preserves exact accounting and checks ownership and
     "confirmedRecoveredAmount":0.0000,"unavailableClaimedAmount":40.0000,"pendingRecoveryId":"${recoveryId}","requiresReview":false}`;
   globalThis.fetch = async (url, init) => {
     assert.equal(url, `/api/v1/offers/${recoveryOffer.offerId}/inactive-funds`);
-    assert.deepEqual(init, { credentials: 'same-origin' });
+    assert.equal(init.credentials, 'same-origin');
+    assert.match(init.headers.get('X-Correlation-Id'), /^[\da-f-]{36}$/i);
     return new Response(contents);
   };
   const result = await api.getInactiveOfferFunds(recoveryOffer);
@@ -191,8 +193,20 @@ test('inactive recovery data preserves exact accounting and checks ownership and
   assert.equal(result.confirmedRecoveredAmount, '0.0000');
   assert.equal(result.unavailableClaimedAmount, '40.0000');
   assert.equal(result.pendingRecoveryId, recoveryId);
+  assert.equal(result.canAttemptRecovery, false);
+
+  // Older reservations are authorized for a live eligibility check, even when no amount is known yet.
+  const provisional = contents.replace('"EXPIRED"', '"CANCELLED"').replace('12345678901234.1233', '0.0000')
+    .replace(`"${recoveryId}","requiresReview":false`, 'null,"requiresReview":true,"canAttemptRecovery":true');
+  globalThis.fetch = async () => new Response(provisional);
+  const provisionalFunds = await api.getInactiveOfferFunds(recoveryOffer);
+  assert.equal(provisionalFunds.canAttemptRecovery, true);
+  assert.equal(provisionalFunds.recoverableAmount, '0.0000');
+  assert.equal(provisionalFunds.requiresReview, true);
+
   for (const body of [contents.replace('"CAD"', '"NGN"'), contents.replace(recoveryOffer.userId, recoveryId),
-    contents.replace('"EXPIRED"', '"OPEN"'), contents.replace('12345678901234.1233', '-1')]) {
+    contents.replace('"EXPIRED"', '"OPEN"'), contents.replace('12345678901234.1233', '-1'),
+    provisional.replace('"canAttemptRecovery":true', '"canAttemptRecovery":"true"')]) {
     globalThis.fetch = async () => new Response(body);
     await assert.rejects(api.getInactiveOfferFunds(recoveryOffer), /invalid recovery details/);
   }
@@ -212,14 +226,18 @@ test('recovery replays the same key, checks status via GET, and resumes the exac
   const confirmed = await api.resumeOfferRecovery(recoveryOffer, pending.recoveryId);
   assert.equal(pending.status, 'PENDING');
   assert.equal(pending.confirmedAt, null);
+  assert.equal(pending.correlationId, reference);
   assert.equal(read.amount, '12345678901234.1234');
   assert.equal(confirmed.status, 'CONFIRMED');
   assert.equal(confirmed.amount, pending.amount);
-  assert.deepEqual(requests, [
-    { url: recoveryPath, init: { method: 'POST', credentials: 'same-origin', headers: { 'Idempotency-Key': recoveryKey } } },
-    { url: recoveryPath, init: { method: 'POST', credentials: 'same-origin', headers: { 'Idempotency-Key': recoveryKey } } },
-    { url: `${recoveryPath}/${recoveryId}`, init: { credentials: 'same-origin' } },
-    { url: `${recoveryPath}/${recoveryId}/resume`, init: { method: 'POST', credentials: 'same-origin' } },
+  const traces = requests.map(({ init }) => init.headers.get('X-Correlation-Id'));
+  assert.equal(new Set(traces).size, requests.length);
+  for (const trace of traces) assert.match(trace, /^[\da-f-]{36}$/i);
+  assert.deepEqual(requests.map(({ url, init }) => [url, init.method, init.credentials, init.headers.get('Idempotency-Key')]), [
+    [recoveryPath, 'POST', 'same-origin', recoveryKey],
+    [recoveryPath, 'POST', 'same-origin', recoveryKey],
+    [`${recoveryPath}/${recoveryId}`, undefined, 'same-origin', null],
+    [`${recoveryPath}/${recoveryId}/resume`, 'POST', 'same-origin', null],
   ]);
 });
 
@@ -240,4 +258,38 @@ test('absent or contradictory recovery receipts cannot mark a payment as confirm
   await assert.rejects(api.getOfferRecovery(recoveryOffer, recoveryKey), /invalid recovery result/);
   globalThis.fetch = async () => recoveryResponse('NO_FUNDS', '0.0000');
   assert.equal((await api.startOfferRecovery(recoveryOffer, recoveryKey)).status, 'NO_FUNDS');
+});
+
+test('a definitive failed recovery retains the persisted reference and never reports a release', async () => {
+  const failureReference = 'original-failed-wallet-attempt';
+  globalThis.fetch = async () => recoveryResponse('FAILED', '34.0000', null, 200, failureReference);
+  for (const result of [await api.startOfferRecovery(recoveryOffer, recoveryKey), await api.getOfferRecovery(recoveryOffer, recoveryId)]) {
+    assert.equal(result.status, 'FAILED');
+    assert.equal(result.failureReference, failureReference);
+    assert.equal(result.correlationId, reference);
+    assert.equal(result.confirmedAt, null);
+  }
+  for (const result of [recoveryResponse('FAILED', '0', null, 200, failureReference), recoveryResponse('FAILED', '34'),
+    recoveryResponse('FAILED', '34', '2026-12-10T15:00:02Z', 200, failureReference),
+    recoveryResponse('FAILED', '34', null, 200, 'invalid,reference')]) {
+    globalThis.fetch = async () => result;
+    await assert.rejects(api.resumeOfferRecovery(recoveryOffer, recoveryId), (error) =>
+      api.uncertainOutcome(error) && error.correlationId === reference);
+  }
+});
+
+test('recovery failures report the accepted reference or the original reference if the proxy supplied no valid one', async () => {
+  for (const [status, errorCode] of [[409, 'OFFER_RECOVERY_REVIEW_REQUIRED'], [503, 'OFFER_RECOVERY_CHECK_UNAVAILABLE']]) {
+    globalThis.fetch = async () => new Response(JSON.stringify({ errorCode }), { status, headers: { 'X-Correlation-Id': reference } });
+    await assert.rejects(api.startOfferRecovery(recoveryOffer, recoveryKey), (error) =>
+      api.recoveryStartRejected(error) && error.correlationId === reference);
+  }
+
+  let sentReference;
+  globalThis.fetch = async (url, init) => {
+    sentReference = init.headers.get('X-Correlation-Id');
+    return new Response('Gateway unavailable', { status: 503, headers: { 'X-Correlation-Id': 'invalid,reference' } });
+  };
+  await assert.rejects(api.getOfferRecovery(recoveryOffer, recoveryId), (error) =>
+    !api.recoveryStartRejected(error) && api.uncertainOutcome(error) && error.correlationId === sentReference);
 });

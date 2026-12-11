@@ -162,8 +162,7 @@ by its ID and resume that operation if Wallet confirmation is still pending.
 
 For local recovery, use a loopback `OFFER_API_URL` and set `OFFER_ADMIN_USER_ID`
 to your test operator's UUID. In Offer's local profile, enable
-`OFFER_INACTIVE_RECOVERY_ENABLED` and `OFFER_RECOVERY_LOCAL_OPERATOR_HEADER_ENABLED`
-and set `OFFER_RECOVERY_LOCAL_OPERATOR_ID` to the same UUID. The Vite proxy sets
+`OFFER_INACTIVE_RECOVERY_ENABLED`. The Vite proxy sets
 `X-Admin-User-Id` for the four recovery requests and requires a same-origin
 request to start or resume recovery. For shared deployments, use an authenticated
 gateway that checks operator permissions and applies origin or CSRF controls to writes.
@@ -271,11 +270,11 @@ development proxy are for trusted local use, not production authentication.
 
 Under **Transactions → Needs Review**, use **Unresolved cases** to find a leg by
 its batch, Settlement transaction or original match ID. The queue shows the
-last recorded evidence. Open a case and refresh its status to read fresh
-evidence, original financial references, exact amounts by currency and
-investigation and recovery history.
+last recorded evidence. Open a case to see its hold reason, original financial
+references, exact amounts by currency, and investigation and recovery history.
+Refresh the case to retrieve the current details.
 
-Case review is read-only. The detail view distinguishes completed settlement,
+The dashboard displays case review details. The detail view distinguishes completed settlement,
 definitive failure, outcomes being checked and pending recovery. Authoritative
 eligibility and confirmed release amounts come from Matching. Authorized
 financial actions continue through the protected Matching recovery command.
@@ -284,10 +283,13 @@ financial actions continue through the protected Matching recovery command.
 the original quoted source shortfall, target settlement totals and leg fees.
 Existing links with a status filter open this view.
 
-For private local case review, enable Matching's operations cases and C2
-recovery, then supply the Matching reader's bearer through
-`MATCHING_OPERATIONS_CASES_READER_TOKEN` in the dashboard process or
-`.env.local`. Use a loopback HTTP origin for `MATCHING_API_URL`. Vite forwards
-only the two case read routes from the loopback dashboard. It supplies the
-credential server-side, independently of browser headers. A shared deployment
-requires a trusted admin gateway to authenticate and authorize case reads.
+For private local case review, start Matching with the `local` Spring profile,
+`MATCHING_OPERATIONS_CASES_ENABLED=true`, and a loopback HTTP listener. Set
+`MATCHING_API_URL` to that loopback origin and set
+`MATCHING_OPERATIONS_CASES_READER_ID` to a UUID in the dashboard process or
+`.env.local`. Vite supplies that ID as `X-Admin-User-Id` for the two case read
+routes. Hold reasons and case history come from Matching's stored records and
+are available with recovery disabled. To add an investigation locally, call
+Matching's `POST /internal/matching/operations/exchange-cases/{matchId}/investigations`
+with `X-Admin-User-Id`. A shared deployment requires a trusted
+admin gateway to authenticate and authorize case reads.

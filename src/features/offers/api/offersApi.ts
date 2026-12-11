@@ -42,6 +42,7 @@ export interface InactiveOfferFunds {
   unavailableClaimedAmount: string;
   pendingRecoveryId: string | null;
   requiresReview: boolean;
+  canAttemptRecovery: boolean;
 }
 
 /** Original, immutable financial terms and current status of an Offer recovery. */
@@ -50,18 +51,28 @@ export interface OfferFundRecovery {
   offerId: string;
   currency: string;
   amount: string;
-  status: 'PENDING' | 'CONFIRMED' | 'NO_FUNDS';
+  status: 'PENDING' | 'CONFIRMED' | 'NO_FUNDS' | 'FAILED';
   createdAt: string;
   confirmedAt: string | null;
+  failureReference: string | null;
+  correlationId?: string;
 }
 
 type RecoveryOffer = Pick<Offer, 'offerId' | 'userId' | 'fromCurrency'>;
+type OfferHttpResponse = { body: unknown; status: number; correlationId?: string };
+const correlationHeader = 'X-Correlation-Id';
 
 export class OfferApiError extends Error {
-  /** Preserve HTTP and field details so the UI can explain rejection and reconcile uncertain writes. */
-  constructor(message: string, public status?: number, public code?: string, public validationErrors?: Record<string, string>) {
+  /** Preserve error details and a validated trace reference for diagnosis and reconciliation. */
+  constructor(message: string, public status?: number, public code?: string,
+              public validationErrors?: Record<string, string>, public correlationId?: string) {
     super(message);
   }
+}
+
+/** Accept only IDs that can safely be copied from the UI into a log search. */
+function isCorrelationId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(value);
 }
 
 /** Quote JSON number tokens outside strings, preserving arbitrary-precision service amounts. */
@@ -96,23 +107,33 @@ async function request(url: string, init?: RequestInit): Promise<unknown> {
   return (await requestWithStatus(url, init)).body;
 }
 
-/** Retain the successful HTTP status for operations with both HTTP and financial outcomes. */
-async function requestWithStatus(url: string, init?: RequestInit): Promise<{ body: unknown; status: number }> {
+/** Retain HTTP status and resolve the reference for a traced request even if its response is unreadable. */
+async function requestWithStatus(url: string, init?: RequestInit, requestId?: string): Promise<OfferHttpResponse> {
   let response: Response;
   try { response = await fetch(url, init); }
-  catch { throw new OfferApiError('The Offer service could not be reached. The request outcome may be unknown.'); }
+  catch {
+    if (requestId) console.warn('Offer recovery transport failure', { correlationId: requestId });
+    throw new OfferApiError('The Offer service could not be reached. The request outcome may be unknown.',
+      undefined, undefined, undefined, requestId);
+  }
+  const responseId = requestId ? response.headers.get(correlationHeader) : null;
+  const correlationId = isCorrelationId(responseId) ? responseId : requestId;
   let body: unknown;
   try { body = parseLosslessJson(await response.text()); }
   catch {
-    if (!response.ok) throw new OfferApiError(`Offer service request failed (${response.status}).`, response.status);
-    throw new OfferApiError('The Offer service returned an unreadable response. The request outcome may be unknown.');
+    if (!response.ok) {
+      throw new OfferApiError(`Offer service request failed (${response.status}).`, response.status,
+        undefined, undefined, correlationId);
+    }
+    throw new OfferApiError('The Offer service returned an unreadable response. The request outcome may be unknown.',
+      undefined, undefined, undefined, correlationId);
   }
   if (!response.ok) {
     const error = body as { message?: string; code?: string; errorCode?: string; validationErrors?: Record<string, string> } | null;
     throw new OfferApiError(error?.message || `Offer service request failed (${response.status}).`, response.status,
-      error?.errorCode || error?.code, error?.validationErrors);
+      error?.errorCode || error?.code, error?.validationErrors, correlationId);
   }
-  return { body, status: response.status };
+  return { body, status: response.status, correlationId };
 }
 
 /** Classify a write response that may require reconciliation before any new request. */
@@ -121,6 +142,13 @@ export function uncertainOutcome(error: unknown): boolean {
   // A cancellation replay may return 409 even though the first request succeeded.
   return !(error instanceof OfferApiError) || error.status === undefined || error.status >= 500
     || error.status === 408 || error.status === 409 || error.status === 429;
+}
+
+/** Identify Offer's definitive pre-dispatch rejections for a recovery start request. */
+export function recoveryStartRejected(error: unknown): boolean {
+  return error instanceof OfferApiError
+    && ((error.status === 409 && error.code === 'OFFER_RECOVERY_REVIEW_REQUIRED')
+      || (error.status === 503 && error.code === 'OFFER_RECOVERY_CHECK_UNAVAILABLE'));
 }
 
 const offerStatuses: OfferStatus[] = ['OPEN', 'PARTIALLY_FILLED', 'FULLY_FILLED', 'EXPIRED', 'CANCELLED'];
@@ -293,56 +321,71 @@ function existingRecoveryPath(offer: RecoveryOffer, recoveryId: string): string 
   return `${offerRecoveryBase(offer)}/recoveries/${encodeURIComponent(recoveryId)}`;
 }
 
+/** Give each recovery request its own reference while preserving the original key on a replay. */
+function recoveryRequest(url: string, init?: RequestInit): Promise<OfferHttpResponse> {
+  const requestId = crypto.randomUUID();
+  const headers = new Headers(init?.headers);
+  headers.set(correlationHeader, requestId);
+  return requestWithStatus(url, { credentials: 'same-origin', ...init, headers }, requestId);
+}
+
 /** Read authoritative offer accounting through the same-origin operator gateway. */
 export async function getInactiveOfferFunds(offer: RecoveryOffer): Promise<InactiveOfferFunds> {
-  const value = await request(`${offerRecoveryBase(offer)}/inactive-funds`, { credentials: 'same-origin' });
-  const funds = value as Record<string, unknown> | null;
+  const response = await recoveryRequest(`${offerRecoveryBase(offer)}/inactive-funds`);
+  const funds = response.body as Record<string, unknown> | null;
   if (!funds || funds.offerId !== offer.offerId || funds.userId !== offer.userId || funds.currency !== offer.fromCurrency
       || (funds.offerStatus !== 'CANCELLED' && funds.offerStatus !== 'EXPIRED' && funds.offerStatus !== 'FULLY_FILLED')
       || !isNonnegativeDecimal(funds.remainingUnmatchedAmount) || !isNonnegativeDecimal(funds.recoverableAmount)
       || !isNonnegativeDecimal(funds.confirmedRecoveredAmount) || !isNonnegativeDecimal(funds.unavailableClaimedAmount)
       || typeof funds.requiresReview !== 'boolean'
+      || (funds.canAttemptRecovery !== undefined && typeof funds.canAttemptRecovery !== 'boolean')
       || (funds.pendingRecoveryId !== null && (typeof funds.pendingRecoveryId !== 'string' || !uuidPattern.test(funds.pendingRecoveryId)))) {
-    throw new OfferApiError('The Offer service returned invalid recovery details.');
+    throw new OfferApiError('The Offer service returned invalid recovery details.',
+      undefined, undefined, undefined, response.correlationId);
   }
-  return funds as unknown as InactiveOfferFunds;
+  return { ...funds, canAttemptRecovery: funds.canAttemptRecovery === true } as unknown as InactiveOfferFunds;
 }
 
 /** Retain the exact amount and distinguish a terminal backend result from an unresolved write. */
-function mapRecovery(response: { body: unknown; status: number }, offer: RecoveryOffer,
+function mapRecovery(response: OfferHttpResponse, offer: RecoveryOffer,
                     method: 'GET' | 'POST', expectedId?: string): OfferFundRecovery {
   const result = response.body as Record<string, unknown> | null;
+  const failed = result?.status === 'FAILED';
   if (!result || result.offerId !== offer.offerId || result.currency !== offer.fromCurrency
       || typeof result.recoveryId !== 'string' || !uuidPattern.test(result.recoveryId)
       || (expectedId !== undefined && result.recoveryId !== expectedId)
       || !isOffsetTimestamp(result.createdAt) || !isNonnegativeDecimal(result.amount)
-      || (result.status !== 'PENDING' && result.status !== 'CONFIRMED' && result.status !== 'NO_FUNDS')
+      || (!failed && result.status !== 'PENDING' && result.status !== 'CONFIRMED' && result.status !== 'NO_FUNDS')
       || (result.status === 'NO_FUNDS' ? isPositiveDecimal(result.amount) : !isPositiveDecimal(result.amount))
       || (result.status === 'CONFIRMED' ? !isOffsetTimestamp(result.confirmedAt) : result.confirmedAt !== null)
+      || (failed ? !isCorrelationId(result.failureReference) : result.failureReference != null)
       || response.status !== (method === 'POST' && result.status === 'PENDING' ? 202 : 200)) {
-    throw new OfferApiError('The Offer service returned an invalid recovery result.');
+    throw new OfferApiError('The Offer service returned an invalid recovery result.',
+      undefined, undefined, undefined, response.correlationId);
   }
-  return result as unknown as OfferFundRecovery;
+  return {
+    ...result,
+    failureReference: result.failureReference ?? null,
+    correlationId: response.correlationId,
+  } as unknown as OfferFundRecovery;
 }
 
 /** Starts or replays all-eligible recovery using the exact original key and no caller-supplied amount. */
 export async function startOfferRecovery(offer: RecoveryOffer, key: string): Promise<OfferFundRecovery> {
   if (!uuidPattern.test(key)) throw new OfferApiError('The recovery request ID is invalid.', 400);
-  const value = await requestWithStatus(`${offerRecoveryBase(offer)}/recoveries`, { method: 'POST', credentials: 'same-origin',
+  const value = await recoveryRequest(`${offerRecoveryBase(offer)}/recoveries`, { method: 'POST',
     headers: { 'Idempotency-Key': key } });
   return mapRecovery(value, offer, 'POST');
 }
 
 /** Reads one existing operation without starting or retrying Wallet work. */
 export async function getOfferRecovery(offer: RecoveryOffer, recoveryId: string): Promise<OfferFundRecovery> {
-  const value = await requestWithStatus(existingRecoveryPath(offer, recoveryId), { credentials: 'same-origin' });
+  const value = await recoveryRequest(existingRecoveryPath(offer, recoveryId));
   return mapRecovery(value, offer, 'GET', recoveryId);
 }
 
 /** Resumes the backend's original financial operation under the authenticated gateway identity. */
 export async function resumeOfferRecovery(offer: RecoveryOffer, recoveryId: string): Promise<OfferFundRecovery> {
-  const value = await requestWithStatus(`${existingRecoveryPath(offer, recoveryId)}/resume`, {
-    method: 'POST', credentials: 'same-origin',
-  });
+  const value = await recoveryRequest(`${existingRecoveryPath(offer, recoveryId)}/resume`, { method: 'POST' });
   return mapRecovery(value, offer, 'POST', recoveryId);
 }

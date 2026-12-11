@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { loadConfigFromFile } from 'vite';
 
@@ -10,8 +10,8 @@ process.env.TRANSFER_ADMIN_USER_ID = '00000000-0000-4000-8000-000000000003';
 process.env.OFFER_ADMIN_USER_ID = '00000000-0000-4000-8000-000000000004';
 process.env.OFFER_API_URL = 'http://127.0.0.1:48083';
 process.env.MATCHING_API_URL = 'http://127.0.0.1:48084';
-const caseReaderToken = randomBytes(32).toString('hex');
-process.env.MATCHING_OPERATIONS_CASES_READER_TOKEN = caseReaderToken;
+const caseReaderId = '00000000-0000-4000-8000-000000000008';
+process.env.MATCHING_OPERATIONS_CASES_READER_ID = caseReaderId;
 const loaded = await loadConfigFromFile({ command: 'serve', mode: 'test' }, path);
 const plugin = loaded.config.plugins.flat().find((item) => item?.name === 'local-api-routes');
 let middleware;
@@ -20,27 +20,33 @@ const id = '00000000-0000-4000-8000-000000000001';
 const recoveryId = '00000000-0000-4000-8000-000000000005';
 const offerPath = `/api/v1/offers/${id}`;
 
-/** Run the real route guard without binding a network port or reaching Matching. */
+/** Run the real route guard without binding a port, capturing forwarded and returned headers. */
 function guard(method, url, headers, remoteAddress = '127.0.0.1') {
-  const state = { next: false, status: undefined, body: '', headers };
-  const response = {
-    set statusCode(code) { state.status = code; },
-    setHeader() {},
-    end(body) { state.body = body; },
-  };
+  const state = { next: false, status: undefined, body: '', headers, responseHeaders: {} };
+  const response = Object.assign(new EventEmitter(), {
+    setHeader(name, value) { state.responseHeaders[name.toLowerCase()] = value; },
+    end(body) {
+      state.body = body;
+      this.emit('finish');
+    },
+  });
+  Object.defineProperty(response, 'statusCode', {
+    get() { return state.status; },
+    set(code) { state.status = code; },
+  });
   middleware({ method, url, headers, socket: { remoteAddress } }, response, () => { state.next = true; });
   return state;
 }
 
-test('case review proxies only the original GET routes with its own reader credential', () => {
+test('case review proxies only the original GET routes with its configured reader ID', () => {
   const root = '/internal/matching/operations/exchange-cases';
   const host = '127.0.0.1:5173';
   for (const url of [`${root}?page=0&size=25`, `${root}/${id}?auditPage=0`]) {
     const result = guard('GET', url, { host, origin: `http://${host}`, 'sec-fetch-site': 'same-origin',
-      authorization: 'Bearer browser-provided', 'x-user-id': id, 'x-user-role': 'ADMIN', cookie: 'unrelated=yes',
+      authorization: 'Bearer browser-provided', 'x-admin-user-id': id, 'x-user-id': id, 'x-user-role': 'ADMIN', cookie: 'unrelated=yes',
       'x-forwarded-for': '127.0.0.1', 'idempotency-key': 'browser-generated' });
     assert.equal(result.next, true);
-    assert.deepEqual(result.headers, { host, accept: 'application/json', authorization: `Bearer ${caseReaderToken}` });
+    assert.deepEqual(result.headers, { host, accept: 'application/json', 'x-admin-user-id': caseReaderId });
   }
   for (const url of [root, `${root}/${id}`, `${root}/${id}/investigations`,
     `/internal/admin/exchanges/${id}/resume`, `/internal/matching/recovery/batches/${id}/legs/${id}/recovery`]) {
@@ -58,19 +64,19 @@ test('case review rejects non-loopback, foreign origins and cross-site browser r
   ]) {
     const rejected = guard('GET', path, headers);
     assert.equal(rejected.status, 403);
-    assert.equal(rejected.headers.authorization, undefined);
+    assert.equal(rejected.headers['x-admin-user-id'], undefined);
   }
   assert.equal(guard('GET', path, { host, 'x-forwarded-for': '127.0.0.1' }, '192.0.2.5').status, 403);
 });
 
-test('case reads reject request body framing before attaching the reader credential', () => {
+test('case reads reject request body framing before attaching the reader ID', () => {
   const path = '/internal/matching/operations/exchange-cases';
   const host = '127.0.0.1:5173';
   for (const headers of [{ 'content-length': '12' }, { 'transfer-encoding': 'chunked' }]) {
     const rejected = guard('GET', path, { host, ...headers });
     assert.equal(rejected.status, 400);
     assert.equal(rejected.next, false);
-    assert.equal(rejected.headers.authorization, undefined);
+    assert.equal(rejected.headers['x-admin-user-id'], undefined);
   }
   assert.equal(guard('GET', path, { host, 'content-length': '0' }).next, true);
 });
@@ -78,6 +84,7 @@ test('case reads reject request body framing before attaching the reader credent
 test('Offer recovery forwards the configured operator on only the four supported requests', () => {
   const host = '127.0.0.1:5173';
   const key = '00000000-0000-4000-8000-000000000006';
+  const reference = '00000000-0000-4000-8000-000000000009';
   for (const [method, path, startsRecovery] of [
     ['GET', `${offerPath}/inactive-funds`, false],
     ['GET', `${offerPath}/recoveries/${recoveryId}`, false],
@@ -86,14 +93,26 @@ test('Offer recovery forwards the configured operator on only the four supported
   ]) {
     const result = guard(method, path, { host, origin: `http://${host}`, 'sec-fetch-site': 'same-origin',
       'content-length': '0', 'x-admin-user-id': id, 'x-admin-id': id, 'x-user-id': id, 'x-user-role': 'ADMIN',
-      authorization: 'Bearer browser-provided', cookie: 'unrelated=yes', 'idempotency-key': key });
+      authorization: 'Bearer browser-provided', cookie: 'unrelated=yes', 'idempotency-key': key, 'x-correlation-id': reference });
     assert.equal(result.next, true, path);
     assert.deepEqual(result.headers, { host, accept: 'application/json',
-      'x-admin-user-id': process.env.OFFER_ADMIN_USER_ID, ...(startsRecovery ? { 'idempotency-key': key } : {}) });
+      'x-admin-user-id': process.env.OFFER_ADMIN_USER_ID, 'x-correlation-id': reference,
+      ...(startsRecovery ? { 'idempotency-key': key } : {}) });
     assert.equal(guard(method === 'GET' ? 'POST' : 'GET', path, { host, origin: `http://${host}` }).status, 404);
   }
   assert.equal(guard('GET', '/api/v1/offers/inactive', { host }).status, 404);
   assert.equal(guard('GET', `${offerPath}/recoveries/invalid`, { host }).status, 404);
+});
+
+test('Offer proxy rejections return and log the same safe correlation reference', (t) => {
+  const warning = t.mock.method(console, 'warn', () => {});
+  const rejected = guard('POST', `${offerPath}/recoveries`, {
+    host: '127.0.0.1:5173', 'x-correlation-id': 'invalid reference',
+  });
+  assert.equal(rejected.status, 403);
+  const reference = rejected.responseHeaders['x-correlation-id'];
+  assert.match(reference, /^[0-9a-f-]{36}$/);
+  assert.equal(warning.mock.calls[0].arguments[1].correlationId, reference);
 });
 
 test('Offer recovery requires loopback, same-origin writes, and bodyless requests', () => {

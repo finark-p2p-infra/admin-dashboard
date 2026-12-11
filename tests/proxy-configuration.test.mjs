@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,7 +17,7 @@ const routes = [
   ['DEPOSIT_API_URL', '/api/v1/admin/deposits', 'http://127.0.0.1:8082'],
   ['TRANSFER_API_URL', '/api/v1/admin/transfers', 'http://127.0.0.1:8087'],
 ];
-const caseReaderEnvironment = 'MATCHING_OPERATIONS_CASES_READER_TOKEN';
+const caseReaderEnvironment = 'MATCHING_OPERATIONS_CASES_READER_ID';
 const casePath = '/internal/matching/operations/exchange-cases';
 const envKeys = [...routes.map(([key]) => key), caseReaderEnvironment, 'OFFER_ADMIN_USER_ID'];
 
@@ -107,13 +106,13 @@ test('Vite env precedence and empty override fallback remain unchanged', async (
   });
 });
 
-test('case read proxy opts in only with a valid credential and a loopback Matching origin', async () => {
-  const token = randomBytes(32).toString('hex');
+test('case read proxy requires a configured reader UUID and a loopback Matching origin', async () => {
+  const readerId = 'a0000000-0000-4000-8000-000000000002';
   for (const variables of [
     {},
     { [caseReaderEnvironment]: 'invalid' },
-    { [caseReaderEnvironment]: token, MATCHING_API_URL: 'https://service.example' },
-    { [caseReaderEnvironment]: token, MATCHING_API_URL: 'http://127.0.0.1:8084/unexpected-path' },
+    { [caseReaderEnvironment]: readerId, MATCHING_API_URL: 'https://service.example' },
+    { [caseReaderEnvironment]: readerId, MATCHING_API_URL: 'http://127.0.0.1:8084/unexpected-path' },
   ]) {
     await withConfig('development', variables, {}, (config) => {
       for (const server of [config.server, config.preview]) {
@@ -122,14 +121,14 @@ test('case read proxy opts in only with a valid credential and a loopback Matchi
     });
   }
   const origin = 'http://127.0.0.1:49100';
-  await withConfig('development', { [caseReaderEnvironment]: token, MATCHING_API_URL: origin }, {}, (config) => {
+  await withConfig('development', { [caseReaderEnvironment]: readerId, MATCHING_API_URL: origin }, {}, (config) => {
     for (const server of [config.server, config.preview]) {
       assert.equal(target(server.proxy, `${casePath}?page=0`).target, origin);
       assert.equal(target(server.proxy, `${casePath}/a0000000-0000-4000-8000-000000000001?auditPage=0`).target, origin);
       assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(`${casePath}/invalid`)), false);
-      assert.equal(JSON.stringify(server.proxy).includes(token), false);
+      assert.equal(JSON.stringify(server.proxy).includes(readerId), false);
     }
-    assert.equal(JSON.stringify(config.define ?? {}).includes(token), false);
+    assert.equal(JSON.stringify(config.define ?? {}).includes(readerId), false);
   });
 });
 

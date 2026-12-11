@@ -7,12 +7,13 @@ import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { getAvailability } from '../../users-wallets/api/usersApi';
 import {
   getInactiveOfferFunds, getOfferRecovery, isNonnegativeDecimal, isPositiveDecimal, OfferApiError,
-  resumeOfferRecovery, startOfferRecovery, uncertainOutcome,
+  recoveryStartRejected, resumeOfferRecovery, startOfferRecovery, uncertainOutcome,
   type Offer, type OfferFundRecovery,
 } from '../api/offersApi';
 
 type Attempt = { kind: 'start'; key: string } | { kind: 'operation'; recoveryId: string };
 type SavedAttempt = { attempt: Attempt | null; unavailable: boolean };
+type RecoveryNotice = { severity: 'error' | 'warning'; message: string; reference: string };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Restore only a valid operation identity for the currently selected offer. */
@@ -41,28 +42,44 @@ function FundsAmount({ label, amount, currency }: { label: string; amount: strin
   </Stack>;
 }
 
-/** Describe an operation's recorded outcome without inferring a payout from an HTTP response. */
+/** Display a validated request or offer reference alongside a diagnostic message. */
+function RecoveryReference({ value }: { value: string }) {
+  return <Typography variant="caption" component="p" sx={{ overflowWrap: 'anywhere' }}>
+    Reference {value}
+  </Typography>;
+}
+
+/** Retrieve the request reference, or the offer ID for a browser-side failure. */
+function referenceFor(error: unknown, offerId: string): string {
+  return error instanceof OfferApiError && error.correlationId ? error.correlationId : offerId;
+}
+
+/** Display the exact confirmed release or the recorded pending, no-funds or failed result. */
 function RecoveryResult({ value }: { value: OfferFundRecovery }) {
-  const text = value.status === 'PENDING'
-    ? `Wallet confirmation is pending for ${value.amount} ${value.currency}.`
-    : value.status === 'CONFIRMED'
-      ? `${value.amount} ${value.currency} returned to the customer's available balance.`
-      : 'There were no eligible funds for this recovery request.';
-  return <Alert severity={value.status === 'CONFIRMED' ? 'success' : 'info'} role="status">
-    {text}
+  const outcomes = {
+    PENDING: { severity: 'info', message: `Wallet confirmation is pending for ${value.amount} ${value.currency}.` },
+    CONFIRMED: { severity: 'success', message: `${value.amount} ${value.currency} was released to the customer's available balance.` },
+    NO_FUNDS: { severity: 'info', message: 'There were no eligible funds for this recovery request.' },
+    FAILED: { severity: 'error', message: 'Unable to recover funds.' },
+  } as const;
+  const outcome = outcomes[value.status];
+  const reference = value.status === 'FAILED' ? value.failureReference : value.correlationId;
+  return <Alert severity={outcome.severity} role={value.status === 'FAILED' ? 'alert' : 'status'}>
+    {outcome.message}
+    {(value.status === 'FAILED' || value.status === 'PENDING') && reference && <RecoveryReference value={reference} />}
     <Typography variant="caption" component="p" sx={{ overflowWrap: 'anywhere' }}>
       Recovery ID {value.recoveryId}
     </Typography>
   </Alert>;
 }
 
-/** Uses authenticated Offer status to display and explicitly resume an inactive-offer recovery. */
+/** Start or resume recovery using Offer's eligibility and the stored identity of any unresolved attempt. */
 export default function OfferRecoveryPanel({ offer }: { offer: Offer }) {
   const storageKey = `p2p-admin.offer-fund-recovery.${offer.offerId}`;
   const [saved, setSaved] = useState<SavedAttempt>(() => readAttempt(storageKey));
   const [confirmation, setConfirmation] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
+  const [notice, setNotice] = useState<RecoveryNotice | null>(null);
   const [lastResult, setLastResult] = useState<OfferFundRecovery | null>(null);
   const busyRef = useRef(false);
   const client = useQueryClient();
@@ -81,8 +98,9 @@ export default function OfferRecoveryPanel({ offer }: { offer: Offer }) {
       return accounts.length === 1 && isNonnegativeDecimal(amount) ? amount : null;
     },
   });
+  const detail = funds.data;
   const original = saved.attempt;
-  const operationId = original?.kind === 'operation' ? original.recoveryId : funds.data?.pendingRecoveryId ?? undefined;
+  const operationId = original?.kind === 'operation' ? original.recoveryId : detail?.pendingRecoveryId ?? undefined;
   const operationKey = ['offer-recovery', offer.offerId, 'operation', operationId];
   const operation = useQuery({
     queryKey: operationKey,
@@ -91,9 +109,10 @@ export default function OfferRecoveryPanel({ offer }: { offer: Offer }) {
     retry: false,
   });
   const current = operation.data ?? lastResult;
-  const ready = funds.isSuccess && !funds.isFetching && !funds.data.requiresReview;
-  const canStart = ready && !funds.data.pendingRecoveryId && !original
-    && isPositiveDecimal(funds.data.recoverableAmount) && !saved.unavailable;
+  const ready = funds.isSuccess && !funds.isFetching;
+  const hasEligibleAmount = detail && !detail.requiresReview && isPositiveDecimal(detail.recoverableAmount);
+  const canStart = ready && detail && !detail.pendingRecoveryId && !original && !saved.unavailable
+    && (detail.canAttemptRecovery || hasEligibleAmount);
   const canResume = ready && !operation.isFetching && !operation.isError && operation.data?.status === 'PENDING'
     && original?.kind !== 'start' && !saved.unavailable;
 
@@ -103,13 +122,17 @@ export default function OfferRecoveryPanel({ offer }: { offer: Offer }) {
     if (busy || saved.unavailable || original?.kind !== 'operation' || !operation.isSuccess
         || !result || result.recoveryId !== original.recoveryId || result.status === 'PENDING') return;
     setLastResult(result);
+    setNotice(null);
+    if (result.status === 'CONFIRMED') {
+      void client.invalidateQueries({ queryKey: ['wallet-availability', offer.userId] });
+    }
     try {
       sessionStorage.removeItem(storageKey);
       setSaved({ attempt: null, unavailable: false });
     } catch {
       setSaved({ attempt: original, unavailable: true });
     }
-  }, [busy, operation.data, operation.isSuccess, original, saved.unavailable, storageKey]);
+  }, [busy, client, offer.userId, operation.data, operation.isSuccess, original, saved.unavailable, storageKey]);
 
   /** Save a start key or backend operation before calling Offer, preserving it across reload. */
   function save(attempt: Attempt | null, fallback: Attempt | null): boolean {
@@ -119,6 +142,7 @@ export default function OfferRecoveryPanel({ offer }: { offer: Offer }) {
       setSaved({ attempt, unavailable: false });
       return true;
     } catch {
+      console.warn('Offer recovery attempt could not be stored', { offerId: offer.offerId });
       setSaved({ attempt: fallback, unavailable: true });
       return false;
     }
@@ -137,7 +161,7 @@ export default function OfferRecoveryPanel({ offer }: { offer: Offer }) {
     busyRef.current = true;
     setBusy(true);
     setConfirmation(false);
-    setMessage('');
+    setNotice(null);
     setLastResult(null);
     if (!save(attempt, original)) {
       setBusy(false);
@@ -152,16 +176,18 @@ export default function OfferRecoveryPanel({ offer }: { offer: Offer }) {
       client.setQueryData(['offer-recovery', offer.offerId, 'operation', result.recoveryId], result);
       save(result.status === 'PENDING' ? { kind: 'operation', recoveryId: result.recoveryId } : null, attempt);
     } catch (error) {
+      const reference = referenceFor(error, offer.offerId);
+      const rejected = attempt.kind === 'start' && recoveryStartRejected(error);
       if (attempt.kind === 'start' && error instanceof OfferApiError && error.status === 409
           && error.code === 'OFFER_RECOVERY_PENDING') {
         // Offer checks the original key first. This exact conflict identifies a different pending operation.
         save(null, attempt);
-        setMessage('A recovery is already pending. Check its current status.');
-      } else if (replay || uncertainOutcome(error)) {
-        setMessage('The recovery result is unknown. Check its status or retry the original request.');
+        setNotice({ severity: 'warning', message: 'A recovery is already pending. Check its current status.', reference });
+      } else if (!rejected && (replay || uncertainOutcome(error))) {
+        setNotice({ severity: 'warning', message: 'The recovery result is unknown. Check its status or retry the original request.', reference });
       } else {
         save(null, attempt);
-        setMessage('Offer declined this recovery request. Check the current recovery details.');
+        setNotice({ severity: 'error', message: 'Unable to recover funds.', reference });
       }
     } finally {
       void client.invalidateQueries({ queryKey: fundsKey });
@@ -173,42 +199,54 @@ export default function OfferRecoveryPanel({ offer }: { offer: Offer }) {
     }
   }
 
-  /** Start a new logical operation only after explicit confirmation of current eligibility. */
+  /** Confirm a new request and let Offer verify and recover the currently eligible funds. */
   function confirmRecovery() {
     if (!canStart || busyRef.current) return;
     try { void send({ kind: 'start', key: crypto.randomUUID() }, false); }
     catch {
       setConfirmation(false);
-      setMessage('The browser could not generate a recovery request ID.');
+      console.warn('Offer recovery could not generate a request key', { offerId: offer.offerId });
+      setNotice({ severity: 'error', message: 'The browser could not start fund recovery.', reference: offer.offerId });
     }
   }
 
   const unavailable = funds.error instanceof OfferApiError && [401, 403, 404, 405, 501].includes(funds.error.status ?? 0);
-  const detail = funds.data;
 
   return <Box component="section" aria-label="Fund recovery" sx={{ py: 1.5 }}>
     <Stack spacing={1.25}>
       <Typography component="h3" variant="subtitle2" fontWeight={700}>Fund recovery</Typography>
       {funds.isPending && <LoadingStatus label="Checking recovery eligibility…" />}
-      {funds.isError && <Typography variant="body2" color="text.secondary" role="status">
+      {funds.isError && <Alert severity="error">
         {unavailable ? 'Recovery details are unavailable through the current gateway.' : 'Unable to check recovery details.'}
-      </Typography>}
+        <RecoveryReference value={referenceFor(funds.error, offer.offerId)} />
+      </Alert>}
       {funds.isSuccess && detail && <>
         {wallet.isSuccess && !wallet.isFetching && wallet.data !== null
           ? <FundsAmount label="Available wallet balance" amount={wallet.data} currency={detail.currency} />
           : <Typography variant="body2" color="text.secondary">
             {wallet.isFetching ? 'Checking available wallet balance…' : 'Available wallet balance is unavailable.'}
           </Typography>}
-        <FundsAmount label="Eligible to recover" amount={detail.recoverableAmount} currency={detail.currency} />
+        {(hasEligibleAmount || !detail.canAttemptRecovery)
+          && <FundsAmount label="Eligible to recover" amount={detail.recoverableAmount} currency={detail.currency} />}
         <FundsAmount label="Recovered to available balance" amount={detail.confirmedRecoveredAmount} currency={detail.currency} />
         <FundsAmount label="Claimed or protected" amount={detail.unavailableClaimedAmount} currency={detail.currency} />
-        {detail.requiresReview && <Alert severity="warning">Offer requires review before funds can be recovered.</Alert>}
+        {detail.requiresReview && !detail.canAttemptRecovery
+          && <Alert severity="warning">Offer requires review before funds can be recovered.</Alert>}
         {operationId && operation.isPending && <LoadingStatus label="Checking the existing recovery…" />}
-        {operation.isError && <Alert severity="warning">Unable to verify the existing recovery. Check its status again.</Alert>}
+        {operation.isError && <Alert severity="warning">
+          Unable to verify the existing recovery. Check its status again.
+          <RecoveryReference value={referenceFor(operation.error, offer.offerId)} />
+        </Alert>}
         {current && <RecoveryResult value={current} />}
       </>}
-      {saved.unavailable && <Alert severity="warning">This session could not save the recovery request. Check the recorded status before taking another action.</Alert>}
-      {message && <Alert severity="warning">{message}</Alert>}
+      {saved.unavailable && <Alert severity="warning">
+        This session could not save the recovery request. Check the recorded status before taking another action.
+        <RecoveryReference value={offer.offerId} />
+      </Alert>}
+      {notice && <Alert severity={notice.severity}>
+        {notice.message}
+        <RecoveryReference value={notice.reference} />
+      </Alert>}
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
         {canStart && <Button variant="contained" onClick={() => setConfirmation(true)} disabled={busy}>Recover funds</Button>}
         {canResume && operation.data && <Button variant="outlined" disabled={busy}
@@ -226,8 +264,8 @@ export default function OfferRecoveryPanel({ offer }: { offer: Offer }) {
       <DialogTitle id="offer-recovery-confirm-title">Recover eligible funds?</DialogTitle>
       <DialogContent>
         {canStart && detail ? <Typography variant="body2">
-          Offer currently reports {detail?.recoverableAmount} {offer.fromCurrency} eligible. The service will recover all funds
-          that are eligible when it processes this request and return them to the customer's available balance.
+          {hasEligibleAmount && `Offer currently reports ${detail.recoverableAmount} ${detail.currency} eligible. `}
+          The service will check the reservation and return any eligible funds to the customer's available balance.
         </Typography> : <Typography variant="body2">Check the current recovery details before confirming.</Typography>}
       </DialogContent>
       <DialogActions>
