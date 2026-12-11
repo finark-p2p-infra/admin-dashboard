@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +18,9 @@ const routes = [
   ['DEPOSIT_API_URL', '/api/v1/admin/deposits', 'http://127.0.0.1:8082'],
   ['TRANSFER_API_URL', '/api/v1/admin/transfers', 'http://127.0.0.1:8087'],
 ];
+const caseReaderEnvironment = 'MATCHING_OPERATIONS_CASES_READER_TOKEN';
+const casePath = '/internal/matching/operations/exchange-cases';
+const envKeys = [...routes.map(([key]) => key), caseReaderEnvironment];
 
 /**
  * Load the real Vite config with isolated environment files and process overrides.
@@ -28,9 +32,9 @@ const routes = [
 async function withConfig(mode, variables, files, check) {
   const previousCwd = process.cwd();
   const dir = mkdtempSync(join(tmpdir(), 'dashboard-proxy-config-'));
-  const previous = Object.fromEntries(routes.map(([key]) => [key, process.env[key]]));
+  const previous = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
   try {
-    for (const [key] of routes) delete process.env[key];
+    for (const key of envKeys) delete process.env[key];
     Object.assign(process.env, variables);
     for (const [name, contents] of Object.entries(files)) writeFileSync(join(dir, name), contents);
     process.chdir(dir);
@@ -100,5 +104,31 @@ test('Vite env precedence and empty override fallback remain unchanged', async (
   });
   await withConfig('development', {}, { ...files, '.env.development.local': 'USER_API_URL=\n' }, (config) => {
     assert.equal(target(config.server.proxy, '/api/v1/admin/users'), 'http://127.0.0.1:8081');
+  });
+});
+
+test('case read proxy opts in only with a valid credential and a loopback Matching origin', async () => {
+  const token = randomBytes(32).toString('hex');
+  for (const variables of [
+    {},
+    { [caseReaderEnvironment]: 'invalid' },
+    { [caseReaderEnvironment]: token, MATCHING_API_URL: 'https://service.example' },
+    { [caseReaderEnvironment]: token, MATCHING_API_URL: 'http://127.0.0.1:8084/unexpected-path' },
+  ]) {
+    await withConfig('development', variables, {}, (config) => {
+      for (const server of [config.server, config.preview]) {
+        assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(casePath)), false);
+      }
+    });
+  }
+  const origin = 'http://127.0.0.1:49100';
+  await withConfig('development', { [caseReaderEnvironment]: token, MATCHING_API_URL: origin }, {}, (config) => {
+    for (const server of [config.server, config.preview]) {
+      assert.equal(target(server.proxy, `${casePath}?page=0`).target, origin);
+      assert.equal(target(server.proxy, `${casePath}/a0000000-0000-4000-8000-000000000001?auditPage=0`).target, origin);
+      assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(`${casePath}/invalid`)), false);
+      assert.equal(JSON.stringify(server.proxy).includes(token), false);
+    }
+    assert.equal(JSON.stringify(config.define ?? {}).includes(token), false);
   });
 });

@@ -1,15 +1,56 @@
 import { defineConfig, loadEnv, type Connect, type Plugin, type ProxyOptions } from 'vite';
 import react from '@vitejs/plugin-react';
-import { isAllowedLocalWriteOrigin } from './localProxyOrigin';
+import { isAllowedLocalCaseRead, isAllowedLocalWriteOrigin } from './localProxyOrigin';
 import proxyDefaults from './proxy-defaults.json';
 
+const caseRoute = '^/internal/matching/operations/exchange-cases(?:/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?';
+const caseReadPath = new RegExp(caseRoute + '$');
+const caseReaderPattern = /^[A-Za-z0-9_-]{32,256}$/;
+
+/** Attach the local case credential only to an explicitly loopback Matching origin. */
+function caseReaderTarget(value: string): string | null {
+  const origin = /^(http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?)\/?$/i.exec(value);
+  if (!origin || (origin[2] && (Number(origin[2]) < 1 || Number(origin[2]) > 65_535))) return null;
+  return origin[1];
+}
+
 /** Permit only the local dashboard's required API methods and routes through the proxy. */
-function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string | undefined, offerAdminUserId: string | undefined, depositAdminId: string | undefined, transferAdminId: string | undefined) {
+function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string | undefined, offerAdminUserId: string | undefined,
+  depositAdminId: string | undefined, transferAdminId: string | undefined, caseReaderToken?: string) {
   middlewares.use((req, res, next) => {
     // The project does not otherwise need Node's ambient type package.
-    const request = req as unknown as { url?: string; method?: string; headers: Record<string, string | undefined> };
+    const request = req as unknown as {
+      url?: string; method?: string; headers: Record<string, string | undefined>; socket?: { remoteAddress?: string };
+    };
     const path = (request.url || '').split('?')[0];
     if (!path.startsWith('/api/') && !path.startsWith('/internal/')) return next();
+    if (caseReadPath.test(path) && request.method === 'GET') {
+      const { host, origin, 'sec-fetch-site': fetchSite } = request.headers;
+      if (!isAllowedLocalCaseRead(request.socket?.remoteAddress, host, origin, fetchSite)) {
+        res.statusCode = 403;
+        res.end('Operations case review requires a same-origin loopback request.');
+        return;
+      }
+      const { 'transfer-encoding': transferEncoding, 'content-length': contentLength } = request.headers;
+      if (transferEncoding !== undefined || (contentLength !== undefined && contentLength !== '0')) {
+        res.statusCode = 400;
+        res.setHeader('Connection', 'close');
+        res.end('Operations case reads require an empty request body.');
+        return;
+      }
+      if (!caseReaderToken) {
+        res.statusCode = 503;
+        res.end('The local operations case reader is unavailable.');
+        return;
+      }
+      // Forward only the headers required by the read route. Matching verifies the bound reader.
+      for (const header of Object.keys(request.headers)) {
+        if (header !== 'host') delete request.headers[header];
+      }
+      request.headers.accept = 'application/json';
+      request.headers.authorization = `Bearer ${caseReaderToken}`;
+      return next();
+    }
     const routes: Array<[RegExp, string]> = [
       [/^\/api\/v1\/users$/, 'POST'],
       [/^\/api\/v1\/users\/me$/, 'PATCH'],
@@ -39,12 +80,10 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       [/^\/internal\/wallets\/users\/[0-9a-fA-F-]{36}\/ledger$/, 'GET'],
       [/^\/internal\/admin\/exchanges$/, 'GET'],
       [/^\/internal\/admin\/exchanges\/[0-9a-fA-F-]{36}$/, 'GET'],
-      [/^\/internal\/admin\/exchanges\/[0-9a-fA-F-]{36}\/resume$/, 'POST'],
     ];
     if (routes.some(([pattern, method]) => pattern.test(path) && request.method === method)) {
-      // Reject cross-origin browser writes before they can reach the trusted Matching endpoint.
-      if (request.method === 'POST' && (/^\/internal\/admin\/exchanges\/[0-9a-fA-F-]{36}\/resume$/.test(path)
-          || path === '/api/v1/deposits' || /^\/api\/v1\/admin\/(?:deposits|transfers)\//.test(path))
+      // Require same-origin browser requests for the existing deposit and transfer actions.
+      if (request.method === 'POST' && (path === '/api/v1/deposits' || /^\/api\/v1\/admin\/(?:deposits|transfers)\//.test(path))
           && !isAllowedLocalWriteOrigin(request.headers.origin, request.headers.host)) {
         res.statusCode = 403;
         res.setHeader('Content-Type', 'application/json');
@@ -135,7 +174,7 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
 // Keep the list narrow: Wallet's other internal endpoints must not be exposed.
 /** Configure the local dev and preview proxies from environment overrides and external defaults. */
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, '.', ['USER_API_URL', 'WALLET_API_URL', 'FEE_API_URL', 'FEE_ADMIN_USER_ID', 'OFFER_API_URL', 'OFFER_ADMIN_USER_ID', 'MATCHING_API_URL', 'SETTLEMENT_API_URL', 'DEPOSIT_API_URL', 'DEPOSIT_ADMIN_USER_ID', 'TRANSFER_API_URL', 'TRANSFER_ADMIN_USER_ID']);
+  const env = loadEnv(mode, '.', ['USER_API_URL', 'WALLET_API_URL', 'FEE_API_URL', 'FEE_ADMIN_USER_ID', 'OFFER_API_URL', 'OFFER_ADMIN_USER_ID', 'MATCHING_API_URL', 'MATCHING_OPERATIONS_CASES_READER_TOKEN', 'SETTLEMENT_API_URL', 'DEPOSIT_API_URL', 'DEPOSIT_ADMIN_USER_ID', 'TRANSFER_API_URL', 'TRANSFER_ADMIN_USER_ID']);
   const user = env.USER_API_URL || proxyDefaults.USER_API_URL;
   const wallet = env.WALLET_API_URL || proxyDefaults.WALLET_API_URL;
   const fee = env.FEE_API_URL || proxyDefaults.FEE_API_URL;
@@ -144,11 +183,14 @@ export default defineConfig(({ mode }) => {
   const settlement = env.SETTLEMENT_API_URL || proxyDefaults.SETTLEMENT_API_URL;
   const deposit = env.DEPOSIT_API_URL || proxyDefaults.DEPOSIT_API_URL;
   const transfer = env.TRANSFER_API_URL || proxyDefaults.TRANSFER_API_URL;
+  const caseTarget = caseReaderTarget(matching);
+  const caseReaderToken = caseTarget && caseReaderPattern.test(env.MATCHING_OPERATIONS_CASES_READER_TOKEN ?? '')
+    ? env.MATCHING_OPERATIONS_CASES_READER_TOKEN : undefined;
   const proxy: Record<string, string | ProxyOptions> = {
     '^/api/v1/deposits(?:\\?.*)?$': deposit,
     '^/api/v1/admin/deposits(?:/[0-9a-fA-F-]{36}(?:/(?:approve|reject|wallet-credit/retry))?)?(?:\\?.*)?$': deposit,
     '^/api/v1/admin/transfers(?:/[0-9a-fA-F-]{36}(?:/(?:retry|refund))?)?(?:\\?.*)?$': transfer,
-    '^/internal/admin/exchanges(?:/[0-9a-fA-F-]{36}(?:/resume)?)?(?:\\?.*)?$': matching,
+    '^/internal/admin/exchanges(?:/[0-9a-fA-F-]{36})?(?:\\?.*)?$': matching,
     '^/internal/admin/transactions(?:/[0-9a-fA-F-]{36}/(?:history|participant-fees))?(?:\\?.*)?$': settlement,
     '^/api/v1/exchanges(?:/quote|/[0-9a-fA-F-]{36})?(?:\\?.*)?$': matching,
     '^/api/v1/admin/fees/': fee,
@@ -160,10 +202,13 @@ export default defineConfig(({ mode }) => {
     '^/internal/wallets/currencies(?:\\?.*)?$': wallet,
     '^/internal/wallets/users/[0-9a-fA-F-]{36}(?:/availability|/ledger)?(?:\\?.*)?$': wallet,
   };
+  if (caseTarget && caseReaderToken) proxy[caseRoute + '(?:\\?.*)?$'] = { target: caseTarget, changeOrigin: true };
   const localApiRoutes: Plugin = {
     name: 'local-api-routes',
-    configureServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID, env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID),
-    configurePreviewServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID, env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID),
+    configureServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID,
+      env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, caseReaderToken),
+    configurePreviewServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID,
+      env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, caseReaderToken),
   };
 
   return {

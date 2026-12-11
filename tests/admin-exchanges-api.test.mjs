@@ -24,13 +24,13 @@ test('search forwards filters and retains exact amounts and pagination', async (
   assert.equal(page.totalElements, 11);
 });
 
-test('resume failure reports unknown outcome for timeouts, rate limits and server errors', async () => {
-  for (const status of [408, 429, 500, 503]) {
-    globalThis.fetch = async () => new Response('{"message":"Unavailable"}', { status });
-    await assert.rejects(api.resumeAdminExchange(id), /outcome may be unknown.*refresh/i);
-  }
-  globalThis.fetch = async () => new Response('{"message":"Only pending exchanges may be resumed"}', { status: 409 });
-  await assert.rejects(api.resumeAdminExchange(id), /Only pending exchanges/);
+test('legacy exchange detail uses a read-only request', async () => {
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, `/internal/admin/exchanges/${id}`);
+    assert.equal(init.method, 'GET');
+    return new Response(row.replace(/}$/, ',"legs":[]}'));
+  };
+  assert.equal((await api.getAdminExchange(id)).batchId, id);
 });
 
 test('detail rejects a different exchange and malformed settlement values', async () => {

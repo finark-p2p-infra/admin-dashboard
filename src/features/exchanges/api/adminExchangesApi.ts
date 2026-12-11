@@ -52,19 +52,17 @@ function exchange(value: unknown, detail: boolean): value is AdminExchange {
     && typeof leg.status === 'string' && (leg.transactionId === null || (typeof leg.transactionId === 'string' && uuid.test(leg.transactionId)))
     && decimal(leg.matchedAmount) && decimal(leg.counterAmount) && decimal(leg.rate)));
 }
-/** Request admin data; a failed resume can have an unknown outcome and must be refreshed. */
-async function request(path: string, method = 'GET'): Promise<unknown> {
+/** Read the legacy exchange history without advancing a settlement. */
+async function request(path: string): Promise<unknown> {
   let response: Response;
-  try { response = await fetch(path, {method}); }
-  catch { throw new Error(method === 'POST' ? 'Resume outcome is unknown. Refresh the exchange before retrying.' : 'Unable to reach the Matching service.'); }
+  try { response = await fetch(path, {method: 'GET'}); }
+  catch { throw new Error('Unable to reach the Matching service.'); }
   let value: unknown;
   try { value = parseLossless(await response.text()); }
-  catch { throw new Error(method === 'POST' ? 'Resume outcome is unknown. Refresh the exchange before retrying.' : 'The Matching service returned an unreadable response.'); }
+  catch { throw new Error('The Matching service returned an unreadable response.'); }
   if (!response.ok) {
-    const description = object(value) && typeof value.message === 'string' ? value.message : `Matching service request failed (${response.status}).`;
-    if (method === 'POST' && (response.status >= 500 || response.status === 408 || response.status === 429)) {
-      throw new Error(`${description} Resume outcome may be unknown; refresh the exchange before retrying.`);
-    }
+    const description = object(value) && typeof value.message === 'string' ? value.message
+      : `Matching service request failed (${response.status}).`;
     throw new Error(description);
   }
   return value;
@@ -88,12 +86,5 @@ export async function getAdminExchange(id: string): Promise<AdminExchange> {
   if (!uuid.test(id)) throw new Error('Enter a valid exchange ID.');
   const result = await request(`/internal/admin/exchanges/${id}`);
   if (!exchange(result, true) || result.batchId !== id) throw new Error('The Matching service returned invalid exchange details.');
-  return result;
-}
-/** Resume only a pending exchange using its original durable settlement identifiers. */
-export async function resumeAdminExchange(id: string): Promise<AdminExchange> {
-  if (!uuid.test(id)) throw new Error('Enter a valid exchange ID.');
-  const result = await request(`/internal/admin/exchanges/${id}/resume`, 'POST');
-  if (!exchange(result, true) || result.batchId !== id) throw new Error('Resume outcome is unknown. Refresh the exchange before retrying.');
   return result;
 }
