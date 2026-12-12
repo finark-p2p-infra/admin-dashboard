@@ -176,7 +176,7 @@ test('deposit creation requires a same-origin request and selected user identity
 test('profile update requires local origin and new read endpoints are proxied', () => {
   assert.equal(guard('PATCH', '/api/v1/users/me', {host:'127.0.0.1:5173', origin:'https://attacker.example'}).status, 403);
   assert.equal(guard('PATCH', '/api/v1/users/me', {host:'127.0.0.1:5173', origin:'http://127.0.0.1:5173', 'x-user-id':id}).next, true);
-  for (const path of [`/internal/admin/transactions/${id}/participant-fees`, `/internal/wallets/users/${id}/ledger?page=0`]) {
+  for (const path of [`/internal/admin/transactions/${id}/participant-fees`, `/internal/wallets/users/${id}/ledger?affectedBalanceType=RESERVED&page=0`]) {
     assert.equal(guard('GET', path, {}).next, true);
     assert.equal(Object.keys(loaded.config.server.proxy).some(pattern => new RegExp(pattern).test(path)), true);
   }

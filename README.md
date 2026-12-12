@@ -244,9 +244,11 @@ those local retry records. **Transactions** shows recorded transaction details.
 Transaction details and exchange legs show both participants' recorded fees
 using Settlement's internal admin endpoint. A missing fee is shown as unavailable,
 not zero. The calculation-history link searches Fee Revenue by transaction ID.
-User details default to **Available Balance** in **Wallet history**. Both tabs
-page through entries by their recorded balance type. Wallet records a reservation
-under **Reserved Balance** and a release under **Available Balance**.
+User details default to **Available Balance** in **Wallet history**. Each tab
+shows all movements affecting that balance. A reservation is **OUT** of Available
+and **IN** to Reserved. A release is **OUT** of Reserved and **IN** to Available.
+The **Balance** column shows the selected balance in the row's currency immediately
+after the movement. It shows **Unavailable** if Wallet cannot verify the historical amount.
 User details also allow profile updates using the
 selected user's local identity header; email updates remain unavailable. These
 internal reads and placeholder identity headers require an authenticated and

@@ -4,33 +4,36 @@ import { Alert, Box, Button, Card, Stack, Tab, Table, TableBody, TableCell, Tabl
 import { parseLosslessJson } from '../../fees/api/feesApi';
 
 const balanceLabels = { AVAILABLE: 'Available Balance', RESERVED: 'Reserved Balance' };
+const balanceDecimal = /^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 type BalanceType = keyof typeof balanceLabels;
 interface Entry {
-  ledgerEntryId: string; currency: string; entryType: string; amount: string; direction: string;
-  referenceType: string; referenceId: string; createdAt: string; balanceType: BalanceType;
+  ledgerEntryId: string; currency: string; entryType: string; amount: string; direction: 'IN' | 'OUT';
+  referenceType: string; referenceId: string; createdAt: string; balanceType: BalanceType; balanceAfter?: string | null;
 }
 interface LedgerPage { content: Entry[]; page: number; size: number; totalElements: number }
 
-/** Retrieve a page already filtered by Wallet for the requested balance, preserving decimal amounts. */
+/** Load movements affecting the selected balance, with their direction and exact amounts from Wallet. */
 async function loadHistory(userId: string, balanceType: BalanceType, page: number): Promise<LedgerPage> {
-  const params = new URLSearchParams({ balanceType, page: String(page), size: '20' });
+  const params = new URLSearchParams({ affectedBalanceType: balanceType, page: String(page), size: '20' });
   const response = await fetch(`/internal/wallets/users/${encodeURIComponent(userId)}/ledger?${params}`);
   if (!response.ok) throw new Error(`Wallet history unavailable (${response.status}).`);
   const value = parseLosslessJson(await response.text()) as { content?: Entry[]; page?: string; size?: string; totalElements?: string };
   if (!Array.isArray(value?.content) || !value.content.every(entry => entry && entry.balanceType === balanceType &&
-      typeof entry.ledgerEntryId === 'string' && typeof entry.amount === 'string' && typeof entry.createdAt === 'string') ||
+      typeof entry.ledgerEntryId === 'string' && typeof entry.amount === 'string' && typeof entry.createdAt === 'string' &&
+      (entry.direction === 'IN' || entry.direction === 'OUT') &&
+      (entry.balanceAfter == null || (typeof entry.balanceAfter === 'string' && balanceDecimal.test(entry.balanceAfter)))) ||
       ![value.page, value.size, value.totalElements].every(n => typeof n === 'string' && /^\d+$/.test(n))) {
     throw new Error('Invalid wallet history response.');
   }
   return { content: value.content, page: Number(value.page), size: Number(value.size), totalElements: Number(value.totalElements) };
 }
 
-/** Default to available balance activity and fetch a separate ledger page for each tab. */
+/** Show all movements into and out of each balance with the balance immediately after each movement. */
 export default function WalletHistory({ userId }: { userId: string }) {
   const tabId = useId();
   const [{ balanceType, page }, setSelection] = useState<{ balanceType: BalanceType; page: number }>({ balanceType: 'AVAILABLE', page: 0 });
   const query = useQuery({
-    queryKey: ['wallet-history', userId, balanceType, page],
+    queryKey: ['wallet-history', userId, { affectedBalanceType: balanceType, page }],
     queryFn: () => loadHistory(userId, balanceType, page),
     retry: false,
   });
@@ -58,13 +61,20 @@ export default function WalletHistory({ userId }: { userId: string }) {
         {data && (data.content.length === 0 ? <Typography color="text.secondary" sx={{ p: 3 }}>No entries for this balance.</Typography> :
           <TableContainer>
             <Table aria-label={`${balanceLabels[balanceType]} history`}>
-              <TableHead><TableRow>{['Date', 'Type', 'Reference', 'Direction', 'Amount'].map(label => <TableCell key={label} scope="col">{label}</TableCell>)}</TableRow></TableHead>
+              <TableHead><TableRow>
+                {['Date', 'Type', 'Reference', 'Direction'].map(label => <TableCell key={label} scope="col">{label}</TableCell>)}
+                <TableCell scope="col" align="right">Amount</TableCell>
+                <TableCell scope="col" align="right">Balance</TableCell>
+              </TableRow></TableHead>
               <TableBody>{data.content.map(entry => <TableRow key={entry.ledgerEntryId}>
                 <TableCell>{new Date(entry.createdAt).toLocaleString()}</TableCell>
                 <TableCell>{entry.entryType}</TableCell>
                 <TableCell sx={{ overflowWrap: 'anywhere' }}>{entry.referenceType}: {entry.referenceId}</TableCell>
                 <TableCell>{entry.direction}</TableCell>
-                <TableCell>{entry.amount} {entry.currency}</TableCell>
+                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>{entry.amount} {entry.currency}</TableCell>
+                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                  {entry.balanceAfter == null ? 'Unavailable' : `${entry.balanceAfter} ${entry.currency}`}
+                </TableCell>
               </TableRow>)}</TableBody>
             </Table>
           </TableContainer>)}
