@@ -1,4 +1,5 @@
 import type { CaseRecoveryStatus, OperationsExchangeCase, SettlementOutcome } from './api/operationsCasesApi';
+import type { ConfirmationOutcome } from './api/exchangeConfirmations';
 
 const evidenceLabels: Record<SettlementOutcome, string> = {
   SETTLED: 'Completed',
@@ -33,6 +34,34 @@ export function confirmedRelease(recovery: OperationsExchangeCase['evidence']['r
 /** Present an optional service status or decision code as readable text. */
 export function readableCaseCode(value: string | null): string {
   return value ? value.toLowerCase().replaceAll('_', ' ').replace(/^./, character => character.toUpperCase()) : 'Unavailable';
+}
+
+/** Open the exchange directly in the Needs Review history, including results outside the first page. */
+export function exchangeHistoryPath(batchId: string): string {
+  return `/transactions/review?view=history&batchId=${encodeURIComponent(batchId)}`;
+}
+
+/** Present a submission based on the service's settlement status and the original quote coverage. */
+export function exchangeSubmissionNotice(outcome: ConfirmationOutcome, unallocatedSourceAmount: string) {
+  if (outcome.kind === 'rejected') return { severity: 'warning' as const, message: outcome.message };
+  if (outcome.kind === 'uncertain') return {
+    severity: 'warning' as const,
+    message: `${outcome.message} The original confirmation is saved in Needs Review.`,
+    path: '/transactions/review',
+    link: 'Needs Review',
+  };
+
+  const { status, batchId } = outcome.result;
+  const details = { path: exchangeHistoryPath(batchId), link: 'View exchange' };
+  if (status === 'SETTLED' && /^0(?:\.0+)?(?:[eE][+-]?\d+)?$/.test(unallocatedSourceAmount)) {
+    return { ...details, severity: 'success' as const, message: 'Exchange settled.' };
+  }
+
+  const message = status === 'PARTIALLY_SETTLED' || status === 'SETTLED' ? 'Exchange partially settled.'
+    : status === 'UNMATCHED' ? 'No offers settled for this exchange.'
+    : status === 'REQUIRES_REVIEW' ? 'Exchange requires review.'
+    : 'Exchange settlement is pending.';
+  return { ...details, severity: 'warning' as const, message };
 }
 
 /** Present a recorded timestamp in the dashboard user's timezone. */

@@ -2,13 +2,15 @@ import { Box, Tab, Tabs, Typography } from '@mui/material';
 import { useSearchParams } from 'react-router-dom';
 import ExchangeHistoryView from '../components/ExchangeHistoryView';
 import OperationsCaseQueue from '../components/OperationsCaseQueue';
+import SavedExchangeConfirmations from '../components/SavedExchangeConfirmations';
 
 type ReviewView = 'cases' | 'history';
 
-/** Open the operations queue by default and preserve existing status links to exchange history. */
+/** Open the operations queue with saved confirmations and support direct links to exchange history. */
 export default function NeedsReviewPage() {
   const [params, setParams] = useSearchParams();
   const status = params.get('status') ?? '';
+  const batchId = params.get('batchId') ?? '';
   const view: ReviewView = params.get('view') === 'history' || params.has('status') ? 'history' : 'cases';
 
   /** Switch views while preserving direct case links. */
@@ -19,6 +21,7 @@ export default function NeedsReviewPage() {
     } else {
       next.delete('view');
       next.delete('status');
+      next.delete('batchId');
     }
     setParams(next);
   }
@@ -28,6 +31,7 @@ export default function NeedsReviewPage() {
     const next = new URLSearchParams(params);
     next.delete('view');
     next.delete('status');
+    next.delete('batchId');
     next.set('matchId', matchId);
     setParams(next);
   }
@@ -40,10 +44,11 @@ export default function NeedsReviewPage() {
       <Tab label="Exchange history" value="history" id="exchange-history-tab" aria-controls="exchange-history-panel" />
     </Tabs>
     <Box role="tabpanel" hidden={view !== 'cases'} id="exchange-cases-panel" aria-labelledby="exchange-cases-tab">
-      {view === 'cases' && <OperationsCaseQueue />}
+      {view === 'cases' && <><SavedExchangeConfirmations /><OperationsCaseQueue /></>}
     </Box>
     <Box role="tabpanel" hidden={view !== 'history'} id="exchange-history-panel" aria-labelledby="exchange-history-tab">
-      {view === 'history' && <ExchangeHistoryView key={status} initialStatus={status} onOpenCase={openHistoricalCase} />}
+      {view === 'history' && <ExchangeHistoryView key={`${status}:${batchId}`} initialStatus={status} initialBatchId={batchId}
+        onOpenCase={openHistoricalCase} />}
     </Box>
   </Box>;
 }

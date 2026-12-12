@@ -231,19 +231,23 @@ gateway; the local Vite proxy is not part of the built frontend.
 Under **Transactions → Exchanges**, an operator selects a user, searches live
 marketplace offers, orders the selected offers, and requests an expiring quote.
 The quote shows source-currency coverage and shortfall, rates, and the selected
-user's per-leg fees. Confirming starts settlement. Status refresh reads the
-current result; **Resume settlement** replays the confirmation using the same
-idempotency key to advance recovery when needed.
+user's per-leg fees. Confirming starts settlement and shows a success notification
+for full settlement or a warning for other outcomes. You can request another
+quote as soon as the submission request returns. Find and refresh the exchange
+in **Needs Review → Exchange history**.
 
-The browser saves confirmation recovery information before submitting, so a
-reload can safely retry an uncertain outcome. Clearing browser storage removes
-that local recovery record. A settlement's target-currency totals describe its
-quoted legs; review the source-currency quote shortfall separately.
+The browser saves each confirmation before sending it. In **Needs Review →
+Unresolved cases**, **Saved confirmations** can replay a pending or uncertain
+submission with its original idempotency key. Clearing browser storage removes
+those local retry records. **Transactions** shows recorded transaction details.
 
 Transaction details and exchange legs show both participants' recorded fees
 using Settlement's internal admin endpoint. A missing fee is shown as unavailable,
 not zero. The calculation-history link searches Fee Revenue by transaction ID.
-User details display Wallet ledger entries and allow profile updates using the
+User details default to **Available Balance** in **Wallet history**. Both tabs
+page through entries by their recorded balance type. Wallet records a reservation
+under **Reserved Balance** and a release under **Available Balance**.
+User details also allow profile updates using the
 selected user's local identity header; email updates remain unavailable. These
 internal reads and placeholder identity headers require an authenticated and
 authorized admin gateway before deployment.

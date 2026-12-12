@@ -8,14 +8,16 @@ import { caseDate, readableCaseCode } from '../casePresentation';
 
 const statuses = ['PENDING', 'PARTIALLY_SETTLED', 'UNMATCHED', 'REQUIRES_REVIEW', 'SETTLED'];
 
-/** Preserve read-only exchange search, details, and previously shared status filters. */
-export default function ExchangeHistoryView({ initialStatus, onOpenCase }: { initialStatus: string; onOpenCase: (matchId: string) => void }) {
+/** Show exchange search and details, opening a linked exchange by its batch ID when provided. */
+export default function ExchangeHistoryView({ initialStatus, initialBatchId, onOpenCase }: {
+  initialStatus: string; initialBatchId: string; onOpenCase: (matchId: string) => void;
+}) {
   const defaultStatus = statuses.includes(initialStatus) ? initialStatus : '';
   const [userId, setUserId] = useState('');
   const [status, setStatus] = useState(defaultStatus);
-  const [reference, setReference] = useState('');
+  const [reference, setReference] = useState(initialBatchId);
   const [filters, setFilters] = useState<ExchangeFilters>({ page: 0, size: 20, status: defaultStatus || undefined });
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(initialBatchId || null);
   const list = useQuery({ queryKey: ['admin-exchanges', filters], queryFn: () => searchAdminExchanges(filters), retry: false });
   const detail = useQuery({ queryKey: ['admin-exchange', selected], queryFn: () => getAdminExchange(selected!), enabled: !!selected, retry: false });
 
