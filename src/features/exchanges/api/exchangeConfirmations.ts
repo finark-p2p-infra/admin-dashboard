@@ -13,7 +13,7 @@ export interface SavedConfirmation {
 
 export type ConfirmationOutcome =
   | { kind: 'reported'; result: ExchangeResult }
-  | { kind: 'uncertain'; message: string }
+  | { kind: 'uncertain'; message: string; quoteId: string }
   | { kind: 'rejected'; message: string };
 
 /** Read the original replay identity from either storage format, ignoring old completed exchanges. */
@@ -55,14 +55,14 @@ function clearConfirmation(confirmation: SavedConfirmation): void {
   localStorage.removeItem(keyPrefix + confirmation.quoteId);
 }
 
-/** Send the recorded request and keep its identity while its outcome can still change. */
+/** Send the recorded request and return its quote ID when the outcome needs a retry. */
 async function executeConfirmation(confirmation: SavedConfirmation, replay: boolean): Promise<ConfirmationOutcome> {
   let result: ExchangeResult;
   try {
     result = await confirmExchange(confirmation.userId, confirmation.key, confirmation.quoteId);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to confirm exchange.';
-    if (replay || uncertainExchangeOutcome(error)) return { kind: 'uncertain', message };
+    if (replay || uncertainExchangeOutcome(error)) return { kind: 'uncertain', message, quoteId: confirmation.quoteId };
     try { clearConfirmation(confirmation); } catch { /* Keep the original identity if storage is unavailable. */ }
     return { kind: 'rejected', message };
   }

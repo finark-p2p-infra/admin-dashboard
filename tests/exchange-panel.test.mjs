@@ -3,6 +3,8 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
 import { createServer } from 'vite';
 
 const customer = '00000000-0000-4000-8000-000000000001';
@@ -14,6 +16,7 @@ const secondQuote = '00000000-0000-4000-8000-000000000006';
 const legacyKey = 'p2p-exchange-confirmation-v1';
 let loader;
 let ExchangePanel;
+let NeedsReviewPage;
 let confirmations;
 let exchangeSubmissionNotice;
 
@@ -25,6 +28,7 @@ before(async () => {
     optimizeDeps: { noDiscovery: true },
   });
   ({ default: ExchangePanel } = await loader.ssrLoadModule('/src/features/exchanges/components/ExchangePanel.tsx'));
+  ({ default: NeedsReviewPage } = await loader.ssrLoadModule('/src/features/exchanges/pages/NeedsReviewPage.tsx'));
   confirmations = await loader.ssrLoadModule('/src/features/exchanges/api/exchangeConfirmations.ts');
   ({ exchangeSubmissionNotice } = await loader.ssrLoadModule('/src/features/exchanges/casePresentation.ts'));
 });
@@ -71,6 +75,14 @@ function reviewQuoteIsDisabled(userId = customer, offerIds = [offer]) {
   return /\sdisabled(?:\s|=|>)/.test(button);
 }
 
+/** Render Needs Review at a specific location with any recorded exchange already loaded. */
+function renderReview(path, exchange) {
+  const client = new QueryClient();
+  if (exchange) client.setQueryData(['admin-exchange', exchange.batchId], exchange);
+  return renderToStaticMarkup(createElement(QueryClientProvider, { client },
+    createElement(MemoryRouter, { initialEntries: [path] }, createElement(NeedsReviewPage))));
+}
+
 test('saved outcomes never disable quoting for a valid selection, including the same customer', (t) => {
   const storage = browserStorage(t);
   for (const status of [undefined, 'PENDING', 'REQUIRES_REVIEW', 'PARTIALLY_SETTLED', 'UNMATCHED', 'SETTLED']) {
@@ -106,9 +118,18 @@ test('an unknown and a pending confirmation for the same customer retain indepen
   assert.ok(requests.every(request => request.path === '/api/v1/exchanges' && request.userId === customer && request.key === request.persistedKey));
 });
 
-test('Needs Review can replay the outstanding confirmation saved by the old form', async (t) => {
+test('exchange history opens the saved pending exchange and replays its original confirmation', async (t) => {
   const storage = browserStorage(t);
   storage.setItem(legacyKey, JSON.stringify({ userId: customer, quoteId: firstQuote, key: 'original-confirmation', result: result('PENDING') }));
+  const path = `/transactions/review?view=history&batchId=${batchId}`;
+  const exchange = { ...result('PENDING'), userId: customer, quoteId: firstQuote };
+  const history = renderReview(path, exchange);
+  assert.match(history, /Find exchanges/);
+  assert.match(history, /Exchange details/);
+  assert.match(history, /Resume settlement/);
+  assert.doesNotMatch(renderReview(path, { ...exchange, status: 'REQUIRES_REVIEW' }), /Resume settlement/);
+  assert.doesNotMatch(renderReview(path, { ...exchange, userId: otherCustomer }), /Resume settlement/);
+
   const [saved] = confirmations.savedExchangeConfirmations();
   const send = t.mock.method(globalThis, 'fetch', async () => Response.json(result('SETTLED'), { status: 201 }));
 
@@ -116,6 +137,20 @@ test('Needs Review can replay the outstanding confirmation saved by the old form
   assert.equal((await confirmations.resumeExchangeConfirmation(saved)).result.status, 'SETTLED');
   assert.equal(send.mock.calls[0].arguments[1].headers['Idempotency-Key'], 'original-confirmation');
   assert.deepEqual(confirmations.savedExchangeConfirmations(), []);
+});
+
+test('unresolved cases omits the saved confirmations panel and history can open an unknown quote', (t) => {
+  const storage = browserStorage(t);
+  storage.setItem(legacyKey, JSON.stringify({ userId: customer, quoteId: firstQuote, key: 'original-confirmation' }));
+  const cases = renderReview('/transactions/review');
+  assert.match(cases, /Case queue/);
+  assert.doesNotMatch(cases, /Saved confirmations|Retry confirmation|Resume settlement/);
+
+  const history = renderReview(`/transactions/review?view=history&quoteId=${firstQuote}`);
+  assert.match(history, /Exchange ID or saved quote ID/);
+  assert.match(history, /Retry confirmation/);
+  assert.match(history, new RegExp(`Quote ${firstQuote} · Outcome unknown`));
+  assert.doesNotMatch(history, /Saved confirmations/);
 });
 
 test('submission notifications distinguish full settlement from partial, pending, unknown, and rejected outcomes', () => {
@@ -126,9 +161,9 @@ test('submission notifications distinguish full settlement from partial, pending
   for (const status of ['PENDING', 'REQUIRES_REVIEW', 'PARTIALLY_SETTLED', 'UNMATCHED']) {
     assert.equal(exchangeSubmissionNotice({ kind: 'reported', result: result(status) }, '0').severity, 'warning', status);
   }
-  const unknown = exchangeSubmissionNotice({ kind: 'uncertain', message: 'Connection lost.' }, '0');
+  const unknown = exchangeSubmissionNotice({ kind: 'uncertain', message: 'Connection lost.', quoteId: firstQuote }, '0');
   assert.equal(unknown.severity, 'warning');
-  assert.equal(unknown.path, '/transactions/review');
+  assert.equal(unknown.path, `/transactions/review?view=history&quoteId=${firstQuote}`);
   const rejected = exchangeSubmissionNotice({ kind: 'rejected', message: 'The quote expired.' }, '0');
   assert.equal(rejected.severity, 'warning');
   assert.equal(rejected.message, 'The quote expired.');

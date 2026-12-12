@@ -46,14 +46,14 @@ export function exchangeHistoryPath(batchId: string): string {
   return `/transactions/review?view=history&batchId=${encodeURIComponent(batchId)}`;
 }
 
-/** Present a submission based on the service's settlement status and the original quote coverage. */
+/** Present settlement and quote coverage, linking an uncertain submission to its saved quote. */
 export function exchangeSubmissionNotice(outcome: ConfirmationOutcome, unallocatedSourceAmount: string) {
   if (outcome.kind === 'rejected') return { severity: 'warning' as const, message: outcome.message };
   if (outcome.kind === 'uncertain') return {
     severity: 'warning' as const,
-    message: `${outcome.message} The original confirmation is saved in Needs Review.`,
-    path: '/transactions/review',
-    link: 'Needs Review',
+    message: `${outcome.message} Open Exchange history to retry the original confirmation.`,
+    path: `/transactions/review?view=history&quoteId=${encodeURIComponent(outcome.quoteId)}`,
+    link: 'Exchange history',
   };
 
   const { status, batchId } = outcome.result;

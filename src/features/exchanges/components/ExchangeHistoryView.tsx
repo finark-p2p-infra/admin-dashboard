@@ -1,30 +1,61 @@
 import { type FormEvent, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Box, Button, Card, Chip, Divider, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import ParticipantFees from '../../fees/components/ParticipantFees';
 import { getAdminExchange, searchAdminExchanges, type AdminExchange, type ExchangeFilters } from '../api/adminExchangesApi';
+import { resumeExchangeConfirmation, savedExchangeConfirmations } from '../api/exchangeConfirmations';
 import { caseDate, readableCaseCode } from '../casePresentation';
 
 const statuses = ['PENDING', 'PARTIALLY_SETTLED', 'UNMATCHED', 'REQUIRES_REVIEW', 'SETTLED'];
 
-/** Show exchange search and details, opening a linked exchange by its batch ID when provided. */
-export default function ExchangeHistoryView({ initialStatus, initialBatchId, onOpenCase }: {
-  initialStatus: string; initialBatchId: string; onOpenCase: (matchId: string) => void;
+/** Show exchange history and offer a replay for the original confirmation when the selected record permits it. */
+export default function ExchangeHistoryView({ initialStatus, initialReference, onOpenCase }: {
+  initialStatus: string; initialReference: string; onOpenCase: (matchId: string) => void;
 }) {
+  const queryClient = useQueryClient();
   const defaultStatus = statuses.includes(initialStatus) ? initialStatus : '';
+  const defaultReference = initialReference.trim().toLowerCase();
   const [userId, setUserId] = useState('');
   const [status, setStatus] = useState(defaultStatus);
-  const [reference, setReference] = useState(initialBatchId);
+  const [reference, setReference] = useState(defaultReference);
   const [filters, setFilters] = useState<ExchangeFilters>({ page: 0, size: 20, status: defaultStatus || undefined });
-  const [selected, setSelected] = useState<string | null>(initialBatchId || null);
+  const [selectedReference, setSelectedReference] = useState<string | null>(defaultReference || null);
+  const confirmations = savedExchangeConfirmations();
+  const savedQuote = confirmations.find(item => item.quoteId.toLowerCase() === selectedReference);
+  const unknownQuotes = confirmations.filter(item => !item.batchId);
+  const selectedBatchId = savedQuote ? savedQuote.batchId?.toLowerCase() ?? null : selectedReference;
   const list = useQuery({ queryKey: ['admin-exchanges', filters], queryFn: () => searchAdminExchanges(filters), retry: false });
-  const detail = useQuery({ queryKey: ['admin-exchange', selected], queryFn: () => getAdminExchange(selected!), enabled: !!selected, retry: false });
+  const detail = useQuery({ queryKey: ['admin-exchange', selectedBatchId], queryFn: () => getAdminExchange(selectedBatchId!),
+    enabled: !!selectedBatchId, retry: false });
+  const exchange = detail.isSuccess ? detail.data : undefined;
+  const pendingConfirmation = exchange?.status === 'PENDING' ? confirmations.find(item =>
+    item.quoteId === exchange.quoteId && item.userId === exchange.userId && (!item.batchId || item.batchId === exchange.batchId)) : undefined;
+  const confirmation = selectedBatchId ? pendingConfirmation : savedQuote;
+  const replay = useMutation({
+    mutationFn: resumeExchangeConfirmation,
+    networkMode: 'always',
+    retry: false,
+    /** Open the reported exchange and refresh the records that reflect its settlement. */
+    onSuccess(outcome, original) {
+      if (outcome.kind !== 'reported') return;
+      const { batchId } = outcome.result;
+      const quoteId = original.quoteId.toLowerCase();
+      setSelectedReference(current => current === quoteId ? batchId : current);
+      setReference(current => current.trim().toLowerCase() === quoteId ? batchId : current);
+      void queryClient.invalidateQueries({ queryKey: ['operations-exchange-cases'] });
+      void queryClient.invalidateQueries({ queryKey: ['operations-exchange-case'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-exchanges'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-exchange', batchId] });
+    },
+  });
+  const replayWarning = confirmation?.quoteId === replay.variables?.quoteId && replay.data?.kind === 'uncertain'
+    ? replay.data.message : null;
 
   /** Apply exact filters and refresh when the operator repeats the same search. */
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSelected(null);
+    setSelectedReference(null);
     const next = { userId: userId.trim() || undefined, status: status || undefined, page: 0, size: 20 };
     if (filters.userId === next.userId && filters.status === next.status && (filters.page ?? 0) === 0) {
       void list.refetch();
@@ -33,12 +64,12 @@ export default function ExchangeHistoryView({ initialStatus, initialBatchId, onO
     }
   }
 
-  /** Open the original exchange by reference separately from the current results. */
+  /** Open an exchange or a saved quote independently of the current search results. */
   function findReference(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const requested = reference.trim() || null;
-    if (requested === selected) void detail.refetch();
-    else setSelected(requested);
+    const requested = reference.trim().toLowerCase() || null;
+    if (requested !== selectedReference) setSelectedReference(requested);
+    else if (selectedBatchId) void detail.refetch();
   }
 
   return <Stack spacing={2.5}>
@@ -56,7 +87,12 @@ export default function ExchangeHistoryView({ initialStatus, initialBatchId, onO
       </Box>
       <Box component="form" onSubmit={findReference} sx={{ mt: 1.5 }}>
         <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5}>
-          <TextField label="Exchange ID" value={reference} onChange={event => setReference(event.target.value)} size="small" fullWidth />
+          <TextField label={unknownQuotes.length ? 'Exchange ID or saved quote ID' : 'Exchange ID'} value={reference}
+            onChange={event => setReference(event.target.value)} size="small" fullWidth
+            slotProps={{ htmlInput: { list: unknownQuotes.length ? 'saved-exchange-quotes' : undefined } }} />
+          {unknownQuotes.length > 0 && <datalist id="saved-exchange-quotes">
+            {unknownQuotes.map(item => <option key={item.quoteId} value={item.quoteId} />)}
+          </datalist>}
           <Button type="submit" variant="outlined" disabled={!reference.trim()} sx={{ flexShrink: 0 }}>Find exchange</Button>
         </Stack>
       </Box>
@@ -73,12 +109,12 @@ export default function ExchangeHistoryView({ initialStatus, initialBatchId, onO
         {list.data.content.length === 0 ? <Typography color="text.secondary" sx={{ px: 2.5, pb: 2 }}>No exchanges found.</Typography> :
           <TableContainer><Table aria-label="Exchange history results" sx={{ minWidth: 670 }}>
             <TableHead><TableRow>{['Exchange', 'User', 'Status', 'Created', 'Action'].map(label => <TableCell key={label} scope="col">{label}</TableCell>)}</TableRow></TableHead>
-            <TableBody>{list.data.content.map(row => <TableRow key={row.batchId} selected={selected === row.batchId}>
+            <TableBody>{list.data.content.map(row => <TableRow key={row.batchId} selected={selectedBatchId === row.batchId}>
               <TableCell component="th" scope="row" sx={{ overflowWrap: 'anywhere' }}>{row.batchId}</TableCell>
               <TableCell sx={{ overflowWrap: 'anywhere' }}>{row.userId}</TableCell>
               <TableCell><Chip size="small" label={readableCaseCode(row.status)} /></TableCell>
               <TableCell>{caseDate(row.createdAt)}</TableCell>
-              <TableCell><Button aria-label={`View exchange ${row.batchId}`} onClick={() => setSelected(row.batchId)}>View</Button></TableCell>
+              <TableCell><Button aria-label={`View exchange ${row.batchId}`} onClick={() => setSelectedReference(row.batchId)}>View</Button></TableCell>
             </TableRow>)}</TableBody>
           </Table></TableContainer>}
         <Stack direction="row" spacing={1.5} alignItems="center" sx={{ p: 2, flexWrap: 'wrap' }}>
@@ -89,11 +125,19 @@ export default function ExchangeHistoryView({ initialStatus, initialBatchId, onO
       </>}
     </Card>
 
-    {selected && <Card component="section" aria-label="Exchange details" variant="outlined" sx={{ p: 2.5 }}>
-      <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" sx={{ mb: 1.5 }}>
+    {selectedReference && <Card component="section" aria-label="Exchange details" variant="outlined" sx={{ p: 2.5 }}>
+      <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" flexWrap="wrap" sx={{ mb: 1.5 }}>
         <Typography variant="h6" component="h2">Exchange details</Typography>
-        <Button variant="outlined" disabled={detail.isFetching} onClick={() => void detail.refetch()}>Refresh status</Button>
+        <Stack direction="row" gap={1} flexWrap="wrap">
+          {selectedBatchId && <Button variant="outlined" disabled={detail.isFetching} onClick={() => void detail.refetch()}>Refresh status</Button>}
+          {confirmation && <Button variant="outlined" disabled={replay.isPending || detail.isFetching}
+            onClick={() => replay.mutate(confirmation)}>
+            {selectedBatchId ? 'Resume settlement' : 'Retry confirmation'}
+          </Button>}
+        </Stack>
       </Stack>
+      {!selectedBatchId && savedQuote && <Typography sx={{ overflowWrap: 'anywhere' }}>Quote {savedQuote.quoteId} · Outcome unknown</Typography>}
+      {replayWarning && <Alert severity="warning" sx={{ mb: 1.5 }}>{replayWarning}</Alert>}
       {detail.isFetching && <LoadingStatus label="Loading exchange…" />}
       {detail.isError && <Alert severity="error" action={<Button color="inherit" onClick={() => void detail.refetch()}>Retry</Button>}>
         {detail.error instanceof Error ? detail.error.message : 'Unable to load the exchange.'}

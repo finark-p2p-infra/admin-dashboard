@@ -2,15 +2,14 @@ import { Box, Tab, Tabs, Typography } from '@mui/material';
 import { useSearchParams } from 'react-router-dom';
 import ExchangeHistoryView from '../components/ExchangeHistoryView';
 import OperationsCaseQueue from '../components/OperationsCaseQueue';
-import SavedExchangeConfirmations from '../components/SavedExchangeConfirmations';
 
 type ReviewView = 'cases' | 'history';
 
-/** Open the operations queue with saved confirmations and support direct links to exchange history. */
+/** Open the case queue or exchange history, taking direct links to exchanges and saved quotes. */
 export default function NeedsReviewPage() {
   const [params, setParams] = useSearchParams();
   const status = params.get('status') ?? '';
-  const batchId = params.get('batchId') ?? '';
+  const reference = params.get('batchId') || params.get('quoteId') || '';
   const view: ReviewView = params.get('view') === 'history' || params.has('status') ? 'history' : 'cases';
 
   /** Switch views while preserving direct case links. */
@@ -22,6 +21,7 @@ export default function NeedsReviewPage() {
       next.delete('view');
       next.delete('status');
       next.delete('batchId');
+      next.delete('quoteId');
     }
     setParams(next);
   }
@@ -32,6 +32,7 @@ export default function NeedsReviewPage() {
     next.delete('view');
     next.delete('status');
     next.delete('batchId');
+    next.delete('quoteId');
     next.set('matchId', matchId);
     setParams(next);
   }
@@ -44,10 +45,10 @@ export default function NeedsReviewPage() {
       <Tab label="Exchange history" value="history" id="exchange-history-tab" aria-controls="exchange-history-panel" />
     </Tabs>
     <Box role="tabpanel" hidden={view !== 'cases'} id="exchange-cases-panel" aria-labelledby="exchange-cases-tab">
-      {view === 'cases' && <><SavedExchangeConfirmations /><OperationsCaseQueue /></>}
+      {view === 'cases' && <OperationsCaseQueue />}
     </Box>
     <Box role="tabpanel" hidden={view !== 'history'} id="exchange-history-panel" aria-labelledby="exchange-history-tab">
-      {view === 'history' && <ExchangeHistoryView key={`${status}:${batchId}`} initialStatus={status} initialBatchId={batchId}
+      {view === 'history' && <ExchangeHistoryView key={`${status}:${reference}`} initialStatus={status} initialReference={reference}
         onOpenCase={openHistoricalCase} />}
     </Box>
   </Box>;

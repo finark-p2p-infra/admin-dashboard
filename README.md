@@ -241,10 +241,11 @@ for full settlement or a warning for other outcomes. You can request another
 quote as soon as the submission request returns. Find and refresh the exchange
 in **Needs Review → Exchange history**.
 
-The browser saves each confirmation before sending it. In **Needs Review →
-Unresolved cases**, **Saved confirmations** can replay a pending or uncertain
-submission with its original idempotency key. Clearing browser storage removes
-those local retry records. **Transactions** shows recorded transaction details.
+The browser saves each confirmation before sending it. Open a pending exchange
+in **Exchange history** and choose **Resume settlement** when the browser has
+its original confirmation. After an uncertain submission, open the saved quote
+from the notification or search by its quote ID to **Retry confirmation** with
+the original idempotency key. **Transactions** shows recorded transaction details.
 
 Transaction details and exchange legs show both participants' recorded fees
 using Settlement's internal admin endpoint. A missing fee is shown as unavailable,
