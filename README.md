@@ -146,6 +146,11 @@ for the selected user and collects an ordered selection in the current screen;
 results are indicative and do not reserve funds or offer capacity. To review a
 quote and confirm an exchange, use the Exchanges workflow under Transactions.
 
+In **Offer details**, choose **View match history** to see completed matches,
+newest first. Amount used is in the offer's target currency. Exchange amount
+is in the offer's source currency. Name lookup runs separately for the matcher
+IDs on the current page. The local read route uses a loopback `MATCHING_API_URL`.
+
 Offer creation saves its exact payload and idempotency key in the browser tab
 before sending. If the result is uncertain, retry the same request or review
 the user's offers and wallet; a retry after expiry may not establish the
@@ -280,10 +285,13 @@ last recorded evidence. Open a case to see its hold reason, original financial
 references, exact amounts by currency, and investigation and recovery history.
 Refresh the case to retrieve the current details.
 
-The dashboard displays case review details. The detail view distinguishes completed settlement,
-definitive failure, outcomes being checked and pending recovery. Authoritative
-eligibility and confirmed release amounts come from Matching. Authorized
-financial actions continue through the protected Matching recovery command.
+The detail view distinguishes completed settlement, definitive failure,
+outcomes being checked and pending recovery. When Matching authorizes a
+reservation-stage case for recovery, choose **Recover funds**. Refresh case
+evidence to check the current outcome. Choose **Recover funds** again when
+Wallet is available to resume a pending recovery. The case records whether
+funds were returned to the customer's available balance or no funds were
+reserved.
 
 **Exchange history** retains lookup by user, status and exchange ID, including
 the original quoted source shortfall, target settlement totals and leg fees.
@@ -293,9 +301,11 @@ For private local case review, start Matching with the `local` Spring profile,
 `MATCHING_OPERATIONS_CASES_ENABLED=true`, and a loopback HTTP listener. Set
 `MATCHING_API_URL` to that loopback origin and set
 `MATCHING_OPERATIONS_CASES_READER_ID` to a UUID in the dashboard process or
-`.env.local`. Vite supplies that ID as `X-Admin-User-Id` for the two case read
-routes. Hold reasons and case history come from Matching's stored records and
-are available with recovery disabled. To add an investigation locally, call
+`.env.local`. Vite supplies that ID as `X-Admin-User-Id` for case reads and
+reservation recovery. Recovery requires a same-origin request. Matching checks
+whether the configured operator may recover the case. Hold reasons and case
+history come from Matching's stored records and are available with recovery
+disabled. To add an investigation locally, call
 Matching's `POST /internal/matching/operations/exchange-cases/{matchId}/investigations`
-with `X-Admin-User-Id`. A shared deployment requires a trusted
-admin gateway to authenticate and authorize case reads.
+with `X-Admin-User-Id`. A shared deployment requires a trusted admin gateway
+to authenticate and authorize case reads and recovery writes.

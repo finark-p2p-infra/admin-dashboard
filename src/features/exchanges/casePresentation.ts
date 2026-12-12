@@ -1,4 +1,4 @@
-import type { CaseRecoveryStatus, OperationsExchangeCase, SettlementOutcome } from './api/operationsCasesApi';
+import type { CaseRecoveryStatus, OperationsExchangeCase, ReservationRecoveryOutcome, SettlementOutcome } from './api/operationsCasesApi';
 import type { ConfirmationOutcome } from './api/exchangeConfirmations';
 
 const evidenceLabels: Record<SettlementOutcome, string> = {
@@ -24,9 +24,14 @@ export function recoveryAvailability(caseDetail: OperationsExchangeCase): string
   return caseDetail.actions.canRecover ? 'Eligible and authorized' : 'Eligible · recovery permission required';
 }
 
-/** Return the service-confirmed release in its original currency and precision. */
+/** Represent both completed reservation outcomes in operator-facing language. */
+export function reservationOutcomeLabel(outcome: ReservationRecoveryOutcome): string {
+  return outcome === 'FUNDS_RETURNED' ? 'Funds returned to available balance' : 'No funds were reserved';
+}
+
+/** Return the service-confirmed release in its original currency and precision when funds were returned. */
 export function confirmedRelease(recovery: OperationsExchangeCase['evidence']['recovery']): string | null {
-  return recovery?.status === 'COMPLETED' && recovery.releasedAmount !== null
+  return recovery?.status === 'COMPLETED' && recovery.reservationOutcome !== 'NO_FUNDS_RESERVED' && recovery.releasedAmount !== null
     ? `${recovery.releasedAmount} ${recovery.currency}`
     : null;
 }

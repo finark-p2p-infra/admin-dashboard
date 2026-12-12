@@ -19,6 +19,52 @@ function pageResponse(content = offer, metadata = '"page":0,"size":20,"totalElem
   return new Response(`{"content":[${content}],${metadata}}`, { status: 200 });
 }
 
+const matchedOfferId = 'ae86aa75-1c52-4e1e-a93f-70966bed7714';
+const matchId = '00000000-0000-4000-8000-000000000002';
+const matcherUserId = '00000000-0000-4000-8000-000000000012';
+const matchedAt = '2026-12-01T14:02:59.123456Z';
+const matchRow = `{"matchId":"${matchId}","offerId":"${matchedOfferId}","matcherUserId":"${matcherUserId}","counterAmount":123456789012345.6789,"matchedAmount":0.00010000,"matchedAt":"${matchedAt}"}`;
+
+/** Produce the Match History API page with raw precision-sensitive JSON tokens. */
+function matchHistoryResponse(content, metadata) {
+  return new Response(`{"content":[${content}],${metadata}}`);
+}
+
+test('offer match history requests one page and retains exact decimal tokens and server row order', async () => {
+  const olderMatchId = '00000000-0000-4000-8000-000000000000';
+  const olderMatchDate = '2026-12-01T13:59:00Z';
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, `/internal/admin/exchanges/offers/${matchedOfferId}/matches?page=1&size=20`);
+    assert.equal(init.method, 'GET');
+    assert.equal(init.cache, 'no-store');
+    const older = matchRow.replace(matchId, olderMatchId).replace(matchedAt, olderMatchDate);
+    return matchHistoryResponse(`${matchRow},${older}`, '"page":1,"size":20,"totalElements":22,"totalPages":2,"first":false,"last":true');
+  };
+  const first = { matchId, offerId: matchedOfferId, matcherUserId, counterAmount: '123456789012345.6789', matchedAmount: '0.00010000', matchedAt };
+  assert.deepEqual(await api.listOfferMatches(matchedOfferId, 1), {
+    content: [first, { ...first, matchId: olderMatchId, matchedAt: olderMatchDate }],
+    page: 1, size: 20, totalElements: 22, totalPages: 2, first: false, last: true,
+  });
+});
+
+test('offer match history distinguishes empty pages from unavailable or invalid data', async () => {
+  const empty = '"page":0,"size":20,"totalElements":0,"totalPages":0,"first":true,"last":true';
+  globalThis.fetch = async () => matchHistoryResponse('', empty);
+  assert.deepEqual(await api.listOfferMatches(matchedOfferId), {
+    content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, first: true, last: true,
+  });
+  const single = '"page":0,"size":20,"totalElements":1,"totalPages":1,"first":true,"last":true';
+  for (const invalid of [matchRow.replace(matchedOfferId, matchId), matchRow.replace(matchedAt, 'unknown'),
+    matchRow.replace('0.00010000', '-0.00010000')]) {
+    globalThis.fetch = async () => matchHistoryResponse(invalid, single);
+    await assert.rejects(api.listOfferMatches(matchedOfferId), /invalid offer match/);
+  }
+  globalThis.fetch = async () => matchHistoryResponse('', empty.replace('"page":0', '"page":1'));
+  await assert.rejects(api.listOfferMatches(matchedOfferId), /invalid match history pagination/);
+  globalThis.fetch = async () => new Response('upstream diagnostic', { status: 503 });
+  await assert.rejects(api.listOfferMatches(matchedOfferId), { message: 'Could not load the offer match history from Matching.', status: 503 });
+});
+
 test('offer listing uses admin filters and preserves decimal precision', async () => {
   let url;
   globalThis.fetch = async (input) => { url = input; return pageResponse(); };

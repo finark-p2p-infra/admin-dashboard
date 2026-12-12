@@ -7,6 +7,10 @@ const uuidSegment = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 const uuidPattern = new RegExp(`^${uuidSegment}$`);
 const caseRoute = `^/internal/matching/operations/exchange-cases(?:/${uuidSegment})?`;
 const caseReadPath = new RegExp(caseRoute + '$');
+const reservationRecoveryRoute = `^/internal/matching/operations/exchange-cases/${uuidSegment}/reservation-recovery`;
+const reservationRecoveryPath = new RegExp(reservationRecoveryRoute + '$');
+const offerMatchHistoryRoute = `^/internal/admin/exchanges/offers/${uuidSegment}/matches`;
+const offerMatchHistoryPath = new RegExp(offerMatchHistoryRoute + '$');
 const offerRecoveryRoute = `^/api/v1/offers/${uuidSegment}/(?:inactive-funds|recoveries(?:/${uuidSegment}(?:/resume)?)?)`;
 const offerRecoveryPath = new RegExp(offerRecoveryRoute + '$');
 const { crypto, console } = globalThis as unknown as {
@@ -14,7 +18,7 @@ const { crypto, console } = globalThis as unknown as {
   console: { warn(...details: unknown[]): void };
 };
 
-/** Return the loopback HTTP origin to which the proxy may forward a local identity. */
+/** Return the loopback HTTP origin permitted for a protected local proxy route. */
 function loopbackTarget(value: string): string | null {
   const origin = /^(http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?)\/?$/i.exec(value);
   if (!origin || (origin[2] && (Number(origin[2]) < 1 || Number(origin[2]) > 65_535))) return null;
@@ -29,11 +33,13 @@ function hasBodyFraming(headers: Record<string, string | undefined>): boolean {
 
 /**
  * Permit the local dashboard routes, attach configured identities and trace failed recovery requests.
+ * @param offerMatchHistoryEnabled whether Matching has a valid loopback origin for offer match history
  * @param caseReaderId local reader UUID enabled for a valid loopback Matching origin
  * @param offerRecoveryAdminId local operator UUID enabled for a valid loopback Offer origin
  */
 function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string | undefined, offerAdminUserId: string | undefined,
-  depositAdminId: string | undefined, transferAdminId: string | undefined, caseReaderId?: string, offerRecoveryAdminId?: string) {
+  depositAdminId: string | undefined, transferAdminId: string | undefined, offerMatchHistoryEnabled: boolean,
+  caseReaderId?: string, offerRecoveryAdminId?: string) {
   middlewares.use((req, res, next) => {
     // The project does not otherwise need Node's ambient type package.
     const request = req as unknown as {
@@ -41,17 +47,53 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
     };
     const path = (request.url || '').split('?')[0];
     if (!path.startsWith('/api/') && !path.startsWith('/internal/')) return next();
-    if (caseReadPath.test(path) && request.method === 'GET') {
+    if (offerMatchHistoryPath.test(path) && request.method === 'GET') {
       const { host, origin, 'sec-fetch-site': fetchSite } = request.headers;
       if (!isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, fetchSite)) {
         res.statusCode = 403;
-        res.end('Operations case review requires a same-origin loopback request.');
+        res.end('Offer match history requires a same-origin loopback request.');
         return;
       }
       if (hasBodyFraming(request.headers)) {
         res.statusCode = 400;
         res.setHeader('Connection', 'close');
-        res.end('Operations case reads require an empty request body.');
+        res.end('Offer match history requires an empty request body.');
+        return;
+      }
+      if (!offerMatchHistoryEnabled) {
+        res.statusCode = 503;
+        res.end('Offer match history requires a loopback Matching origin.');
+        return;
+      }
+      // Matching's internal admin route trusts the network boundary. Forward no caller identities or credentials.
+      for (const header of Object.keys(request.headers)) {
+        if (header !== 'host') delete request.headers[header];
+      }
+      request.headers.accept = 'application/json';
+      return next();
+    }
+    const reservationRecovery = reservationRecoveryPath.test(path) && request.url === path && request.method === 'POST';
+    if ((caseReadPath.test(path) && request.method === 'GET') || reservationRecovery) {
+      const { host, origin, 'sec-fetch-site': fetchSite, 'x-correlation-id': suppliedReference } = request.headers;
+      const correlationId = reservationRecovery ?
+        (typeof suppliedReference === 'string' && uuidPattern.test(suppliedReference) ? suppliedReference : crypto.randomUUID()) : undefined;
+      if (correlationId) {
+        res.setHeader('X-Correlation-Id', correlationId);
+        res.once('finish', () => {
+          if (res.statusCode >= 400) console.warn('Matching reservation recovery request failed', { correlationId, path, status: res.statusCode });
+        });
+      }
+      if (!isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, fetchSite)
+          || (reservationRecovery && !isAllowedLocalWriteOrigin(origin, host))) {
+        res.statusCode = 403;
+        res.end(reservationRecovery ? 'Reservation recovery requires a same-origin loopback write.'
+          : 'Operations case review requires a same-origin loopback request.');
+        return;
+      }
+      if (hasBodyFraming(request.headers)) {
+        res.statusCode = 400;
+        res.setHeader('Connection', 'close');
+        res.end(reservationRecovery ? 'Reservation recovery requires an empty request body.' : 'Operations case reads require an empty request body.');
         return;
       }
       if (!caseReaderId) {
@@ -65,6 +107,7 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       }
       request.headers.accept = 'application/json';
       request.headers['x-admin-user-id'] = caseReaderId;
+      if (correlationId) request.headers['x-correlation-id'] = correlationId;
       return next();
     }
     const startOfferRecovery = path.endsWith('/recoveries');
@@ -239,8 +282,8 @@ export default defineConfig(({ mode }) => {
   const settlement = env.SETTLEMENT_API_URL || proxyDefaults.SETTLEMENT_API_URL;
   const deposit = env.DEPOSIT_API_URL || proxyDefaults.DEPOSIT_API_URL;
   const transfer = env.TRANSFER_API_URL || proxyDefaults.TRANSFER_API_URL;
-  const caseTarget = loopbackTarget(matching);
-  const caseReaderId = caseTarget && uuidPattern.test(env.MATCHING_OPERATIONS_CASES_READER_ID ?? '')
+  const matchingLoopbackTarget = loopbackTarget(matching);
+  const caseReaderId = matchingLoopbackTarget && uuidPattern.test(env.MATCHING_OPERATIONS_CASES_READER_ID ?? '')
     ? env.MATCHING_OPERATIONS_CASES_READER_ID : undefined;
   const offerRecoveryTarget = loopbackTarget(offer);
   const offerRecoveryAdminId = offerRecoveryTarget && uuidPattern.test(env.OFFER_ADMIN_USER_ID ?? '')
@@ -261,16 +304,22 @@ export default defineConfig(({ mode }) => {
     '^/internal/wallets/currencies(?:\\?.*)?$': wallet,
     '^/internal/wallets/users/[0-9a-fA-F-]{36}(?:/availability|/ledger)?(?:\\?.*)?$': wallet,
   };
-  if (caseTarget && caseReaderId) proxy[caseRoute + '(?:\\?.*)?$'] = { target: caseTarget, changeOrigin: true };
+  if (matchingLoopbackTarget) {
+    proxy[offerMatchHistoryRoute + '(?:\\?.*)?$'] = { target: matchingLoopbackTarget, changeOrigin: true };
+    if (caseReaderId) {
+      proxy[caseRoute + '(?:\\?.*)?$'] = { target: matchingLoopbackTarget, changeOrigin: true };
+      proxy[reservationRecoveryRoute + '$'] = { target: matchingLoopbackTarget, changeOrigin: true };
+    }
+  }
   if (offerRecoveryTarget && offerRecoveryAdminId) {
     proxy[offerRecoveryRoute + '(?:\\?.*)?$'] = { target: offerRecoveryTarget, changeOrigin: true };
   }
   const localApiRoutes: Plugin = {
     name: 'local-api-routes',
     configureServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID,
-      env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, caseReaderId, offerRecoveryAdminId),
+      env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, Boolean(matchingLoopbackTarget), caseReaderId, offerRecoveryAdminId),
     configurePreviewServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID,
-      env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, caseReaderId, offerRecoveryAdminId),
+      env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, Boolean(matchingLoopbackTarget), caseReaderId, offerRecoveryAdminId),
   };
 
   return {

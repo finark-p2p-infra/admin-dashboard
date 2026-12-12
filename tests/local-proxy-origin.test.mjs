@@ -38,6 +38,33 @@ function guard(method, url, headers, remoteAddress = '127.0.0.1') {
   return state;
 }
 
+test('offer match history forwards only a bodyless same-origin local GET and strips browser credentials', () => {
+  const root = '/internal/admin/exchanges/offers';
+  const path = `${root}/${id}/matches`;
+  const host = '127.0.0.1:5173';
+  const result = guard('GET', `${path}?page=0&size=20`, { host, origin: `http://${host}`, 'sec-fetch-site': 'same-origin',
+    authorization: 'Bearer browser-provided', cookie: 'unrelated=yes', 'x-admin-user-id': id,
+    'x-user-id': id, 'x-forwarded-for': '127.0.0.1', 'content-length': '0' });
+  assert.equal(result.next, true);
+  assert.deepEqual(result.headers, { host, accept: 'application/json' });
+  for (const method of ['POST', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']) {
+    assert.equal(guard(method, path, { host }).status, 404, method);
+  }
+  for (const invalid of [`${root}/invalid/matches`, `${root}/${id}`, `${path}/extra`]) {
+    assert.equal(guard('GET', invalid, { host }).status, 404, invalid);
+  }
+  for (const headers of [{ host: 'dashboard.example' }, { host, origin: 'https://outside.example' },
+    { host, 'sec-fetch-site': 'cross-site' }]) {
+    assert.equal(guard('GET', path, headers).status, 403);
+  }
+  assert.equal(guard('GET', path, { host, 'x-forwarded-for': '127.0.0.1' }, '192.0.2.5').status, 403);
+  for (const headers of [{ 'content-length': '12' }, { 'transfer-encoding': 'chunked' }]) {
+    const rejected = guard('GET', path, { host, ...headers });
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.responseHeaders.connection, 'close');
+  }
+});
+
 test('case review proxies only the original GET routes with its configured reader ID', () => {
   const root = '/internal/matching/operations/exchange-cases';
   const host = '127.0.0.1:5173';
@@ -79,6 +106,36 @@ test('case reads reject request body framing before attaching the reader ID', ()
     assert.equal(rejected.headers['x-admin-user-id'], undefined);
   }
   assert.equal(guard('GET', path, { host, 'content-length': '0' }).next, true);
+});
+
+test('reservation recovery forwards only the exact same-origin bodyless POST with the configured identity', (t) => {
+  const warning = t.mock.method(console, 'warn', () => {});
+  const root = '/internal/matching/operations/exchange-cases';
+  const path = `${root}/${id}/reservation-recovery`;
+  const host = '127.0.0.1:5173';
+  const origin = `http://${host}`;
+  const reference = '00000000-0000-4000-8000-000000000007';
+  const result = guard('POST', path, { host, origin, 'sec-fetch-site': 'same-origin', 'content-length': '0',
+    'x-admin-user-id': id, 'x-user-id': id, 'x-correlation-id': reference,
+    authorization: 'Bearer browser-provided', 'x-forwarded-for': '127.0.0.1', cookie: 'unrelated=yes' });
+  assert.equal(result.next, true);
+  assert.equal(result.responseHeaders['x-correlation-id'], reference);
+  assert.deepEqual(result.headers, { host, accept: 'application/json', 'x-admin-user-id': caseReaderId, 'x-correlation-id': reference });
+  for (const [method, route] of [['GET', path], ['POST', `${path}?id=unexpected`], ['POST', `${path}/extra`],
+    ['POST', `${root}/invalid/reservation-recovery`], ['POST', `${root}/${id}/investigations`]]) {
+    assert.equal(guard(method, route, { host, origin }).status, 404);
+  }
+  for (const headers of [{ host }, { host, origin: 'https://outside.example' }, { host, origin, 'sec-fetch-site': 'cross-site' }]) {
+    assert.equal(guard('POST', path, headers).status, 403);
+  }
+  assert.equal(guard('POST', path, { host, origin }, '192.0.2.5').status, 403);
+  for (const headers of [{ 'content-length': '12' }, { 'transfer-encoding': 'chunked' }]) {
+    const rejected = guard('POST', path, { host, origin, ...headers, 'x-correlation-id': 'invalid reference' });
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.responseHeaders.connection, 'close');
+    assert.match(rejected.responseHeaders['x-correlation-id'], /^[0-9a-f-]{36}$/);
+    assert.equal(warning.mock.calls.at(-1).arguments[1].correlationId, rejected.responseHeaders['x-correlation-id']);
+  }
 });
 
 test('Offer recovery forwards the configured operator on only the four supported requests', () => {

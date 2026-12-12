@@ -7,7 +7,7 @@ const source = await readFile(new URL('../src/features/exchanges/casePresentatio
 const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const { confirmedRelease, evidenceLabel, recoveryAvailability, recoveryLabel } =
+const { confirmedRelease, evidenceLabel, recoveryAvailability, recoveryLabel, reservationOutcomeLabel } =
   await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
 
 test('settlement observations and recovery progress have separate labels', () => {
@@ -32,4 +32,7 @@ test('a confirmed release retains its exact decimal text while uncertain amounts
   assert.equal(confirmedRelease({ status: 'WALLET_PENDING', releasedAmount, currency: 'NGN' }), null);
   assert.equal(confirmedRelease({ status: 'COMPLETED', releasedAmount: null, currency: 'NGN' }), null);
   assert.equal(confirmedRelease({ status: 'COMPLETED', releasedAmount, currency: 'NGN' }), releasedAmount + ' NGN');
+  assert.equal(confirmedRelease({ status: 'COMPLETED', reservationOutcome: 'NO_FUNDS_RESERVED', releasedAmount: '0E-4', currency: 'NGN' }), null);
+  assert.equal(reservationOutcomeLabel('FUNDS_RETURNED'), 'Funds returned to available balance');
+  assert.equal(reservationOutcomeLabel('NO_FUNDS_RESERVED'), 'No funds were reserved');
 });

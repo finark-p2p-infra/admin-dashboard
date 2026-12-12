@@ -9,6 +9,15 @@ export interface Offer {
 }
 
 export interface OfferPage { content: Offer[]; page: number; size: number; totalElements: number; totalPages: number }
+/** Completed match amounts from the matcher's perspective, retained as exact decimal strings. */
+export interface OfferMatch {
+  matchId: string; offerId: string; matcherUserId: string;
+  counterAmount: string; matchedAmount: string; matchedAt: string;
+}
+export interface OfferMatchPage {
+  content: OfferMatch[]; page: number; size: number; totalElements: number; totalPages: number;
+  first: boolean; last: boolean;
+}
 /** One indicative marketplace offer. Amounts are in the maker's fromCurrency. */
 export interface MarketplaceOffer {
   offerId: string; fromCurrency: string; toCurrency: string; remainingAmount: string;
@@ -268,6 +277,58 @@ export async function listOffers(filters: { status?: OfferStatus; userId?: strin
     throw new OfferApiError('The Offer service returned invalid pagination information.');
   }
   return { content: result.content.map(mapOffer), page, size, totalElements, totalPages: Math.ceil(totalElements / size) };
+}
+
+/** Validate a completed match for the requested offer before showing its IDs, amounts and timestamp. */
+function mapOfferMatch(value: unknown, offerId: string): OfferMatch {
+  const match = value as Partial<OfferMatch> | null;
+  if (typeof match?.matchId !== 'string' || !uuidPattern.test(match.matchId)
+      || typeof match.offerId !== 'string' || match.offerId.toLowerCase() !== offerId.toLowerCase()
+      || typeof match.matcherUserId !== 'string' || !uuidPattern.test(match.matcherUserId)
+      || !isNonnegativeDecimal(match.counterAmount) || !isNonnegativeDecimal(match.matchedAmount)
+      || !isOffsetTimestamp(match.matchedAt)) {
+    throw new OfferApiError('Matching returned an invalid offer match.');
+  }
+  return { matchId: match.matchId, offerId: match.offerId, matcherUserId: match.matcherUserId,
+    counterAmount: match.counterAmount, matchedAmount: match.matchedAmount, matchedAt: match.matchedAt };
+}
+
+/** Read one page of completed matches for an offer, preserving Matching's ordering and exact decimals. */
+export async function listOfferMatches(offerId: string, page = 0): Promise<OfferMatchPage> {
+  if (!uuidPattern.test(offerId) || !Number.isSafeInteger(page) || page < 0) {
+    throw new OfferApiError('Select a valid offer and match history page.');
+  }
+  const size = 20;
+  const query = new URLSearchParams({ page: String(page), size: String(size) });
+  let response: Response;
+  try {
+    response = await fetch(`/internal/admin/exchanges/offers/${offerId}/matches?${query}`, {
+      method: 'GET', credentials: 'same-origin', redirect: 'error', cache: 'no-store', headers: { Accept: 'application/json' },
+    });
+  } catch {
+    throw new OfferApiError('Could not reach Matching to load the offer match history.');
+  }
+  if (!response.ok) throw new OfferApiError('Could not load the offer match history from Matching.', response.status);
+
+  let result: { content?: unknown; page?: unknown; size?: unknown; totalElements?: unknown; totalPages?: unknown;
+    first?: unknown; last?: unknown } | null;
+  try {
+    result = parseLosslessJson(await response.text()) as typeof result;
+  } catch {
+    throw new OfferApiError('Matching returned an unreadable match history response.');
+  }
+  const raw = [result?.page, result?.size, result?.totalElements, result?.totalPages];
+  if (!Array.isArray(result?.content) || !raw.every((value) => typeof value === 'string' && /^\d+$/.test(value))
+      || typeof result.first !== 'boolean' || typeof result.last !== 'boolean') {
+    throw new OfferApiError('Matching returned invalid match history pagination.');
+  }
+  const [actualPage, actualSize, totalElements, totalPages] = raw.map(Number);
+  if (![actualPage, actualSize, totalElements, totalPages].every(Number.isSafeInteger)
+      || actualPage !== page || actualSize !== size || result.content.length > actualSize || result.content.length > totalElements) {
+    throw new OfferApiError('Matching returned invalid match history pagination.');
+  }
+  return { content: result.content.map((match) => mapOfferMatch(match, offerId)), page: actualPage, size: actualSize,
+    totalElements, totalPages, first: result.first, last: result.last };
 }
 
 /** Create an offer on behalf of the selected user, retaining the same key and payload for recovery. */

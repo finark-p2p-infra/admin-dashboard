@@ -12,6 +12,7 @@ import {
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { cancelOffer, isPositiveDecimal, listOffers, uncertainOutcome } from '../api/offersApi';
 import type { Offer, OfferStatus } from '../api/offersApi';
+import OfferMatchHistoryDialog from '../components/OfferMatchHistoryDialog';
 import OfferRecoveryPanel from '../components/OfferRecoveryPanel';
 
 const statuses: OfferStatus[] = ['OPEN', 'PARTIALLY_FILLED', 'FULLY_FILLED', 'EXPIRED', 'CANCELLED'];
@@ -57,7 +58,7 @@ function Detail({ label, value }: { label: string; value: string }) {
   </Stack>;
 }
 
-/** Browse live offers and coordinate cancellation recovery without repeating uncertain writes. */
+/** Browse offers, open completed match history and coordinate cancellation recovery. */
 export default function OffersPage() {
   const location = useLocation();
   const navigation = location.state as { createdOfferId?: string; createdUserId?: string } | null;
@@ -68,6 +69,7 @@ export default function OffersPage() {
   const [status, setStatus] = useState<'All' | OfferStatus>('All');
   const [page, setPage] = useState(0);
   const [selectedId, setSelectedId] = useState(navigation?.createdOfferId ?? '');
+  const [matchHistoryOffer, setMatchHistoryOffer] = useState<Offer | null>(null);
   const [confirmation, setConfirmation] = useState<Offer | null>(null);
   const [reason, setReason] = useState('');
   const [message, setMessage] = useState('');
@@ -257,12 +259,16 @@ export default function OffersPage() {
           <Detail label="Created" value={displayDate(selected.createdAt)} /><Detail label="Expiry" value={selected.expiresAt === null ? 'No expiry' : displayDate(selected.expiresAt)} />
           {(selected.status === 'OPEN' || selected.status === 'PARTIALLY_FILLED') && <Button fullWidth variant="outlined" sx={{ mt: 2 }} disabled={Boolean(pending) || storage.unavailable || updating || result.isError || busy}
             onClick={() => { setReason(''); setConfirmation(selected); }}>Cancel offer</Button>}
+          <Button fullWidth variant="outlined" sx={{ mt: 1 }} disabled={result.isPlaceholderData || result.isError}
+            onClick={() => setMatchHistoryOffer(selected)}>View match history</Button>
           <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1.5 }}>Fee amounts are calculated separately for each participant when the offer is matched.</Typography>
           {result.isSuccess && !result.isPlaceholderData && (selected.status === 'CANCELLED' || selected.status === 'EXPIRED')
             && <OfferRecoveryPanel key={selected.offerId} offer={selected} />}
         </> : <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>Select an offer to see its details.</Typography>}
       </Card>
     </Box>
+    {matchHistoryOffer && <OfferMatchHistoryDialog key={matchHistoryOffer.offerId} offer={matchHistoryOffer} formatDate={displayDate}
+      onClose={() => setMatchHistoryOffer(null)} />}
     <Dialog open={Boolean(confirmation)} onClose={() => { if (!busy) setConfirmation(null); }} fullWidth maxWidth="sm" aria-labelledby="cancel-offer-title">
       <Box component="form" onSubmit={confirmCancellation}><DialogTitle id="cancel-offer-title">Cancel offer?</DialogTitle><DialogContent>
         <Typography sx={{ mb: 2 }}>Cancellation stops new matches for offer {confirmation?.offerId}. The Offer service will report any funds released.</Typography>

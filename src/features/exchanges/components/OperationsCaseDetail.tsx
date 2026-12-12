@@ -1,21 +1,54 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, Card, Chip, Divider, Stack, Typography } from '@mui/material';
-import { useQuery } from '@tanstack/react-query';
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import { getOperationsExchangeCase, type OperationsExchangeCase } from '../api/operationsCasesApi';
-import { caseDate, confirmedRelease, evidenceLabel, readableCaseCode, recoveryAvailability, recoveryLabel } from '../casePresentation';
+import {
+  canRecoverReservation, getOperationsExchangeCase, recoverOperationsCaseReservation, ReservationRecoveryError,
+  type OperationsExchangeCase,
+} from '../api/operationsCasesApi';
+import {
+  caseDate, confirmedRelease, evidenceLabel, readableCaseCode, recoveryAvailability, recoveryLabel, reservationOutcomeLabel,
+} from '../casePresentation';
 
 const auditSize = 10;
 
-/** Read one original Matching case and page through its durable audit history. */
+/** Read the original Matching case and submit a manual reservation recovery when authorized. */
 export default function OperationsCaseDetail({ matchId, onClose }: { matchId: string; onClose: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [auditPage, setAuditPage] = useState(0);
+  const startingRecovery = useRef(false);
+  const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ['operations-exchange-case', matchId, auditPage],
     queryFn: ({ signal }) => getOperationsExchangeCase(matchId, { auditPage, auditSize }, signal),
     retry: false,
   });
+  const mutationKey = ['operations-reservation-recovery', matchId];
+  const recovery = useMutation({
+    mutationKey,
+    mutationFn: recoverOperationsCaseReservation,
+    networkMode: 'always',
+    retry: false,
+    onSettled: async (_result, _error, item) => {
+      try {
+        const { customerId } = item.summary;
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['operations-exchange-case', matchId] }),
+          queryClient.invalidateQueries({ queryKey: ['operations-exchange-cases'] }),
+          queryClient.invalidateQueries({ queryKey: ['wallet-availability', customerId] }),
+          queryClient.invalidateQueries({ queryKey: ['offer-wallets', customerId] }),
+          queryClient.invalidateQueries({ queryKey: ['wallet-history', customerId] }),
+        ]);
+      } finally {
+        startingRecovery.current = false;
+      }
+    },
+  });
+  const recovering = useIsMutating({ mutationKey, exact: true }) > 0;
+  const receipt = recovery.data;
+  const canRecover = query.isSuccess && !query.isFetching && canRecoverReservation(query.data)
+    && receipt?.recovery.status !== 'COMPLETED';
+  const released = confirmedRelease(receipt?.recovery ?? null);
 
   useEffect(() => {
     heading.current?.focus();
@@ -27,7 +60,14 @@ export default function OperationsCaseDetail({ matchId, onClose }: { matchId: st
     setAuditPage(page);
   }
 
-  return <Card component="section" aria-labelledby="operations-case-detail-heading" aria-busy={query.isFetching}
+  /** Submit the current eligible case once and let Matching resolve its original reservation. */
+  function recoverFunds() {
+    if (!canRecover || recovering || startingRecovery.current || !query.data) return;
+    startingRecovery.current = true;
+    recovery.mutate(query.data);
+  }
+
+  return <Card component="section" aria-labelledby="operations-case-detail-heading" aria-busy={query.isFetching || recovering}
     variant="outlined" sx={{ p: 2.5, minWidth: 0 }}>
     <Stack spacing={2}>
       <Stack direction="row" alignItems="flex-start" justifyContent="space-between" spacing={1} sx={{ flexWrap: 'wrap' }}>
@@ -36,17 +76,29 @@ export default function OperationsCaseDetail({ matchId, onClose }: { matchId: st
           <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>Match {matchId}</Typography>
         </Box>
         <Stack direction="row" spacing={1} sx={{ pt: 0.25 }}>
-          <Button size="small" variant="outlined" disabled={query.isFetching} onClick={() => void query.refetch()}>Refresh evidence</Button>
+          <Button size="small" variant="outlined" disabled={query.isFetching || recovering} onClick={() => void query.refetch()}>Refresh evidence</Button>
           <Button size="small" aria-label="Close case details" onClick={onClose}>Close</Button>
         </Stack>
       </Stack>
       {query.isFetching && <LoadingStatus label="Reading case evidence…" />}
+      {recovering && !query.isFetching && <LoadingStatus label="Requesting reservation recovery…" />}
+      {receipt && <Alert severity={receipt.recovery.status === 'COMPLETED' ? 'success' : 'info'}>
+        {released ? `Returned ${released} to the customer's available balance.`
+          : receipt.recovery.status === 'WALLET_PENDING' ? 'Wallet confirmation is pending. Choose Recover funds again when Wallet is available to resume this recovery.'
+            : 'No funds were reserved.'}
+        <Typography variant="caption" display="block" sx={{ overflowWrap: 'anywhere' }}>Reference {receipt.correlationId}</Typography>
+      </Alert>}
+      {recovery.isError && <Alert severity="error">
+        {recovery.error.message}
+        {recovery.error instanceof ReservationRecoveryError && recovery.error.correlationId && <Typography variant="caption"
+          display="block" sx={{ overflowWrap: 'anywhere' }}>Reference {recovery.error.correlationId}</Typography>}
+      </Alert>}
       {query.isError && <Alert severity="error"
         action={<Button color="inherit" onClick={() => void query.refetch()}>Retry</Button>}>
         {query.error instanceof Error ? query.error.message : 'Unable to load the case.'}
       </Alert>}
       {query.isSuccess && !query.isFetching && <>
-        <CaseEvidence item={query.data} />
+        <CaseEvidence item={query.data} onRecover={canRecover ? recoverFunds : undefined} recovering={recovering} />
         <Divider />
         <CaseAudit audit={query.data.audit} onPage={changeAuditPage} />
       </>}
@@ -54,8 +106,8 @@ export default function OperationsCaseDetail({ matchId, onClose }: { matchId: st
   </Card>;
 }
 
-/** Display source references, fresh evidence, exact amounts and current recovery separately. */
-function CaseEvidence({ item }: { item: OperationsExchangeCase }) {
+/** Display case evidence and durable recovery, with a reservation action only when enabled by the parent. */
+function CaseEvidence({ item, onRecover, recovering }: { item: OperationsExchangeCase; onRecover?: () => void; recovering: boolean }) {
   const { summary, evidence } = item;
   const recovery = evidence.recovery;
   const released = confirmedRelease(recovery);
@@ -113,9 +165,13 @@ function CaseEvidence({ item }: { item: OperationsExchangeCase }) {
         ] : []),
         ...(recovery && recovery.status !== 'COMPLETED' ? [['Step', readableCaseCode(recovery.status)] as const] : []),
         ...(recovery?.offerOutcome ? [['Offer outcome', readableCaseCode(recovery.offerOutcome)] as const] : []),
+        ...(recovery?.reservationOutcome ? [['Reservation outcome', reservationOutcomeLabel(recovery.reservationOutcome)] as const] : []),
         ...(recovery?.reason ? [['Reason', readableCaseCode(recovery.reason)] as const] : []),
         ...(released ? [['Confirmed release', released] as const] : []),
       ]} />
+      {onRecover && <Button size="small" variant="contained" onClick={onRecover} disabled={recovering} sx={{ mt: 1 }}>
+        Recover funds
+      </Button>}
     </Box>
   </>;
 }
