@@ -4,8 +4,9 @@ import ArrowOutwardRounded from '@mui/icons-material/ArrowOutwardRounded';
 import ReceiptLongRounded from '@mui/icons-material/ReceiptLongRounded';
 import RefreshRounded from '@mui/icons-material/RefreshRounded';
 import { alpha, Alert, Box, Button, Card, Chip, Divider, Stack, TextField, Typography } from '@mui/material';
+import DepositRecovery from './DepositRecovery';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import type { Deposit, DepositAction, DepositAttempt } from '../api/depositsApi';
+import { canCheckCredit, type Deposit, type DepositAction, type DepositAttempt } from '../api/depositsApi';
 
 const states = {
   INITIATED: { label: 'Initiated', color: 'default', title: 'Review has not started', description: 'The deposit is waiting to enter the review queue.' },
@@ -31,6 +32,7 @@ interface DepositDetailsProps {
   actionsDisabled: boolean;
   onRefresh: () => void;
   onAction: SubmitAction;
+  onRecover: (reason: string, confirmed: boolean) => void;
 }
 
 /** Group whole digits and display at least two decimals without changing the recorded amount. */
@@ -41,8 +43,8 @@ function formatAmount(amount: string): string {
   return `${amountFormat.format(BigInt(parts[1]))}.${decimals}`;
 }
 
-/** Present the selected deposit and keep refresh available for loading and error recovery. */
-export default function DepositDetails({ deposit, loading, refreshing, error, actionFeedback, actionsDisabled, onRefresh, onAction }: DepositDetailsProps) {
+/** Present the selected deposit and reset any open recovery confirmation when its reviewed terms change. */
+export default function DepositDetails({ deposit, loading, refreshing, error, actionFeedback, actionsDisabled, onRefresh, onAction, onRecover }: DepositDetailsProps) {
   const state = deposit && Object.hasOwn(states, deposit.status)
     ? states[deposit.status as keyof typeof states]
     : undefined;
@@ -108,13 +110,16 @@ export default function DepositDetails({ deposit, loading, refreshing, error, ac
             </Box>
           </Box>
           <DepositActions key={deposit.depositId} deposit={deposit} disabled={actionsDisabled} onAction={onAction} />
+          {deposit.recovery && <DepositRecovery key={JSON.stringify([deposit.depositId, deposit.userId, deposit.depositReference,
+            deposit.status, deposit.amount, deposit.currency, deposit.recovery])}
+            deposit={deposit} disabled={actionsDisabled} onConfirm={onRecover} />}
         </>}
       </Stack>
     </Card>
   );
 }
 
-/** Show review actions for unapproved deposits and only an evidence check for pending credits. */
+/** Show review actions for unapproved deposits and a separate evidence check for pending credits or declined recoveries. */
 function DepositActions({ deposit, disabled, onAction }: { deposit: Deposit; disabled: boolean; onAction: SubmitAction }) {
   const [amount, setAmount] = useState<string | undefined>(undefined);
   const [note, setNote] = useState('');
@@ -135,7 +140,7 @@ function DepositActions({ deposit, disabled, onAction }: { deposit: Deposit; dis
     if (!disabled && reason.trim()) onAction('reject', { rejectionReason: reason.trim() });
   }
 
-  if (deposit.status === 'CREDIT_PENDING') {
+  if (canCheckCredit(deposit)) {
     return <Box><Button variant="contained" disabled={disabled} onClick={() => onAction('check-credit', {})}>Check credit status</Button></Box>;
   }
   if (!canApprove) return null;

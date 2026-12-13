@@ -1,6 +1,12 @@
 import { parseLosslessJson } from '../../fees/api/feesApi';
 
+interface RecoveryView {
+  action: 'RECOVER' | 'RESUME' | 'WAIT' | 'NONE';
+  reference: string | null;
+  version: string;
+}
 export interface Deposit {
+  recovery?: RecoveryView | null;
   depositId: string; userId: string; depositReference: string; externalBankReference: string | null;
   proofFileUrl: string | null; currency: string; amount: string; status: string; createdAt: string;
 }
@@ -32,9 +38,18 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
   if (!response.ok) throw new DepositApiError(object(value) && typeof value.message === 'string' ? value.message : `Deposit service request failed (${response.status}).`, response.status);
   return value;
 }
+/** Keep older deposits viewable, but accept a recovery only with its server-issued version and reference. */
+function validRecovery(value: unknown): value is RecoveryView {
+  return object(value) && typeof value.version === 'string' && /^\d{1,19}$/.test(value.version)
+    && typeof value.action === 'string' && ['RECOVER', 'RESUME', 'WAIT', 'NONE'].includes(value.action)
+    && ((value.reference === null && (value.action === 'RECOVER' || value.action === 'NONE'))
+      || (typeof value.reference === 'string' && uuid.test(value.reference)));
+}
+
 /** Validate a deposit record without rounding its monetary amount. */
 function validDeposit(value: unknown): value is Deposit {
-  return object(value) && typeof value.depositId === 'string' && uuid.test(value.depositId)
+  return object(value) && (value.recovery == null || validRecovery(value.recovery))
+    && typeof value.depositId === 'string' && uuid.test(value.depositId)
     && typeof value.userId === 'string' && uuid.test(value.userId) && typeof value.depositReference === 'string'
     && (value.externalBankReference === null || typeof value.externalBankReference === 'string')
     && (value.proofFileUrl === null || typeof value.proofFileUrl === 'string')
@@ -79,4 +94,69 @@ export async function actOnDeposit(command: DepositCommand): Promise<DepositOutc
     } else if (status === 'CREDIT_PENDING' || status === 'COMPLETED' || status === 'FAILED_REQUIRES_REVIEW') return status;
   }
   throw new Error('Deposit service returned an invalid action result.');
+}
+
+const recoveryStatuses = {
+  COMPLETED: 'COMPLETED', RECOVERY_PENDING: 'CREDIT_PENDING',
+  CONFLICT: 'CREDIT_PENDING', REQUIRES_REVIEW: 'FAILED_REQUIRES_REVIEW',
+} as const;
+export type RecoveryOutcome = keyof typeof recoveryStatuses;
+
+/** An original credit can arrive late after Wallet declined a manual recovery. Checking only reads the receipt. */
+export function canCheckCredit(deposit: Deposit): boolean {
+  return deposit.status === 'CREDIT_PENDING' || (deposit.status === 'FAILED_REQUIRES_REVIEW'
+    && deposit.recovery?.action === 'RECOVER' && !!deposit.recovery.reference);
+}
+
+/** Disallow writes without current service eligibility, including interrupted or conflicting requests. */
+export function canRecover(deposit: Deposit): boolean {
+  const action = deposit.recovery?.action;
+  return (action === 'RECOVER' && ['CREDIT_PENDING', 'FAILED_REQUIRES_REVIEW'].includes(deposit.status))
+    || (action === 'RESUME' && deposit.status === 'CREDIT_PENDING');
+}
+
+/** Compare the trimmed private audit reason to the service's single-line input constraints. */
+export function validRecoveryReason(reason: string): boolean {
+  return !!reason.trim() && reason.trim().length <= 250 && !/\p{Cc}/u.test(reason.trim());
+}
+
+/** Confirm the displayed version once, retaining only safe trace references on any uncertain response. */
+export async function recoverDeposit(deposit: Deposit, reason: string, confirmed: boolean) {
+  const { recovery, depositId, userId, currency, amount } = deposit;
+  if (!confirmed || !validRecoveryReason(reason) || !validDeposit(deposit) || !recovery || !canRecover(deposit)) {
+    throw new Error('Review the current deposit and confirm payment before recovery.');
+  }
+  let reference: string = crypto.randomUUID();
+  let response: Response;
+  try {
+    response = await fetch('/api/v1/admin/deposits/' + depositId + '/wallet-credit/recover', {
+      method: 'POST', redirect: 'error',
+      headers: { 'Content-Type': 'application/json', 'X-Correlation-ID': reference },
+      body: JSON.stringify({ userId, currency, confirmedAmount: amount, version: recovery.version,
+        recoveryId: recovery.reference, reason: reason.trim(), confirmation: 'PAYMENT_RECEIVED_AND_NOT_REVERSED' }),
+    });
+  } catch {
+    throw new Error('Recovery could not be confirmed. Refresh the deposit and check credit status. Reference ' + reference);
+  }
+  const serverId = response.headers.get('X-Correlation-ID');
+  if (serverId && uuid.test(serverId)) reference = serverId;
+  if ([400, 403, 409].includes(response.status)) {
+    const message = response.status === 403 ? 'Administrator permission is required.'
+      : response.status === 409 ? 'Recovery is unavailable or the deposit changed. Refresh the record.'
+      : 'Review the deposit and confirmation details.';
+    throw new Error(message + ' Reference ' + reference);
+  }
+  const value: unknown = await response.json().catch(() => null);
+  if (response.status === 200 && object(value) && value.depositId === depositId
+      && typeof value.recoveryId === 'string' && uuid.test(value.recoveryId)
+      && (recovery.reference === null || recovery.reference === value.recoveryId)
+      && typeof value.correlationId === 'string' && uuid.test(value.correlationId)
+      && typeof value.outcome === 'string' && Object.hasOwn(recoveryStatuses, value.outcome)) {
+    const outcome = value.outcome as RecoveryOutcome;
+    const receipt = typeof value.ledgerEntryId === 'string' && uuid.test(value.ledgerEntryId);
+    if (value.status === recoveryStatuses[outcome] && (outcome === 'COMPLETED' ? receipt : value.ledgerEntryId === null)) {
+      return { outcome, correlationId: value.correlationId, recoveryId: value.recoveryId };
+    }
+  }
+  throw new Error('Wallet credit is unconfirmed. Refresh the deposit and check credit status. Reference ' + reference);
 }

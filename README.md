@@ -69,6 +69,20 @@ complete a pending deposit without requesting another credit. If the credit
 remains unconfirmed, investigate using the deposit ID. **Refresh status** only
 reloads the deposit record.
 
+For D19B, update Wallet and Deposit first. Both need the `local` profile
+for the isolated development setup. Use **Recover deposit** only when the
+service offers it. Confirm the original collection and customer, verify that
+the payment was never reversed, and correct any Wallet refusal first. Enter a
+reason without payment details. Recovery can credit the available balance
+if Wallet finds no original credit. A posted credit returns the same receipt.
+After a lost response, refresh and use **Check credit status**. This check also
+appears after a declined recovery so a late original credit can be confirmed.
+If recovery is
+still pending, **Resume recovery** requires a fresh confirmation for the same
+deposit. Use the displayed reference to investigate any unresolved result.
+The dashboard sends these actions to Deposit. Production requires trusted
+admin and service identities.
+
 An uncertain approval or rejection retains its original request identity in browser
 storage. Check the deposit status before resubmitting. Acknowledge an updated
 status to clear the local request. Clearing browser storage loses that record.

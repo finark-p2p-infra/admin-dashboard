@@ -5,6 +5,8 @@ import proxyDefaults from './proxy-defaults.json';
 
 const uuidSegment = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 const uuidPattern = new RegExp(`^${uuidSegment}$`);
+const depositRecoveryRoute = '^/api/v1/admin/deposits/' + uuidSegment + '/wallet-credit/recover$';
+const depositRecoveryPath = new RegExp(depositRecoveryRoute);
 const caseRoute = `^/internal/matching/operations/exchange-cases(?:/${uuidSegment})?`;
 const caseReadPath = new RegExp(caseRoute + '$');
 // Only Matching's seven explicit, bodyless operator commands are available through this bridge.
@@ -37,11 +39,12 @@ function hasBodyFraming(headers: Record<string, string | undefined>): boolean {
 /**
  * Permit the local dashboard routes, attach configured identities and trace case reads and commands.
  * @param offerMatchHistoryEnabled whether Matching has a loopback origin for offer history and capacity
+ * @param depositRecoveryEnabled whether the configured Deposit target is a loopback origin
  * @param caseReaderId local case operator UUID enabled for a valid loopback Matching origin
  * @param offerRecoveryAdminId local operator UUID enabled for a valid loopback Offer origin
  */
 function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string | undefined, offerAdminUserId: string | undefined,
-  depositAdminId: string | undefined, transferAdminId: string | undefined, offerMatchHistoryEnabled: boolean,
+  depositAdminId: string | undefined, transferAdminId: string | undefined, offerMatchHistoryEnabled: boolean, depositRecoveryEnabled: boolean,
   caseReaderId?: string, offerRecoveryAdminId?: string) {
   middlewares.use((req, res, next) => {
     // The project does not otherwise need Node's ambient type package.
@@ -149,6 +152,38 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       request.headers['x-admin-user-id'] = offerRecoveryAdminId;
       request.headers['x-correlation-id'] = correlationId;
       if (startOfferRecovery && typeof recoveryKey === 'string') request.headers['idempotency-key'] = recoveryKey;
+      return next();
+    }
+    // Recovery alone can issue a new credit. Forward only the verified local identity and JSON framing.
+    if (depositRecoveryPath.test(path) && request.method === 'POST' && request.url === path) {
+      const { host, origin, 'sec-fetch-site': site, 'x-correlation-id': supplied } = request.headers;
+      const correlationId = supplied && uuidPattern.test(supplied) ? supplied : crypto.randomUUID();
+      res.setHeader('X-Correlation-ID', correlationId);
+      res.once('finish', () => {
+        if (res.statusCode >= 400) console.warn('Deposit recovery failed', { correlationId, status: res.statusCode });
+      });
+      if (!isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, site) || !isAllowedLocalWriteOrigin(origin, host)) {
+        res.statusCode = 403;
+        res.end('Local same-origin request required.');
+        return;
+      }
+      if (!depositRecoveryEnabled || !depositAdminId || !uuidPattern.test(depositAdminId)) {
+        res.statusCode = 503;
+        res.end('Deposit recovery is unavailable.');
+        return;
+      }
+      if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+        res.statusCode = 415;
+        res.end('JSON required.');
+        return;
+      }
+      for (const header of Object.keys(request.headers)) {
+        if (!['host', 'content-length', 'transfer-encoding'].includes(header)) delete request.headers[header];
+      }
+      request.headers['content-type'] = 'application/json';
+      request.headers['x-correlation-id'] = correlationId;
+      request.headers['x-user-id'] = depositAdminId;
+      request.headers['x-user-role'] = 'ADMIN';
       return next();
     }
     const routes: Array<[RegExp, string]> = [
@@ -283,6 +318,7 @@ export default defineConfig(({ mode }) => {
   const settlement = env.SETTLEMENT_API_URL || proxyDefaults.SETTLEMENT_API_URL;
   const deposit = env.DEPOSIT_API_URL || proxyDefaults.DEPOSIT_API_URL;
   const transfer = env.TRANSFER_API_URL || proxyDefaults.TRANSFER_API_URL;
+  const depositRecoveryTarget = loopbackTarget(deposit);
   const matchingLoopbackTarget = loopbackTarget(matching);
   const caseReaderId = matchingLoopbackTarget && uuidPattern.test(env.MATCHING_OPERATIONS_CASES_READER_ID ?? '')
     ? env.MATCHING_OPERATIONS_CASES_READER_ID : undefined;
@@ -312,15 +348,18 @@ export default defineConfig(({ mode }) => {
       proxy[caseCommandRoute] = { target: matchingLoopbackTarget, changeOrigin: true };
     }
   }
+  if (depositRecoveryTarget) proxy[depositRecoveryRoute] = { target: depositRecoveryTarget, changeOrigin: true };
   if (offerRecoveryTarget && offerRecoveryAdminId) {
     proxy[offerRecoveryRoute + '(?:\\?.*)?$'] = { target: offerRecoveryTarget, changeOrigin: true };
   }
   const localApiRoutes: Plugin = {
     name: 'local-api-routes',
     configureServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID,
-      env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, Boolean(matchingLoopbackTarget), caseReaderId, offerRecoveryAdminId),
+      env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, Boolean(matchingLoopbackTarget), Boolean(depositRecoveryTarget),
+      caseReaderId, offerRecoveryAdminId),
     configurePreviewServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID,
-      env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, Boolean(matchingLoopbackTarget), caseReaderId, offerRecoveryAdminId),
+      env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, Boolean(matchingLoopbackTarget), Boolean(depositRecoveryTarget),
+      caseReaderId, offerRecoveryAdminId),
   };
 
   return {

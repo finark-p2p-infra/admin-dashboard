@@ -190,3 +190,21 @@ test('Offer recovery proxy requires a configured operator UUID and a loopback Of
     assert.equal(JSON.stringify(config.define ?? {}).includes(operator), false);
   });
 });
+
+test('deposit recovery exposes only the exact local Deposit route in dev and preview', async () => {
+  const path = '/api/v1/admin/deposits/a0000000-0000-4000-8000-000000000001/wallet-credit/recover';
+  const origin = 'http://127.0.0.1:19082';
+  await withConfig('development', { DEPOSIT_API_URL: origin }, {}, config => {
+    for (const server of [config.server, config.preview]) {
+      assert.deepEqual(target(server.proxy, path), { target: origin, changeOrigin: true });
+      for (const extra of ['?extra=1', '/another']) {
+        assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(path + extra)), false);
+      }
+    }
+  });
+  await withConfig('development', { DEPOSIT_API_URL: 'https://remote.example' }, {}, config => {
+    for (const server of [config.server, config.preview]) {
+      assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(path)), false);
+    }
+  });
+});

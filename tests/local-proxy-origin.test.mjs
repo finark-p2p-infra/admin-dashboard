@@ -267,3 +267,23 @@ test('profile update requires local origin and new read endpoints are proxied', 
     assert.equal(Object.keys(loaded.config.server.proxy).some(pattern => new RegExp(pattern).test(path)), true);
   }
 });
+
+test('only the exact same-origin deposit recovery POST reaches Deposit with configured identity and safe headers', () => {
+  const path = '/api/v1/admin/deposits/' + id + '/wallet-credit/recover';
+  const host = '127.0.0.1:5173';
+  const headers = { host, origin: 'http://' + host, 'content-type': 'application/json', 'content-length': '246',
+    'x-correlation-id': id };
+  const result = guard('POST', path, { ...headers, 'x-user-id': id, 'x-user-role': 'CUSTOMER',
+    'x-service-name': 'untrusted', cookie: 'private', authorization: 'untrusted', 'idempotency-key': 'other' });
+  assert.equal(result.next, true);
+  assert.deepEqual(result.headers, { host, 'content-length': '246', 'content-type': 'application/json',
+    'x-correlation-id': id, 'x-user-role': 'ADMIN', 'x-user-id': process.env.DEPOSIT_ADMIN_USER_ID });
+  assert.equal(result.responseHeaders['x-correlation-id'], id);
+  assert.equal(guard('GET', path, headers).status, 404);
+  assert.equal(guard('POST', path + '?extra=1', headers).status, 404);
+  assert.equal(guard('POST', path, { ...headers, origin: 'https://other.example' }).status, 403);
+  assert.equal(guard('POST', path, { ...headers }, '192.0.2.1').status, 403);
+  assert.equal(guard('POST', path, { ...headers, 'content-type': 'text/plain' }).status, 415);
+  assert.equal(guard('POST', '/internal/wallets/deposit-credits/' + id + '/recover', headers).status, 404);
+  assert.equal(Object.keys(loaded.config.server.proxy).some(pattern => new RegExp(pattern).test(path)), true);
+});
