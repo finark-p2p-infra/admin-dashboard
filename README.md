@@ -310,9 +310,14 @@ protected for separate review. Wait for a confirmed release or confirmation
 that nothing was reserved. After a lost reply, refresh the evidence and use
 the displayed reference to trace the request. Each retry needs confirmation.
 
-**Exchange history** retains lookup by user, status and exchange ID, including
-the original quoted source shortfall, target settlement totals and leg fees.
-Existing links with a status filter open this view.
+In **Exchange history**, filter by user and **Current outcome** or look up
+an exchange ID. **Recorded execution** can still show a hold after funds
+were returned. **Requires review** includes pending recoveries and excludes
+completed recoveries unless another leg still needs review. **Settled**
+includes verified settlements. Open an exchange to see individual outcomes,
+any audited state before verification, the original quoted shortfall,
+settlement totals and leg fees. **Refresh status** updates the details and
+filtered list together. Older Matching versions show an unavailable outcome.
 
 For private local case review, start Matching with the `local` Spring profile,
 `MATCHING_OPERATIONS_CASES_ENABLED=true`, and a loopback HTTP listener. Set

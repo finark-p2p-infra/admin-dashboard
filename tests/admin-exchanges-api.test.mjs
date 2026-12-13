@@ -33,6 +33,50 @@ test('legacy exchange detail uses a read-only request', async () => {
   assert.equal((await api.getAdminExchange(id)).batchId, id);
 });
 
+test('history searches by current resolution and preserves recorded execution', async () => {
+  for (const resolution of ['FUNDS_RETURNED', 'NO_FUNDS_RESERVED', 'RECOVERY_PENDING', 'MIXED_RECOVERY', 'SETTLEMENT_VERIFIED']) {
+    const status = resolution === 'SETTLEMENT_VERIFIED' ? 'SETTLED' : 'REQUIRES_REVIEW';
+    globalThis.fetch = async (url, init) => {
+      assert.equal(init.method, 'GET');
+      assert.equal(new URL(url, 'http://localhost').searchParams.get('status'), resolution);
+      return Response.json({ content: [{ ...JSON.parse(row), status, resolution }], page: 0, size: 20, totalElements: 1, totalPages: 1 });
+    };
+    const [summary] = (await api.searchAdminExchanges({ status: resolution })).content;
+    assert.equal(summary.status, status);
+    assert.equal(summary.resolution, resolution);
+  }
+});
+
+test('detail keeps leg decisions separate and rejects unknown or batch-only outcomes', async () => {
+  const leg = { matchId: id, offerId: id, creatorUserId: user, status: 'REQUIRES_REVIEW',
+    matchedAmount: '10.0000', counterAmount: '10000.0000', rate: '1000.00', transactionId: null };
+  const batch = { ...JSON.parse(row), status: 'REQUIRES_REVIEW', resolution: 'REQUIRES_REVIEW',
+    legs: [{ ...leg, resolution: 'FUNDS_RETURNED' }, { ...leg, matchId: user, resolution: null }] };
+  globalThis.fetch = async () => Response.json(batch);
+  const detail = await api.getAdminExchange(id);
+  assert.deepEqual(detail.legs, batch.legs);
+  for (const invalid of [{ ...batch, resolution: 'UNKNOWN' }, { ...batch, resolution: null },
+    { ...batch, legs: [{ ...leg, resolution: 'MIXED_RECOVERY' }] }]) {
+    globalThis.fetch = async () => Response.json(invalid);
+    await assert.rejects(api.getAdminExchange(id), /invalid exchange details/);
+  }
+});
+
+test('only verified settlement legs accept an audited prior state', async () => {
+  const leg = { matchId: id, offerId: id, creatorUserId: user, status: 'SETTLED', resolution: 'SETTLEMENT_VERIFIED',
+    matchedAmount: '10.0000', counterAmount: '10000.0000', rate: '1000.00', transactionId: id };
+  const batch = { ...JSON.parse(row), status: 'SETTLED', resolution: 'SETTLEMENT_VERIFIED' };
+  for (const beforeReconciliation of [undefined, null, 'REQUIRES_REVIEW', 'DISPATCH_PENDING']) {
+    globalThis.fetch = async () => Response.json({ ...batch, legs: [{ ...leg, beforeReconciliation }] });
+    assert.equal((await api.getAdminExchange(id)).legs[0].beforeReconciliation, beforeReconciliation);
+  }
+  for (const invalid of [{ ...leg, beforeReconciliation: 'UNKNOWN' },
+    { ...leg, resolution: null, beforeReconciliation: 'DISPATCH_PENDING' }]) {
+    globalThis.fetch = async () => Response.json({ ...batch, legs: [invalid] });
+    await assert.rejects(api.getAdminExchange(id), /invalid exchange details/);
+  }
+});
+
 test('detail rejects a different exchange and malformed settlement values', async () => {
   const detail = row.replace(/}$/, ',"legs":[]}');
   globalThis.fetch = async () => new Response(detail);

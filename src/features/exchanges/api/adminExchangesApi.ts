@@ -1,11 +1,20 @@
-/** An administrative exchange leg. Amounts are preserved as decimal strings. */
+const executionStatuses = ['PENDING', 'PARTIALLY_SETTLED', 'UNMATCHED', 'REQUIRES_REVIEW', 'SETTLED'] as const;
+const legResolutions = ['FUNDS_RETURNED', 'NO_FUNDS_RESERVED', 'RECOVERY_PENDING', 'SETTLEMENT_VERIFIED'] as const;
+/** Matching filters on current outcomes while retaining the original execution in status. */
+export const exchangeResolutions = [...executionStatuses, ...legResolutions, 'MIXED_RECOVERY'] as const;
+
+/** A leg with exact amounts and an optional recovery or settlement decision. */
 export interface AdminExchangeLeg {
   matchId: string; offerId: string; creatorUserId: string; matchedAmount: string;
   counterAmount: string; rate: string; status: string; transactionId: string | null;
+  resolution?: typeof legResolutions[number] | null;
+  /** The winning settlement audit's observed state, when available. */
+  beforeReconciliation?: 'REQUIRES_REVIEW' | 'DISPATCH_PENDING' | null;
 }
-/** A durable exchange and its current target-currency settlement totals. */
+/** A durable exchange with target-currency totals. Older Matching responses omit resolution. */
 export interface AdminExchange {
-  batchId: string; userId: string; quoteId: string | null; createdAt: string; status: string;
+  batchId: string; userId: string; quoteId: string | null; createdAt: string; status: typeof executionStatuses[number];
+  resolution?: typeof exchangeResolutions[number];
   sourceCurrency: string; targetCurrency: string; requestedAmount: string; allocatedAmount: string;
   remainingAmount: string; requestedSourceAmount: string | null; quotedSourceAmount: string | null;
   unallocatedSourceAmount: string | null; quotedTargetAmount: string | null; legs?: AdminExchangeLeg[];
@@ -34,13 +43,15 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const money = /^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 /** Validate a service decimal without converting it to floating point. */
 function decimal(value: unknown): value is string { return typeof value === 'string' && money.test(value); }
-/** Require a complete exchange record so malformed service data cannot appear successful. */
+/** Validate execution and resolution, accepting prior audit states only for verified settlements. */
 function exchange(value: unknown, detail: boolean): value is AdminExchange {
   if (!object(value) || typeof value.batchId !== 'string' || !uuid.test(value.batchId)
       || typeof value.userId !== 'string' || !uuid.test(value.userId)
       || !(value.quoteId === null || (typeof value.quoteId === 'string' && uuid.test(value.quoteId)))
       || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt))
-      || typeof value.status !== 'string' || typeof value.sourceCurrency !== 'string' || typeof value.targetCurrency !== 'string'
+      || !executionStatuses.some(status => status === value.status)
+      || (value.resolution !== undefined && !exchangeResolutions.some(outcome => outcome === value.resolution))
+      || typeof value.sourceCurrency !== 'string' || typeof value.targetCurrency !== 'string'
       || !['requestedAmount', 'allocatedAmount', 'remainingAmount'].every(key => decimal(value[key]))) return false;
   for (const key of ['requestedSourceAmount','quotedSourceAmount','unallocatedSourceAmount','quotedTargetAmount']) {
     if (value[key] !== null && value[key] !== undefined && !decimal(value[key])) return false;
@@ -49,6 +60,9 @@ function exchange(value: unknown, detail: boolean): value is AdminExchange {
     && typeof leg.matchId === 'string' && uuid.test(leg.matchId)
     && typeof leg.offerId === 'string' && uuid.test(leg.offerId)
     && typeof leg.creatorUserId === 'string' && uuid.test(leg.creatorUserId)
+    && (leg.resolution == null || legResolutions.some(outcome => outcome === leg.resolution))
+    && (leg.beforeReconciliation == null || (leg.resolution === 'SETTLEMENT_VERIFIED'
+      && (leg.beforeReconciliation === 'REQUIRES_REVIEW' || leg.beforeReconciliation === 'DISPATCH_PENDING')))
     && typeof leg.status === 'string' && (leg.transactionId === null || (typeof leg.transactionId === 'string' && uuid.test(leg.transactionId)))
     && decimal(leg.matchedAmount) && decimal(leg.counterAmount) && decimal(leg.rate)));
 }

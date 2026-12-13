@@ -139,6 +139,39 @@ test('exchange history opens the saved pending exchange and replays its original
   assert.deepEqual(confirmations.savedExchangeConfirmations(), []);
 });
 
+test('history distinguishes outcomes and opens only outstanding cases in a mixed batch', (t) => {
+  browserStorage(t);
+  const path = `/transactions/review?view=history&batchId=${batchId}`;
+  const leg = { offerId: offer, status: 'REQUIRES_REVIEW', counterAmount: '1', matchedAmount: '1000', rate: '1000' };
+  const history = renderReview(path, { ...result('REQUIRES_REVIEW'), resolution: 'REQUIRES_REVIEW', legs: [
+    { ...leg, matchId: firstQuote, resolution: 'FUNDS_RETURNED' },
+    { ...leg, matchId: secondQuote, resolution: 'NO_FUNDS_RESERVED' },
+    { ...leg, matchId: customer, resolution: 'RECOVERY_PENDING' },
+    { ...leg, matchId: otherCustomer, resolution: null },
+  ] });
+  assert.match(history, /Recorded execution · Requires review/);
+  assert.match(history, /Leg 1 · Funds returned/);
+  assert.match(history, /Leg 2 · No funds reserved/);
+  assert.match(history, /Leg 3 · Recovery pending/);
+  assert.match(history, /Leg 4 · Requires review/);
+  assert.deepEqual([...history.matchAll(/aria-label="Open case for match ([^"]+)"/g)].map(match => match[1]), [customer, otherCustomer]);
+});
+
+test('verified settlement with queued legs never offers the saved confirmation for replay', (t) => {
+  const storage = browserStorage(t);
+  storage.setItem(legacyKey, JSON.stringify({ userId: customer, quoteId: firstQuote, key: 'original-confirmation', result: result('PENDING') }));
+  const history = renderReview(`/transactions/review?view=history&batchId=${batchId}`, {
+    ...result('PENDING'), userId: customer, quoteId: firstQuote, resolution: 'PARTIALLY_SETTLED',
+    legs: [{ matchId: firstQuote, status: 'SETTLED', resolution: 'SETTLEMENT_VERIFIED', beforeReconciliation: 'REQUIRES_REVIEW' },
+      { matchId: secondQuote, status: 'QUEUED', resolution: null }],
+  });
+  assert.match(history, /Recorded execution · Pending/);
+  assert.match(history, /Partially settled/);
+  assert.match(history, /Leg 1 · Settlement verified/);
+  assert.match(history, /Before verification · Requires review/);
+  assert.doesNotMatch(history, /Resume settlement|Retry confirmation|Open case for match/);
+});
+
 test('unresolved cases omits the saved confirmations panel and history can open an unknown quote', (t) => {
   const storage = browserStorage(t);
   storage.setItem(legacyKey, JSON.stringify({ userId: customer, quoteId: firstQuote, key: 'original-confirmation' }));
