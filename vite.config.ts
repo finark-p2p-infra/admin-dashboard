@@ -7,8 +7,11 @@ const uuidSegment = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 const uuidPattern = new RegExp(`^${uuidSegment}$`);
 const caseRoute = `^/internal/matching/operations/exchange-cases(?:/${uuidSegment})?`;
 const caseReadPath = new RegExp(caseRoute + '$');
-const reservationRecoveryRoute = `^/internal/matching/operations/exchange-cases/${uuidSegment}/reservation-recovery`;
-const reservationRecoveryPath = new RegExp(reservationRecoveryRoute + '$');
+// Only Matching's seven explicit, bodyless operator commands are available through this bridge.
+const caseCommands = 'review-interrupted-dispatch|reservation-recovery|claim-recovery|release-recovery|stop-before-dispatch|reconcile-settlement';
+const caseCommandRoute = `^/internal/matching/(?:operations/exchange-cases/${uuidSegment}/(?:${caseCommands})`
+  + `|recovery/batches/${uuidSegment}/legs/${uuidSegment}/recovery)$`;
+const caseCommandPath = new RegExp(caseCommandRoute);
 const offerMatchHistoryRoute = `^/internal/admin/exchanges/offers/${uuidSegment}/matches`;
 const offerMatchHistoryPath = new RegExp(offerMatchHistoryRoute + '$');
 const offerRecoveryRoute = `^/api/v1/offers/${uuidSegment}/(?:inactive-funds|recoveries(?:/${uuidSegment}(?:/resume)?)?)`;
@@ -32,9 +35,9 @@ function hasBodyFraming(headers: Record<string, string | undefined>): boolean {
 }
 
 /**
- * Permit the local dashboard routes, attach configured identities and trace failed recovery requests.
+ * Permit the local dashboard routes, attach configured identities and trace case reads and commands.
  * @param offerMatchHistoryEnabled whether Matching has a valid loopback origin for offer match history
- * @param caseReaderId local reader UUID enabled for a valid loopback Matching origin
+ * @param caseReaderId local case operator UUID enabled for a valid loopback Matching origin
  * @param offerRecoveryAdminId local operator UUID enabled for a valid loopback Offer origin
  */
 function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string | undefined, offerAdminUserId: string | undefined,
@@ -72,28 +75,26 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       request.headers.accept = 'application/json';
       return next();
     }
-    const reservationRecovery = reservationRecoveryPath.test(path) && request.url === path && request.method === 'POST';
-    if ((caseReadPath.test(path) && request.method === 'GET') || reservationRecovery) {
+    const caseCommand = caseCommandPath.test(path) && request.url === path && request.method === 'POST';
+    if ((caseReadPath.test(path) && request.method === 'GET') || caseCommand) {
       const { host, origin, 'sec-fetch-site': fetchSite, 'x-correlation-id': suppliedReference } = request.headers;
-      const correlationId = reservationRecovery ?
-        (typeof suppliedReference === 'string' && uuidPattern.test(suppliedReference) ? suppliedReference : crypto.randomUUID()) : undefined;
-      if (correlationId) {
-        res.setHeader('X-Correlation-Id', correlationId);
-        res.once('finish', () => {
-          if (res.statusCode >= 400) console.warn('Matching reservation recovery request failed', { correlationId, path, status: res.statusCode });
-        });
-      }
+      const correlationId = typeof suppliedReference === 'string' && uuidPattern.test(suppliedReference)
+        ? suppliedReference : crypto.randomUUID();
+      res.setHeader('X-Correlation-Id', correlationId);
+      res.once('finish', () => {
+        if (res.statusCode >= 400) console.warn('Matching case request failed', { correlationId, path, status: res.statusCode });
+      });
       if (!isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, fetchSite)
-          || (reservationRecovery && !isAllowedLocalWriteOrigin(origin, host))) {
+          || (caseCommand && !isAllowedLocalWriteOrigin(origin, host))) {
         res.statusCode = 403;
-        res.end(reservationRecovery ? 'Reservation recovery requires a same-origin loopback write.'
+        res.end(caseCommand ? 'A case action requires a same-origin loopback write.'
           : 'Operations case review requires a same-origin loopback request.');
         return;
       }
       if (hasBodyFraming(request.headers)) {
         res.statusCode = 400;
         res.setHeader('Connection', 'close');
-        res.end(reservationRecovery ? 'Reservation recovery requires an empty request body.' : 'Operations case reads require an empty request body.');
+        res.end('Operations case requests require an empty body.');
         return;
       }
       if (!caseReaderId) {
@@ -107,7 +108,7 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       }
       request.headers.accept = 'application/json';
       request.headers['x-admin-user-id'] = caseReaderId;
-      if (correlationId) request.headers['x-correlation-id'] = correlationId;
+      request.headers['x-correlation-id'] = correlationId;
       return next();
     }
     const startOfferRecovery = path.endsWith('/recoveries');
@@ -308,7 +309,7 @@ export default defineConfig(({ mode }) => {
     proxy[offerMatchHistoryRoute + '(?:\\?.*)?$'] = { target: matchingLoopbackTarget, changeOrigin: true };
     if (caseReaderId) {
       proxy[caseRoute + '(?:\\?.*)?$'] = { target: matchingLoopbackTarget, changeOrigin: true };
-      proxy[reservationRecoveryRoute + '$'] = { target: matchingLoopbackTarget, changeOrigin: true };
+      proxy[caseCommandRoute] = { target: matchingLoopbackTarget, changeOrigin: true };
     }
   }
   if (offerRecoveryTarget && offerRecoveryAdminId) {

@@ -130,6 +130,7 @@ test('offer match history uses only the loopback Matching origin for both dev an
 test('case read proxy requires a configured reader UUID and a loopback Matching origin', async () => {
   const readerId = 'a0000000-0000-4000-8000-000000000002';
   const recover = `${casePath}/a0000000-0000-4000-8000-000000000001/reservation-recovery`;
+  const compensate = `/internal/matching/recovery/batches/${readerId}/legs/${readerId}/recovery`;
   for (const variables of [
     {},
     { [caseReaderEnvironment]: 'invalid' },
@@ -140,6 +141,7 @@ test('case read proxy requires a configured reader UUID and a loopback Matching 
       for (const server of [config.server, config.preview]) {
         assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(casePath)), false);
         assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(recover)), false);
+        assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(compensate)), false);
       }
     });
   }
@@ -149,6 +151,8 @@ test('case read proxy requires a configured reader UUID and a loopback Matching 
       assert.equal(target(server.proxy, `${casePath}?page=0`).target, origin);
       assert.equal(target(server.proxy, `${casePath}/a0000000-0000-4000-8000-000000000001?auditPage=0`).target, origin);
       assert.equal(target(server.proxy, recover).target, origin);
+      assert.equal(target(server.proxy, compensate).target, origin);
+      assert.equal(target(server.proxy, `${casePath}/${readerId}/stop-before-dispatch`).target, origin);
       assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(recover + '?extra=1')), false);
       assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(`${casePath}/invalid`)), false);
       assert.equal(JSON.stringify(server.proxy).includes(readerId), false);

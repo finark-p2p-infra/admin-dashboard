@@ -1,4 +1,4 @@
-import type { CaseRecoveryStatus, OperationsExchangeCase, ReservationRecoveryOutcome, SettlementOutcome } from './api/operationsCasesApi';
+import type { CaseAction, CaseActionReceipt, CaseRecoveryStatus, OperationsExchangeCase, ReservationRecoveryOutcome, SettlementOutcome } from './api/operationsCasesApi';
 import type { ConfirmationOutcome } from './api/exchangeConfirmations';
 
 const evidenceLabels: Record<SettlementOutcome, string> = {
@@ -17,11 +17,84 @@ export function recoveryLabel(status: CaseRecoveryStatus): string {
   return status === 'COMPLETED' ? 'Recovery completed' : 'Recovery pending';
 }
 
-/** Combine current eligibility and the caller's recovery capability for display. */
+const caseReasons: Record<string, string> = {
+  PERMISSION_REQUIRED: 'You need recovery permission to act on this case.',
+  DISPATCH_ACTIVE: 'Matching is still processing this request. Refresh evidence after it finishes.',
+  EVIDENCE_UNVERIFIED: 'Matching could not verify the original exchange and its hold. The case remains under review.',
+  SETTLEMENT_UNCONFIRMED: 'Settlement is unconfirmed. A release requires a Wallet fence and proof that no fees were retained.',
+  EVIDENCE_CONFLICT: 'The evidence conflicts. The case remains held until the discrepancy is resolved.',
+  RECOVERY_UNAVAILABLE: 'This recovery service is unavailable. Check the service configuration and refresh evidence.',
+  STOPPED_BEFORE_DISPATCH: 'Settlement stopped before dispatch. The case remains held. No funds were released.',
+  SETTLED: 'Exchange settled. No recovery is needed.',
+  RECOVERY_COMPLETED: 'Recovery completed',
+};
+
+/** Explain Matching's current decision. Older servers report only the reservation and compensation flags. */
 export function recoveryAvailability(caseDetail: OperationsExchangeCase): string {
+  const { reason, available } = caseDetail.actions;
+  if (reason) return caseReasons[reason] ?? 'This action is unavailable. Refresh the case evidence.';
   if (caseDetail.evidence.recovery?.status === 'COMPLETED') return 'Recovery completed';
+  if (available) return available.length ? 'Eligible and authorized' : 'No action is currently available.';
   if (!caseDetail.evidence.eligibleForRecovery) return 'Recovery currently unavailable';
   return caseDetail.actions.canRecover ? 'Eligible and authorized' : 'Eligible · recovery permission required';
+}
+
+/** Describe one manual command before confirmation, making financial and administrative effects explicit. */
+export function caseActionCopy(action: CaseAction, step?: CaseRecoveryStatus) {
+  const recover = step ? 'Resume recovery' : 'Recover funds';
+  switch (action) {
+    case 'REVIEW_DISPATCH': return {
+      label: 'Move to review',
+      effect: 'Take the interrupted request out of processing. No money moves. Any recovery requires a separate decision.',
+    };
+    case 'RECOVER_RESERVATION': return {
+      label: recover,
+      effect: 'Cancel the original reservation and return any held funds to the matcher’s available balance. A late reservation will be blocked.',
+    };
+    case 'RECOVER_CLAIM': return {
+      label: step ? recover : 'Resolve claim and recover funds',
+      effect: step === 'WALLET_PENDING'
+        ? 'Offer confirmed its decision. Resume the return of the matcher’s held funds without repeating the offer action.'
+        : 'Resolve the original offer claim, then return the matcher’s hold once Offer confirms. Inactive offers stay inactive and maker funds remain protected.',
+    };
+    case 'STOP_SETTLEMENT': return {
+      label: 'Stop settlement',
+      effect: 'Prevent this transaction from being sent to Wallet if Settlement verifies it never went out. The case stays held. This does not release funds or create a Wallet fence.',
+    };
+    case 'RECONCILE_SETTLEMENT': return {
+      label: 'Reconcile settlement',
+      effect: 'Verify Wallet’s existing settlement and update the exchange record. This does not move funds again.',
+    };
+    case 'RECOVER_RELEASE': return {
+      label: 'Resume recovery',
+      effect: 'Check the original Wallet release after Offer rejected the claim. Return the matcher’s hold only if the release is still outstanding.',
+    };
+    case 'COMPENSATE': return {
+      label: recover,
+      effect: 'Matching verified a Wallet fence and zero retained fees. ' + (step === 'WALLET_PENDING'
+        ? 'Offer confirmed its decision. Resume the return of the matcher’s hold. Any maker payout is separate.'
+        : 'Resolve the original offer claim and return the matcher’s hold to their available balance. Active offers regain capacity. Any maker payout is separate.'),
+    };
+  }
+}
+
+/** Describe only a confirmed effect. A later read can supersede pending progress for the same recovery. */
+export function caseActionNotice(receipt: CaseActionReceipt, current?: OperationsExchangeCase['evidence']['recovery']) {
+  if ('outcome' in receipt) {
+    switch (receipt.outcome) {
+      case 'REQUIRES_REVIEW': return { severity: 'info', message: 'Moved to review. No funds moved. Choose any further action separately.' } as const;
+      case 'STOPPED_BEFORE_DISPATCH': return { severity: 'warning', message: caseReasons.STOPPED_BEFORE_DISPATCH } as const;
+      case 'RECONCILED': return { severity: 'success', message: 'Exchange reconciled. Wallet had already completed settlement.' } as const;
+    }
+  }
+  const recovery = receipt.recovery.status !== 'COMPLETED' && current?.recoveryId === receipt.recovery.recoveryId
+    ? current : receipt.recovery;
+  if (recovery.status !== 'COMPLETED') {
+    const service = recovery.status === 'OFFER_PENDING' ? 'Offer' : 'Wallet';
+    return { severity: 'info', message: `${service} confirmation is pending. Refresh evidence before resuming recovery.` } as const;
+  }
+  if (recovery.reservationOutcome === 'NO_FUNDS_RESERVED') return { severity: 'success', message: 'No funds were reserved.' } as const;
+  return { severity: 'success', message: `Returned ${confirmedRelease(recovery)} to the customer's available balance.` } as const;
 }
 
 /** Represent both completed reservation outcomes in operator-facing language. */

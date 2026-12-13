@@ -3,13 +3,13 @@ import { Alert, Box, Button, Card, Chip, Stack, Table, TableBody, TableCell, Tab
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import { isOperationsCaseId, searchOperationsExchangeCases, type OperationsExchangeCaseFilters, type OperationsExchangeCaseSummary } from '../api/operationsCasesApi';
+import { isOperationsCaseId, OperationsCaseError, searchOperationsExchangeCases, type OperationsExchangeCaseFilters, type OperationsExchangeCaseSummary } from '../api/operationsCasesApi';
 import { caseAge, caseDate, evidenceLabel, readableCaseCode, recoveryLabel } from '../casePresentation';
 import OperationsCaseDetail from './OperationsCaseDetail';
 
 const pageSize = 20;
 
-/** Search unresolved Matching cases and open any case by its original match ID. */
+/** Search unresolved Matching cases, trace failed reads and open any case by its original match ID. */
 export default function OperationsCaseQueue() {
   const [params, setParams] = useSearchParams();
   const requestedMatch = params.get('matchId') ?? '';
@@ -96,7 +96,10 @@ export default function OperationsCaseQueue() {
         {query.isFetching && <Box sx={{ px: 2.5, pb: 2 }}><LoadingStatus label="Loading exchange cases…" /></Box>}
         {query.isError && <Alert severity="error" sx={{ mx: 2.5, mb: 2 }}
           action={<Button color="inherit" onClick={() => void query.refetch()}>Retry</Button>}>
-          {query.error instanceof Error ? query.error.message : 'Unable to load exchange cases.'}
+          {query.error instanceof OperationsCaseError ? query.error.message : 'Unable to load exchange cases.'}
+          {query.error instanceof OperationsCaseError && <Typography variant="caption" display="block" sx={{ overflowWrap: 'anywhere' }}>
+            Reference {query.error.correlationId}
+          </Typography>}
         </Alert>}
         {query.isSuccess && <>
           {query.data.items.length === 0

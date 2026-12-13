@@ -73,10 +73,12 @@ test('case review proxies only the original GET routes with its configured reade
       authorization: 'Bearer browser-provided', 'x-admin-user-id': id, 'x-user-id': id, 'x-user-role': 'ADMIN', cookie: 'unrelated=yes',
       'x-forwarded-for': '127.0.0.1', 'idempotency-key': 'browser-generated' });
     assert.equal(result.next, true);
-    assert.deepEqual(result.headers, { host, accept: 'application/json', 'x-admin-user-id': caseReaderId });
+    const reference = result.responseHeaders['x-correlation-id'];
+    assert.match(reference, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(result.headers, { host, accept: 'application/json', 'x-admin-user-id': caseReaderId, 'x-correlation-id': reference });
   }
   for (const url of [root, `${root}/${id}`, `${root}/${id}/investigations`,
-    `/internal/admin/exchanges/${id}/resume`, `/internal/matching/recovery/batches/${id}/legs/${id}/recovery`]) {
+    `/internal/admin/exchanges/${id}/resume`, `/internal/matching/recovery/batches/${id}/legs/${id}/recovery/extra`]) {
     assert.equal(guard('POST', url, { host, origin: `http://${host}` }).status, 404);
   }
   assert.equal(guard('GET', `${root}/${'-'.repeat(36)}`, { host }).status, 404);
@@ -106,6 +108,29 @@ test('case reads reject request body framing before attaching the reader ID', ()
     assert.equal(rejected.headers['x-admin-user-id'], undefined);
   }
   assert.equal(guard('GET', path, { host, 'content-length': '0' }).next, true);
+});
+
+test('case commands only allow exact, same-origin operator writes without a body or caller credentials', () => {
+  const root = `/internal/matching/operations/exchange-cases/${id}`;
+  const host = '127.0.0.1:5173';
+  const origin = `http://${host}`;
+  const paths = ['review-interrupted-dispatch', 'reservation-recovery', 'claim-recovery',
+    'release-recovery', 'stop-before-dispatch', 'reconcile-settlement'].map(command => `${root}/${command}`);
+  paths.push(`/internal/matching/recovery/batches/${recoveryId}/legs/${id}/recovery`);
+  for (const path of paths) {
+    const result = guard('POST', path, { host, origin, 'x-admin-user-id': id, 'x-user-id': id, cookie: 'untrusted' });
+    assert.equal(result.next, true);
+    assert.deepEqual(result.headers, { host, accept: 'application/json', 'x-admin-user-id': caseReaderId,
+      'x-correlation-id': result.responseHeaders['x-correlation-id'] });
+    assert.equal(guard('POST', path, { host }).status, 403);
+    assert.equal(guard('POST', path, { host, origin, 'content-length': '1' }).status, 400);
+    assert.equal(guard('GET', path, { host }).status, 404);
+    assert.equal(guard('POST', path + '?extra=1', { host, origin }).status, 404);
+  }
+  for (const path of [`${root}/resolve-or-fence`, `${root}/investigations`,
+    `/internal/transactions/${id}/settlement-evidence/resolve-or-fence`, `/internal/wallets/release`]) {
+    assert.equal(guard('POST', path, { host, origin }).status, 404);
+  }
 });
 
 test('reservation recovery forwards only the exact same-origin bodyless POST with the configured identity', (t) => {

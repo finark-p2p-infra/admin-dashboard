@@ -1,18 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Box, Button, Card, Chip, Divider, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Stack, Typography } from '@mui/material';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import {
-  canRecoverReservation, getOperationsExchangeCase, recoverOperationsCaseReservation, ReservationRecoveryError,
-  type OperationsExchangeCase,
+  caseAction, getOperationsExchangeCase, OperationsCaseError, submitCaseAction, type CaseAction, type OperationsExchangeCase,
 } from '../api/operationsCasesApi';
 import {
-  caseDate, confirmedRelease, evidenceLabel, readableCaseCode, recoveryAvailability, recoveryLabel, reservationOutcomeLabel,
+  caseActionCopy, caseActionNotice, caseDate, confirmedRelease, evidenceLabel, readableCaseCode, recoveryAvailability, recoveryLabel, reservationOutcomeLabel,
 } from '../casePresentation';
 
 const auditSize = 10;
 
-/** Read the original Matching case and submit a manual reservation recovery when authorized. */
+/** Observe the original case and issue one confirmed Matching command per operator decision. */
 export default function OperationsCaseDetail({ matchId, onClose }: { matchId: string; onClose: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [auditPage, setAuditPage] = useState(0);
@@ -23,18 +22,23 @@ export default function OperationsCaseDetail({ matchId, onClose }: { matchId: st
     queryFn: ({ signal }) => getOperationsExchangeCase(matchId, { auditPage, auditSize }, signal),
     retry: false,
   });
-  const mutationKey = ['operations-reservation-recovery', matchId];
+  const mutationKey = ['operations-case-action', matchId];
   const recovery = useMutation({
     mutationKey,
-    mutationFn: recoverOperationsCaseReservation,
+    mutationFn: submitCaseAction,
     networkMode: 'always',
     retry: false,
-    onSettled: async (_result, _error, item) => {
+    /** A lost reply can cover a committed action. Re-read evidence and affected records on every outcome. */
+    onSettled: async (_result, _error, { item }) => {
       try {
-        const { customerId } = item.summary;
+        const { customerId, batchId, offerId } = item.summary;
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ['operations-exchange-case', matchId] }),
           queryClient.invalidateQueries({ queryKey: ['operations-exchange-cases'] }),
+          queryClient.invalidateQueries({ queryKey: ['admin-exchanges'] }),
+          queryClient.invalidateQueries({ queryKey: ['admin-exchange', batchId] }),
+          queryClient.invalidateQueries({ queryKey: ['offers'] }),
+          queryClient.invalidateQueries({ queryKey: ['offer-match-history', offerId] }),
           queryClient.invalidateQueries({ queryKey: ['wallet-availability', customerId] }),
           queryClient.invalidateQueries({ queryKey: ['offer-wallets', customerId] }),
           queryClient.invalidateQueries({ queryKey: ['wallet-history', customerId] }),
@@ -46,9 +50,12 @@ export default function OperationsCaseDetail({ matchId, onClose }: { matchId: st
   });
   const recovering = useIsMutating({ mutationKey, exact: true }) > 0;
   const receipt = recovery.data;
-  const canRecover = query.isSuccess && !query.isFetching && canRecoverReservation(query.data)
-    && receipt?.recovery.status !== 'COMPLETED';
-  const released = confirmedRelease(receipt?.recovery ?? null);
+  const notice = receipt && query.data?.actions.reason !== 'EVIDENCE_CONFLICT'
+    && caseActionNotice(receipt, query.data?.evidence.recovery);
+  const action = query.isSuccess && !query.isFetching ? caseAction(query.data) : null;
+  // A stale refresh must not re-offer a command that just completed.
+  const confirmed = receipt && ('outcome' in receipt || receipt.recovery.status === 'COMPLETED');
+  const available = confirmed && action === recovery.variables?.action ? null : action;
 
   useEffect(() => {
     heading.current?.focus();
@@ -60,11 +67,11 @@ export default function OperationsCaseDetail({ matchId, onClose }: { matchId: st
     setAuditPage(page);
   }
 
-  /** Submit the current eligible case once and let Matching resolve its original reservation. */
-  function recoverFunds() {
-    if (!canRecover || recovering || startingRecovery.current || !query.data) return;
+  /** Reject stale confirmations and synchronous double clicks, including a reopened case with a write in flight. */
+  function confirmAction(chosen: CaseAction) {
+    if (chosen !== available || !query.data || startingRecovery.current || queryClient.isMutating({ mutationKey, exact: true })) return;
     startingRecovery.current = true;
-    recovery.mutate(query.data);
+    recovery.mutate({ item: query.data, action: chosen });
   }
 
   return <Card component="section" aria-labelledby="operations-case-detail-heading" aria-busy={query.isFetching || recovering}
@@ -81,24 +88,22 @@ export default function OperationsCaseDetail({ matchId, onClose }: { matchId: st
         </Stack>
       </Stack>
       {query.isFetching && <LoadingStatus label="Reading case evidence…" />}
-      {recovering && !query.isFetching && <LoadingStatus label="Requesting reservation recovery…" />}
-      {receipt && <Alert severity={receipt.recovery.status === 'COMPLETED' ? 'success' : 'info'}>
-        {released ? `Returned ${released} to the customer's available balance.`
-          : receipt.recovery.status === 'WALLET_PENDING' ? 'Wallet confirmation is pending. Choose Recover funds again when Wallet is available to resume this recovery.'
-            : 'No funds were reserved.'}
-        <Typography variant="caption" display="block" sx={{ overflowWrap: 'anywhere' }}>Reference {receipt.correlationId}</Typography>
+      {recovering && !query.isFetching && <LoadingStatus label="Confirming case action…" />}
+      {notice && receipt && <Alert severity={notice.severity} role="status">
+        {notice.message}
+        <Reference id={receipt.correlationId} />
       </Alert>}
       {recovery.isError && <Alert severity="error">
-        {recovery.error.message}
-        {recovery.error instanceof ReservationRecoveryError && recovery.error.correlationId && <Typography variant="caption"
-          display="block" sx={{ overflowWrap: 'anywhere' }}>Reference {recovery.error.correlationId}</Typography>}
+        {recovery.error instanceof OperationsCaseError ? recovery.error.message : 'Unable to confirm this action. Refresh evidence.'}
+        <Reference id={recovery.error instanceof OperationsCaseError ? recovery.error.correlationId : matchId} />
       </Alert>}
       {query.isError && <Alert severity="error"
-        action={<Button color="inherit" onClick={() => void query.refetch()}>Retry</Button>}>
-        {query.error instanceof Error ? query.error.message : 'Unable to load the case.'}
+        action={<Button color="inherit" disabled={recovering} onClick={() => void query.refetch()}>Retry</Button>}>
+        {query.error instanceof OperationsCaseError ? query.error.message : 'Unable to load the case.'}
+        <Reference id={query.error instanceof OperationsCaseError ? query.error.correlationId : matchId} />
       </Alert>}
       {query.isSuccess && !query.isFetching && <>
-        <CaseEvidence item={query.data} onRecover={canRecover ? recoverFunds : undefined} recovering={recovering} />
+        <CaseEvidence key={query.data.correlationId} item={query.data} action={available} onConfirm={confirmAction} recovering={recovering} />
         <Divider />
         <CaseAudit audit={query.data.audit} onPage={changeAuditPage} />
       </>}
@@ -106,10 +111,20 @@ export default function OperationsCaseDetail({ matchId, onClose }: { matchId: st
   </Card>;
 }
 
-/** Display case evidence and durable recovery, with a reservation action only when enabled by the parent. */
-function CaseEvidence({ item, onRecover, recovering }: { item: OperationsExchangeCase; onRecover?: () => void; recovering: boolean }) {
+/** Keep long trace IDs readable on narrow displays. */
+function Reference({ id }: { id: string }) {
+  return <Typography variant="caption" display="block" sx={{ overflowWrap: 'anywhere' }}>Reference {id}</Typography>;
+}
+
+/** Present the precise action and principals from one read. Refreshing evidence discards the open confirmation. */
+function CaseEvidence({ item, action, onConfirm, recovering }: {
+  item: OperationsExchangeCase; action: CaseAction | null; onConfirm: (action: CaseAction) => void; recovering: boolean;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const copy = action && caseActionCopy(action, item.evidence.recovery?.status);
   const { summary, evidence } = item;
-  const recovery = evidence.recovery;
+  // A concurrent state change can make the receipt inconsistent with the case projection.
+  const recovery = item.actions.reason === 'EVIDENCE_CONFLICT' ? null : evidence.recovery;
   const released = confirmedRelease(recovery);
   return <>
     <Box component="section" aria-labelledby="operations-case-reference-title">
@@ -132,15 +147,65 @@ function CaseEvidence({ item, onRecover, recovering }: { item: OperationsExchang
     </Box>
 
     <Divider />
+    <Box component="section" aria-labelledby="operations-case-recovery-title">
+      <Typography id="operations-case-recovery-title" variant="subtitle1" component="h3" fontWeight={700}>Recovery</Typography>
+      {recovery && <Chip variant="outlined" size="small" sx={{ mt: 0.75 }} label={recoveryLabel(recovery.status)}
+        color={recovery.status === 'COMPLETED' ? 'success' : 'warning'} />}
+      {recovery?.status !== 'COMPLETED' && <Typography variant="body2" sx={{ mt: 0.75 }}>
+        {recoveryAvailability(item)}
+      </Typography>}
+      {recovery && <CaseFields fields={[
+        ['Recovery ID', recovery.recoveryId],
+        ['Updated', caseDate(recovery.updatedAt)],
+        ...(recovery.status !== 'COMPLETED' ? [['Step', readableCaseCode(recovery.status)] as const] : []),
+        ...(recovery?.offerOutcome ? [['Offer outcome', readableCaseCode(recovery.offerOutcome)] as const] : []),
+        ...(recovery?.reservationOutcome ? [['Reservation outcome', reservationOutcomeLabel(recovery.reservationOutcome)] as const] : []),
+        ...(recovery?.reason ? [['Reason', readableCaseCode(recovery.reason)] as const] : []),
+        ...(released ? [['Confirmed release', released] as const] : []),
+      ]} />}
+      {(!action || recovery) && recovery?.status !== 'COMPLETED' && <Reference id={item.correlationId} />}
+      {action && copy && <>
+        <Button size="small" variant="contained" onClick={() => setConfirming(true)} disabled={recovering} sx={{ mt: 1 }}>
+          {copy.label}
+        </Button>
+        <Dialog open={confirming} onClose={() => setConfirming(false)} fullWidth maxWidth="sm"
+          aria-labelledby="case-action-title" aria-describedby="case-action-effect">
+          <DialogTitle id="case-action-title">{copy.label}?</DialogTitle>
+          <DialogContent>
+            <Typography id="case-action-effect" variant="body2" sx={{ mb: 2 }}>{copy.effect}</Typography>
+            <CaseFields fields={[
+              ['Match ID', summary.matchId],
+              ['Matcher ID', summary.customerId],
+              ['Matcher principal', evidence.sourceAmount + ' ' + summary.sourceCurrency],
+              ['Offer principal', evidence.targetAmount + ' ' + summary.targetCurrency],
+              ['Offer ID', summary.offerId],
+              ...(evidence.transactionId ? [['Transaction ID', evidence.transactionId] as const] : []),
+            ]} />
+          </DialogContent>
+          <DialogActions>
+            <Button autoFocus onClick={() => setConfirming(false)}>Cancel</Button>
+            <Button variant="contained" disabled={recovering} onClick={() => { setConfirming(false); onConfirm(action); }}>
+              Confirm {action === 'REVIEW_DISPATCH' ? 'review' : action === 'STOP_SETTLEMENT' ? 'stop'
+                : action === 'RECONCILE_SETTLEMENT' ? 'reconciliation' : 'recovery'}
+            </Button>
+          </DialogActions>
+        </Dialog>
+      </>}
+    </Box>
+
+    <Divider />
     <Box component="section" aria-labelledby="operations-case-evidence-title">
       <Typography id="operations-case-evidence-title" variant="subtitle1" component="h3" fontWeight={700}>Current settlement evidence</Typography>
-      <Chip variant="outlined" size="small" sx={{ mt: 0.75 }} label={evidenceLabel(evidence.settlementOutcome)}
+      <Chip variant="outlined" size="small" sx={{ mt: 0.75 }} label={item.actions.reason === 'STOPPED_BEFORE_DISPATCH'
+        ? 'Stopped before dispatch' : evidenceLabel(evidence.settlementOutcome)}
         color={evidence.settlementOutcome === 'SETTLED' ? 'success' : evidence.settlementOutcome === 'UNKNOWN' ? 'warning' : 'default'} />
       {summary.lastRecordedEvidence && <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>
         Last recorded evidence · {evidenceLabel(summary.lastRecordedEvidence.outcome)} · {caseDate(summary.lastRecordedEvidence.recordedAt)}
       </Typography>}
       <Typography variant="body2" sx={{ mt: 1.25 }} fontWeight={700}>Participant fees</Typography>
-      {evidence.fees.length === 0 ? <Typography variant="body2" color="text.secondary">Fee evidence unavailable.</Typography> :
+      {evidence.fees.length === 0 ? <Typography variant="body2" color="text.secondary">
+        {action === 'COMPENSATE' ? 'No fees retained.' : 'Fee evidence unavailable.'}
+      </Typography> :
         <Stack component="ul" spacing={1} sx={{ listStyle: 'none', p: 0, m: 0, mt: 0.75 }}>
           {evidence.fees.map(fee => <Box component="li" key={fee.feeCalculationId} sx={{ overflowWrap: 'anywhere' }}>
             <Typography variant="body2">Participant {fee.userId} · {readableCaseCode(fee.deductionSource)}</Typography>
@@ -150,28 +215,6 @@ function CaseEvidence({ item, onRecover, recovering }: { item: OperationsExchang
             {fee.revenueEntryId && <Typography variant="caption" color="text.secondary" display="block">Revenue entry {fee.revenueEntryId}</Typography>}
           </Box>)}
         </Stack>}
-    </Box>
-
-    <Divider />
-    <Box component="section" aria-labelledby="operations-case-recovery-title">
-      <Typography id="operations-case-recovery-title" variant="subtitle1" component="h3" fontWeight={700}>Recovery</Typography>
-      {recovery && <Chip variant="outlined" size="small" sx={{ mt: 0.75 }} label={recoveryLabel(recovery.status)}
-        color={recovery.status === 'COMPLETED' ? 'success' : 'warning'} />}
-      <CaseFields fields={[
-        ...(recovery?.status === 'COMPLETED' ? [] : [['Availability', recoveryAvailability(item)] as const]),
-        ...(recovery ? [
-          ['Recovery ID', recovery.recoveryId] as const,
-          ['Updated', caseDate(recovery.updatedAt)] as const,
-        ] : []),
-        ...(recovery && recovery.status !== 'COMPLETED' ? [['Step', readableCaseCode(recovery.status)] as const] : []),
-        ...(recovery?.offerOutcome ? [['Offer outcome', readableCaseCode(recovery.offerOutcome)] as const] : []),
-        ...(recovery?.reservationOutcome ? [['Reservation outcome', reservationOutcomeLabel(recovery.reservationOutcome)] as const] : []),
-        ...(recovery?.reason ? [['Reason', readableCaseCode(recovery.reason)] as const] : []),
-        ...(released ? [['Confirmed release', released] as const] : []),
-      ]} />
-      {onRecover && <Button size="small" variant="contained" onClick={onRecover} disabled={recovering} sx={{ mt: 1 }}>
-        Recover funds
-      </Button>}
     </Box>
   </>;
 }

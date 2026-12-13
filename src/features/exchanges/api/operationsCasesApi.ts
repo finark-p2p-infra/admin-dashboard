@@ -4,6 +4,20 @@ export type SettlementOutcome = 'UNKNOWN' | 'FENCED' | 'SETTLED';
 export type CaseRecoveryStatus = 'OFFER_PENDING' | 'WALLET_PENDING' | 'COMPLETED';
 export type ReservationRecoveryOutcome = 'FUNDS_RETURNED' | 'NO_FUNDS_RESERVED';
 
+// Matching supplies an action code, never a URL or request payload.
+const caseRoutes = {
+  REVIEW_DISPATCH: 'review-interrupted-dispatch',
+  RECOVER_RESERVATION: 'reservation-recovery',
+  RECOVER_CLAIM: 'claim-recovery',
+  STOP_SETTLEMENT: 'stop-before-dispatch',
+  RECONCILE_SETTLEMENT: 'reconcile-settlement',
+  RECOVER_RELEASE: 'release-recovery',
+} as const;
+export type CaseAction = keyof typeof caseRoutes | 'COMPENSATE';
+export type CaseActionReceipt = { correlationId: string } & (
+  { recovery: OperationsCaseRecovery } | { outcome: 'REQUIRES_REVIEW' | 'RECONCILED' | 'STOPPED_BEFORE_DISPATCH' }
+);
+
 export interface OperationsExchangeCaseFilters {
   batchId?: string;
   transactionId?: string;
@@ -74,7 +88,8 @@ export interface OperationsCaseRecovery {
   matchId: string;
   transactionId: string | null;
   status: CaseRecoveryStatus;
-  offerOutcome: 'CAPACITY_RESTORED' | 'INACTIVE_CLAIM_ACKNOWLEDGED' | 'ALREADY_RELEASED' | null;
+  offerOutcome: 'CAPACITY_RESTORED' | 'INACTIVE_CLAIM_ACKNOWLEDGED' | 'ALREADY_RELEASED'
+    | 'CLAIM_BLOCKED' | 'INACTIVE_CLAIM_HELD' | 'CLAIM_REJECTED' | null;
   reservationOutcome?: ReservationRecoveryOutcome | null;
   reason: string | null;
   releasedAmount: string | null;
@@ -100,18 +115,19 @@ export interface OperationsExchangeCase {
     fees: OperationsCaseFee[];
     recovery: OperationsCaseRecovery | null;
   };
-  actions: { canInvestigate: boolean; canRecover: boolean };
+  actions: { canInvestigate: boolean; canRecover: boolean; available?: CaseAction[]; reason?: string | null };
   audit: OperationsCasePage<OperationsCaseAuditEntry>;
+  correlationId: string;
 }
 
 const casesPath = '/internal/matching/operations/exchange-cases';
 const invalidResponse = 'Matching returned invalid exchange case data.';
 const correlationHeader = 'X-Correlation-Id';
-type ReservationRecoveryCase = Pick<OperationsExchangeCase, 'summary' | 'evidence' | 'actions'>;
+type CaseSnapshot = Pick<OperationsExchangeCase, 'summary' | 'evidence' | 'actions'>;
 
-export class ReservationRecoveryError extends Error {
+export class OperationsCaseError extends Error {
   /** Keep a safe trace reference for a failed request or an outcome that needs verification. */
-  constructor(message: string, public readonly correlationId?: string) { super(message); }
+  constructor(message: string, public readonly correlationId: string) { super(message); }
 }
 
 /** Check whether a case, batch or Settlement reference has the service UUID shape. */
@@ -207,26 +223,44 @@ function feeEvidence(value: unknown): value is OperationsCaseFee {
     && nullable(value.debitLedgerEntryId, isOperationsCaseId) && nullable(value.revenueEntryId, isOperationsCaseId);
 }
 
-/** Validate recovery and distinguish the no-reservation outcome from a confirmed positive release. */
-function recovery(value: unknown): value is OperationsCaseRecovery {
-  if (!record(value) || !['recoveryId', 'batchId', 'matchId'].every(key => isOperationsCaseId(value[key]))
-      || !nullable(value.transactionId, isOperationsCaseId) || !recoveryStatus(value.status)
-      || !currency(value.currency) || !nullable(value.reason, code)
-      || (value.status !== 'COMPLETED' && value.releasedAmount !== null)
-      || !(value.offerOutcome === null || ['CAPACITY_RESTORED', 'INACTIVE_CLAIM_ACKNOWLEDGED', 'ALREADY_RELEASED']
-        .some(effect => effect === value.offerOutcome))
+/** Read the decimal significand without converting an exact amount into a floating-point number. */
+function zero(value: string): boolean {
+  return !/[1-9]/.test(value.split(/[eE]/, 1)[0]);
+}
+
+/** Match the durable receipt to the original principals and the expected step of this exact leg. */
+function recovery(value: unknown, owner: OperationsExchangeCaseSummary): value is OperationsCaseRecovery {
+  if (!record(value) || !isOperationsCaseId(value.recoveryId) || value.batchId !== owner.batchId
+      || value.matchId !== owner.matchId || value.transactionId !== owner.transactionId
+      || (owner.recoveryId !== null && value.recoveryId !== owner.recoveryId)
+      || !recoveryStatus(value.status) || value.currency !== owner.sourceCurrency || !nullable(value.reason, code)
       || !nullable(value.initiatedBy, isOperationsCaseId)
       || (value.initiatedRole !== 'CUSTOMER' && value.initiatedRole !== 'OPERATIONS')
       || !timestamp(value.createdAt) || !timestamp(value.updatedAt)) return false;
-  if (value.transactionId !== null) {
-    return value.reservationOutcome == null && (value.status !== 'COMPLETED' || amount(value.releasedAmount));
+
+  const completed = value.status === 'COMPLETED';
+  const absent = value.reservationOutcome === 'NO_FUNDS_RESERVED';
+  if (completed) {
+    // Matching stores both principals and releases at the same fixed decimal scale.
+    if (value.reason !== null || !amount(value.releasedAmount)
+        || (absent ? !zero(value.releasedAmount) : zero(value.releasedAmount) || value.releasedAmount !== owner.sourceAmount)) return false;
+  } else if (value.releasedAmount !== null || value.reservationOutcome != null) return false;
+
+  const offerPending = value.status === 'OFFER_PENDING';
+  const offer = value.offerOutcome;
+  if (owner.transactionId !== null) {
+    return value.reservationOutcome == null && (offerPending ? offer === null
+      : offer === 'CAPACITY_RESTORED' || offer === 'INACTIVE_CLAIM_ACKNOWLEDGED' || offer === 'ALREADY_RELEASED');
   }
-  if (value.offerOutcome !== null) return false;
-  if (value.status === 'WALLET_PENDING') return value.reservationOutcome === null;
-  if (value.status !== 'COMPLETED' || !amount(value.releasedAmount)) return false;
-  // Inspect the significand so decimal exponents cannot turn an exact zero into a release.
-  const hasReleasedFunds = /[1-9]/.test(value.releasedAmount.split(/[eE]/, 1)[0]);
-  return value.reservationOutcome === (hasReleasedFunds ? 'FUNDS_RETURNED' : 'NO_FUNDS_RESERVED');
+  if (value.initiatedRole !== 'OPERATIONS'
+      || (completed ? !absent && value.reservationOutcome !== 'FUNDS_RETURNED' : value.reservationOutcome !== null)) return false;
+  switch (owner.operationPhase) {
+    case 'PLANNED': return !offerPending && offer === null;
+    case 'RESERVED': return !absent && (offerPending ? offer === null
+      : offer === 'CLAIM_BLOCKED' || offer === 'CAPACITY_RESTORED' || offer === 'INACTIVE_CLAIM_HELD');
+    case 'RELEASING': return !absent && !offerPending && offer === 'CLAIM_REJECTED';
+    default: return false;
+  }
 }
 
 /** Identify the pre-transaction review phase using Matching's recorded evidence. */
@@ -235,10 +269,56 @@ function isReserveStage(evidence: OperationsExchangeCase['evidence']): boolean {
     && evidence.operationPhase === 'PLANNED' && evidence.settlementOutcome === 'UNKNOWN';
 }
 
-/** Expose the reservation write only for the original pre-transaction leg when Matching authorizes it. */
-export function canRecoverReservation(item: ReservationRecoveryCase): boolean {
-  return item.summary.transactionId === null && isReserveStage(item.evidence)
-    && item.actions.canRecover && item.evidence.eligibleForRecovery && item.evidence.recovery?.status !== 'COMPLETED';
+/** Expose the original reservation write only when the service still authorizes that exact action. */
+export function canRecoverReservation({ summary, evidence, actions }: CaseSnapshot): boolean {
+  return summary.transactionId === null && isReserveStage(evidence)
+    && actions.canRecover && evidence.eligibleForRecovery && evidence.recovery?.status !== 'COMPLETED'
+    && !actions.reason && (actions.available === undefined || actions.available[0] === 'RECOVER_RESERVATION');
+}
+
+/** Only fee-free direct legs may omit fee evidence. Quotes require distinct zero charges for both participants. */
+function hasZeroFees(fees: OperationsCaseFee[], owner: OperationsExchangeCaseSummary): boolean {
+  if (fees.length === 0) return owner.path === 'MANUAL_BATCH';
+  return (fees.length === 2 && fees.some(fee => fee.userId === owner.customerId) && fees[0].userId !== fees[1].userId
+    && fees[0].feeCalculationId !== fees[1].feeCalculationId && fees.every(fee =>
+      fee.chargedAmount !== null && zero(fee.chargedAmount) && fee.debitLedgerEntryId === null && fee.revenueEntryId === null));
+}
+
+/** Validate Matching's explicit decision against the displayed case. Older servers support reservation recovery only. */
+export function caseAction(item: CaseSnapshot): CaseAction | null {
+  const { summary, evidence, actions } = item;
+  const { operationPhase: phase, transactionId, settlementOutcome: outcome } = evidence;
+  if (actions.reason || evidence.recovery?.status === 'COMPLETED' || summary.recoveryStatus === 'COMPLETED'
+      || summary.transactionId !== transactionId || summary.matchingStatus !== evidence.matchingStatus
+      || summary.operationPhase !== phase || summary.matchId !== evidence.matchId || summary.offerId !== evidence.offerId
+      || summary.sourceAmount !== evidence.sourceAmount || summary.targetAmount !== evidence.targetAmount) return null;
+  const action = actions.available?.[0];
+  if (action === 'REVIEW_DISPATCH') {
+    return summary.matchingStatus === 'DISPATCH_PENDING' && summary.dispatchStartedAt && phase && !evidence.recovery ? action : null;
+  }
+  // A prepared transaction recovery can retain its dispatch marker. Only its verified resume is valid.
+  const prepared = action === 'COMPENSATE' && summary.matchingStatus === 'DISPATCH_PENDING'
+    && summary.dispatchStartedAt && phase === 'TRANSACTION_REQUESTED' && evidence.recovery
+    && summary.recoveryId === evidence.recovery.recoveryId && summary.recoveryStatus === evidence.recovery.status;
+  if (!prepared && (summary.matchingStatus !== 'REQUIRES_REVIEW' || summary.dispatchStartedAt !== null)) return null;
+  if (canRecoverReservation(item)) return 'RECOVER_RESERVATION';
+  if (!transactionId) {
+    if (outcome !== 'UNKNOWN') return null;
+    if (action === 'RECOVER_CLAIM' && phase === 'RESERVED') return action;
+    if (action === 'RECOVER_RELEASE' && phase === 'RELEASING') return action;
+    return null;
+  }
+  switch (action) {
+    case 'STOP_SETTLEMENT':
+      return !evidence.recovery && summary.path === 'QUOTED' && outcome === 'UNKNOWN'
+        && (phase === 'CLAIMED' || phase === 'TRANSACTION_REQUESTED') ? action : null;
+    case 'RECONCILE_SETTLEMENT':
+      return !evidence.recovery && phase === 'TRANSACTION_REQUESTED' && outcome === 'SETTLED' ? action : null;
+    case 'COMPENSATE':
+      return actions.canRecover && evidence.eligibleForRecovery && outcome === 'FENCED' && hasZeroFees(evidence.fees, summary)
+        && (phase === 'TRANSACTION_REQUESTED' || phase === 'RESTORING' || phase === 'RELEASING') ? action : null;
+    default: return null;
+  }
 }
 
 /** Validate current evidence and its exact case references before exposing financial status. */
@@ -251,10 +331,8 @@ function legEvidence(value: unknown, owner: OperationsExchangeCaseSummary): Oper
   if (owner.transactionId !== null && value.transactionId !== null && owner.transactionId !== value.transactionId) {
     throw new Error(invalidResponse);
   }
-  if (value.recovery !== null && (!recovery(value.recovery) || value.recovery.batchId !== owner.batchId
-      || value.recovery.matchId !== owner.matchId || value.recovery.transactionId !== value.transactionId
-      || (value.recovery.transactionId === null && owner.transactionId !== null)
-      || value.recovery.currency !== owner.sourceCurrency)) throw new Error(invalidResponse);
+  if (value.recovery !== null && (!recovery(value.recovery, owner)
+      || value.recovery.transactionId !== value.transactionId)) throw new Error(invalidResponse);
   const result = value as unknown as OperationsExchangeCase['evidence'];
   if (result.eligibleForRecovery && result.settlementOutcome !== 'FENCED'
       && (owner.transactionId !== null || !isReserveStage(result))) throw new Error(invalidResponse);
@@ -278,26 +356,41 @@ function validatePage(page: number, size: number): void {
   }
 }
 
-/** Read a private Matching case route and surface safe errors without exposing service payloads. */
-async function readCase(path: string, detail: boolean, signal?: AbortSignal): Promise<unknown> {
+/** Call a fixed Matching route with a fresh trace and no actor or body. Only the trusted proxy sets identity. */
+async function caseRequest(path: string, method: 'GET' | 'POST', signal?: AbortSignal) {
+  const requestId = crypto.randomUUID();
   let response: Response;
   try {
     response = await fetch(path, {
-      method: 'GET', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
-      headers: { Accept: 'application/json' }, signal,
+      method, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+      headers: { Accept: 'application/json', [correlationHeader]: requestId }, signal,
     });
   } catch (error) {
     if (signal?.aborted) throw error;
-    throw new Error('Unable to reach Matching for exchange case review.');
+    console.warn('Matching case request did not return a response', { method, correlationId: requestId });
+    throw new OperationsCaseError(method === 'GET' ? 'Unable to reach Matching for exchange case review.'
+      : 'Action outcome unknown. Refresh evidence before retrying.', requestId);
   }
-  if (response.status === 401 || response.status === 403) throw new Error('Access to exchange cases was denied.');
-  if (response.status === 404 && detail) throw new Error('No exchange case was found for that match ID.');
-  if (response.status === 404 || response.status === 503) throw new Error('Exchange cases are unavailable. Check the case reader configuration.');
-  if (!response.ok) throw new Error(`Unable to load exchange cases (HTTP ${response.status}).`);
-  try { return parseLosslessJson(await response.text()); }
+  const returnedId = response.headers.get(correlationHeader);
+  return { response, correlationId: isOperationsCaseId(returnedId) ? returnedId : requestId };
+}
+
+/** Keep read failures traceable, including invalid evidence, without surfacing raw provider messages. */
+async function readCase<T>(path: string, signal: AbortSignal | undefined,
+  parse: (data: unknown, reference: string) => T): Promise<T> {
+  const { response, correlationId } = await caseRequest(path, 'GET', signal);
+  const status = response.status;
+  if (status !== 200) {
+    const message = status === 401 || status === 403 ? 'Access to exchange cases was denied.'
+      : status === 404 && path.startsWith(casesPath + '/') ? 'No exchange case was found for that match ID.'
+      : status === 404 || status === 503 ? 'Exchange cases are unavailable. Check the case reader configuration.'
+      : `Unable to load exchange cases (HTTP ${status}).`;
+    throw new OperationsCaseError(message, correlationId);
+  }
+  try { return parse(parseLosslessJson(await response.text()), correlationId); }
   catch (error) {
     if (signal?.aborted) throw error;
-    throw new Error(invalidResponse);
+    throw new OperationsCaseError(invalidResponse, correlationId);
   }
 }
 
@@ -316,7 +409,7 @@ export async function searchOperationsExchangeCases(filters: OperationsExchangeC
     if (!isOperationsCaseId(id)) throw new Error(`Enter a valid ${label}.`);
     query.set(key, id.toLowerCase());
   }
-  return casePage(await readCase(`${casesPath}?${query}`, false, signal), page, size, summary);
+  return readCase(`${casesPath}?${query}`, signal, data => casePage(data, page, size, summary));
 }
 
 /** Load one case by the original match ID and return refreshed evidence with paginated audit history. */
@@ -328,57 +421,71 @@ export async function getOperationsExchangeCase(matchId: string, filters: Operat
   validatePage(page, size);
   const id = matchId.toLowerCase();
   const query = new URLSearchParams({ auditPage: String(page), auditSize: String(size) });
-  const value = await readCase(`${casesPath}/${id}?${query}`, true, signal);
-  if (!record(value) || !record(value.actions) || typeof value.actions.canInvestigate !== 'boolean'
-      || typeof value.actions.canRecover !== 'boolean') throw new Error(invalidResponse);
-  const current = summary(value.summary);
-  if (current.matchId !== id) throw new Error(invalidResponse);
-  const evidence = legEvidence(value.evidence, current);
-  if (value.actions.canRecover && !evidence.eligibleForRecovery) throw new Error(invalidResponse);
-  const audit = casePage(value.audit, page, size, auditEntry);
-  if (audit.items.some(entry => entry.matchId !== id)) throw new Error(invalidResponse);
-  return { summary: current, evidence, actions: { canInvestigate: value.actions.canInvestigate,
-    canRecover: value.actions.canRecover }, audit };
+  return readCase(`${casesPath}/${id}?${query}`, signal, (value, correlationId) => {
+    if (!record(value) || !record(value.actions)) throw new Error(invalidResponse);
+    const { canInvestigate, canRecover, available, reason } = value.actions;
+    const current = summary(value.summary);
+    const evidence = legEvidence(value.evidence, current);
+    const audit = casePage(value.audit, page, size, auditEntry);
+    if (current.matchId !== id || audit.items.some(entry => entry.matchId !== id)
+        || typeof canInvestigate !== 'boolean' || typeof canRecover !== 'boolean'
+        || (canRecover && !evidence.eligibleForRecovery)) throw new Error(invalidResponse);
+
+    const actions: OperationsExchangeCase['actions'] = { canInvestigate, canRecover };
+    if (available !== undefined || reason !== undefined) {
+      if (!Array.isArray(available) || available.length > 1 || !nullable(reason, code)
+          || !available.every(key => code(key) && (key === 'COMPENSATE' || Object.hasOwn(caseRoutes, key)))) {
+        throw new Error(invalidResponse);
+      }
+      actions.available = available;
+      actions.reason = reason as string | null;
+    }
+    const item = { summary: current, evidence, actions, audit, correlationId };
+    if (actions.available?.length && !caseAction(item)) throw new Error(invalidResponse);
+    return item;
+  });
 }
 
-/** Request recovery of the original reservation with no request body, credentials supplied by the local bridge. */
-export async function recoverOperationsCaseReservation(item: ReservationRecoveryCase):
-  Promise<{ recovery: OperationsCaseRecovery; correlationId: string }> {
-  const { matchId, batchId, sourceCurrency } = item.summary;
-  if (!canRecoverReservation(item) || !isOperationsCaseId(matchId) || !isOperationsCaseId(batchId)
-      || !currency(sourceCurrency) || item.evidence.matchId !== matchId) {
-    throw new ReservationRecoveryError('Refresh case evidence to check whether this reservation can be recovered.');
+/** Verify the specific effect confirmed by Matching. A review or stop never authorizes a release. */
+function receipt(item: CaseSnapshot, action: CaseAction, status: number, data: unknown,
+  correlationId: string): CaseActionReceipt {
+  const owner = item.summary;
+  if (record(data) && data.matchId === owner.matchId && status === 200) {
+    if (action === 'REVIEW_DISPATCH' && data.operationPhase === owner.operationPhase
+        && data.matchingStatus === 'REQUIRES_REVIEW') return { outcome: data.matchingStatus, correlationId };
+    if (data.transactionId === owner.transactionId) {
+      if (action === 'STOP_SETTLEMENT' && data.outcome === 'STOPPED_BEFORE_DISPATCH') return { outcome: data.outcome, correlationId };
+      if (action === 'RECONCILE_SETTLEMENT' && data.outcome === 'RECONCILED') return { outcome: data.outcome, correlationId };
+    }
   }
-  let requestId: string;
-  try { requestId = crypto.randomUUID(); }
-  catch { throw new ReservationRecoveryError('This browser could not create a recovery request reference.'); }
-
-  let response: Response;
-  try {
-    response = await fetch(`${casesPath}/${matchId}/reservation-recovery`, {
-      method: 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
-      headers: { Accept: 'application/json', [correlationHeader]: requestId },
-    });
-  } catch {
-    console.warn('Matching reservation recovery did not return a response', { matchId, correlationId: requestId });
-    throw new ReservationRecoveryError('Recovery status is unknown. Refresh case evidence before retrying.', requestId);
+  if (action !== 'REVIEW_DISPATCH' && action !== 'STOP_SETTLEMENT' && action !== 'RECONCILE_SETTLEMENT'
+      && recovery(data, owner) && (data.status === 'COMPLETED') === (status === 200)
+      && (!item.evidence.recovery || item.evidence.recovery.recoveryId === data.recoveryId)) {
+    return { recovery: data, correlationId };
   }
+  throw new OperationsCaseError('Matching returned an invalid recovery result. Refresh case evidence.', correlationId);
+}
 
-  const returnedId = response.headers.get(correlationHeader);
-  const correlationId = isOperationsCaseId(returnedId) ? returnedId : requestId;
+/** Submit one explicitly confirmed action without retries. Matching rechecks current authority and original terms. */
+export async function submitCaseAction({ item, action }: { item: OperationsExchangeCase; action: CaseAction }): Promise<CaseActionReceipt> {
+  const { matchId, batchId } = item.summary;
+  if (!action || !isOperationsCaseId(matchId) || !isOperationsCaseId(batchId) || action !== caseAction(item)) {
+    throw new OperationsCaseError('Refresh case evidence before choosing an action.', item.correlationId);
+  }
+  const path = action === 'COMPENSATE' ? `/internal/matching/recovery/batches/${batchId}/legs/${matchId}/recovery`
+    : `${casesPath}/${matchId}/${caseRoutes[action]}`;
+  const { response, correlationId } = await caseRequest(path, 'POST');
   if (response.status === 401 || response.status === 403) {
-    throw new ReservationRecoveryError('Access to reservation recovery was denied.', correlationId);
+    throw new OperationsCaseError('Access to this case action was denied.', correlationId);
+  }
+  if (response.status === 409) {
+    throw new OperationsCaseError('The case changed or the evidence is insufficient. Check the refreshed case before retrying.', correlationId);
   }
   if (response.status !== 200 && response.status !== 202) {
-    throw new ReservationRecoveryError('Matching could not confirm recovery. Refresh case evidence for the current status.', correlationId);
+    throw new OperationsCaseError('Matching could not confirm this action. Refresh case evidence for the current status.', correlationId);
   }
-  const expectedStatus = response.status === 200 ? 'COMPLETED' : 'WALLET_PENDING';
-  let result: unknown;
-  try { result = parseLosslessJson(await response.text()); }
-  catch { throw new ReservationRecoveryError('Matching returned an unreadable recovery result. Refresh case evidence.', correlationId); }
-  if (!recovery(result) || result.transactionId !== null || result.matchId !== matchId
-      || result.batchId !== batchId || result.currency !== sourceCurrency || result.status !== expectedStatus) {
-    throw new ReservationRecoveryError('Matching returned an invalid recovery result. Refresh case evidence.', correlationId);
-  }
-  return { recovery: result, correlationId };
+  let data: unknown;
+  try { data = parseLosslessJson(await response.text()); }
+  catch { throw new OperationsCaseError('Matching returned an unreadable result. Refresh case evidence.', correlationId); }
+  return receipt(item, action, response.status, data, correlationId);
 }
