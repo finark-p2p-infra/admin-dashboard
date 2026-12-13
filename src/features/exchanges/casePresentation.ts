@@ -119,7 +119,7 @@ export function exchangeHistoryPath(batchId: string): string {
   return `/transactions/review?view=history&batchId=${encodeURIComponent(batchId)}`;
 }
 
-/** Present settlement and quote coverage, linking an uncertain submission to its saved quote. */
+/** Describe the current outcome and any confirmed single-offer recovery. Keep the original quote link for uncertain writes. */
 export function exchangeSubmissionNotice(outcome: ConfirmationOutcome, unallocatedSourceAmount: string) {
   if (outcome.kind === 'rejected') return { severity: 'warning' as const, message: outcome.message };
   if (outcome.kind === 'uncertain') return {
@@ -129,8 +129,30 @@ export function exchangeSubmissionNotice(outcome: ConfirmationOutcome, unallocat
     link: 'Exchange history',
   };
 
-  const { status, batchId } = outcome.result;
+  const { status, batchId, currentOutcome, requestCoverage, amounts, legs } = outcome.result;
   const details = { path: exchangeHistoryPath(batchId), link: 'View exchange' };
+  if (currentOutcome && amounts) {
+    const warning = { ...details, severity: 'warning' as const };
+    switch (currentOutcome) {
+      case 'REQUIRES_REVIEW': return { ...warning, message: 'Exchange requires review.' };
+      case 'RECOVERY_PENDING': return { ...warning, message: 'Recovery is awaiting confirmation.' };
+      case 'PROCESSING': return { ...warning, message: legs.some(leg => leg.status === 'DISPATCH_PENDING')
+        ? 'Exchange is awaiting confirmation.' : 'Exchange is processing.' };
+      case 'SETTLED': return requestCoverage === 'SETTLED'
+        ? { ...details, severity: 'success' as const, message: 'Exchange settled.' }
+        : { ...warning, message: `Quote settled. ${amounts.unquotedSourceAmount} ${amounts.sourceCurrency} was outside the quote.` };
+      case 'PARTIALLY_SETTLED': return { ...warning, message: `Exchange partially settled. ${amounts.remainingTargetAmount} ${amounts.targetCurrency} remains unfilled.` };
+      case 'UNMATCHED': {
+        const leg = legs.length === 1 ? legs[0] : undefined;
+        const recovery = leg?.recoveryOutcome === 'FUNDS_RETURNED'
+          ? ` ${leg.counterAmount} ${amounts.sourceCurrency} was returned to the available balance.`
+          : leg?.recoveryOutcome === 'NO_FUNDS_RESERVED' ? ' No funds were reserved.' : '';
+        return { ...warning, message: `No offers settled.${recovery}` };
+      }
+    }
+  }
+
+  // Older Matching versions report only target status. Use the submitted quote for its original shortfall.
   if (status === 'SETTLED' && /^0(?:\.0+)?(?:[eE][+-]?\d+)?$/.test(unallocatedSourceAmount)) {
     return { ...details, severity: 'success' as const, message: 'Exchange settled.' };
   }

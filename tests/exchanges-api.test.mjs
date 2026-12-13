@@ -1,11 +1,12 @@
-import { test, afterEach } from 'node:test';
+import { test, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import ts from 'typescript';
+import { createServer } from 'vite';
 
-const source = await readFile(new URL('../src/features/exchanges/api/exchangesApi.ts', import.meta.url), 'utf8');
-const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-const api = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
+const loader = await createServer({
+  configFile: false, server: { middlewareMode: true, watch: null, ws: false }, optimizeDeps: { noDiscovery: true },
+});
+after(() => loader.close());
+const api = await loader.ssrLoadModule('/src/features/exchanges/api/exchangesApi.ts');
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 const user = '00000000-0000-4000-8000-000000000010';
@@ -50,4 +51,43 @@ test('malformed quotes and invalid user input cannot look successful', async () 
   globalThis.fetch = async () => new Response(quote.replace(`"userId":"${user}"`, `"userId":"${offer}"`));
   await assert.rejects(api.quoteExchange(user, input), /invalid quote/);
   await assert.rejects(api.quoteExchange(user, {...input, offerIds:[offer,offer]}), (e) => e.status === 400);
+});
+
+const recovered = {
+  ...JSON.parse(result), currentOutcome: 'UNMATCHED', requestCoverage: 'UNMATCHED',
+  amounts: {
+    sourceCurrency: 'CAD', targetCurrency: 'NGN', requestedSourceAmount: '1000000.0000', quotedSourceAmount: '999999.9450',
+    quotedTargetAmount: '100.0000', settledSourceAmount: '0', settledTargetAmount: '0', unquotedSourceAmount: '0.0550',
+    unsettledSourceAmount: '999999.9450', unfulfilledSourceAmount: '1000000.0000', remainingTargetAmount: '100.0000',
+  },
+  legs: [{ ...JSON.parse(result).legs[0], status: 'REQUIRES_REVIEW', recoveryOutcome: 'FUNDS_RETURNED',
+    matchedAmount: '100.0000', counterAmount: '999999.9450' }],
+};
+
+test('a recovered single-offer exchange preserves legacy 202 and exact current facts on replay and GET', async () => {
+  const raw = JSON.stringify(recovered).replace('"0.0550"', '0.0550');
+  globalThis.fetch = async (_url, init) => new Response(raw, { status: init.method === 'POST' ? 202 : 200 });
+  const confirmed = await api.confirmExchange(user, 'stable-key', id);
+  assert.equal(confirmed.status, 'PENDING');
+  assert.equal(confirmed.currentOutcome, 'UNMATCHED');
+  assert.equal(confirmed.legs[0].recoveryOutcome, 'FUNDS_RETURNED');
+  assert.equal(confirmed.amounts.unquotedSourceAmount, '0.0550');
+  assert.deepEqual(await api.getExchange(user, id), confirmed);
+  assert.deepEqual(await api.confirmExchange(user, 'stable-key', id), confirmed);
+});
+
+test('a malformed enhanced confirmation stays uncertain and cannot be presented as settled', async () => {
+  for (const change of [{ currentOutcome: 'UNKNOWN' }, { requestCoverage: 'FUNDS_RETURNED' },
+    { amounts: { ...recovered.amounts, targetCurrency: 'CAD' } },
+    { amounts: { ...recovered.amounts, unsettledSourceAmount: 'invalid' } },
+    { amounts: { ...recovered.amounts, unquotedSourceAmount: null } },
+    { legs: [{ ...recovered.legs[0], resolution: 'NO_FUNDS_RESERVED' }] },
+    { legs: [{ ...recovered.legs[0], status: 'SETTLED' }] },
+    { legs: [{ ...recovered.legs[0], status: 'SKIPPED' }] },
+    { legs: [{ ...recovered.legs[0], recoveryOutcome: 'SETTLEMENT_VERIFIED' }] },
+    { legs: [{ ...recovered.legs[0], recoveryOutcome: 'MIXED_RECOVERY' }] }]) {
+    globalThis.fetch = async () => Response.json({ ...recovered, ...change });
+    await assert.rejects(api.confirmExchange(user, 'stable-key', id), api.uncertainExchangeOutcome);
+    await assert.rejects(api.getExchange(user, id), /invalid exchange/);
+  }
 });

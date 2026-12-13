@@ -232,3 +232,95 @@ test('submission notifications distinguish full settlement from partial, pending
   assert.equal(rejected.severity, 'warning');
   assert.equal(rejected.message, 'The quote expired.');
 });
+
+const partiallyCovered = {
+  ...result('SETTLED'), userId: customer, quoteId: firstQuote, createdAt: '2026-12-01T00:00:00Z',
+  sourceCurrency: 'NGN', targetCurrency: 'CAD', requestedAmount: '50', allocatedAmount: '50',
+  currentOutcome: 'SETTLED', requestCoverage: 'PARTIALLY_SETTLED',
+  amounts: { sourceCurrency: 'NGN', targetCurrency: 'CAD', requestedSourceAmount: '100000.0000', quotedSourceAmount: '50000.0000',
+    quotedTargetAmount: '50.0000', settledSourceAmount: '50000.0000', settledTargetAmount: '50.0000',
+    unquotedSourceAmount: '50000.0000', unsettledSourceAmount: '0.0000', unfulfilledSourceAmount: '50000.0000',
+    remainingTargetAmount: '0.0000' },
+};
+
+test('a fully settled quote and partial request are labelled separately in history and the notice', (t) => {
+  browserStorage(t);
+  const row = { ...partiallyCovered, status: 'PARTIALLY_SETTLED', resolution: 'PARTIALLY_SETTLED' };
+  const history = renderReview(`/transactions/review?view=history&batchId=${batchId}`, row, [row]);
+  assert.equal(history.match(/Target · Settled/g)?.length, 2);
+  assert.equal(history.match(/Original request · Partially settled/g)?.length, 2);
+  assert.match(history, /Outside the quote.*50000\.0000 NGN.*Quoted but unsettled.*0\.0000 NGN/s);
+  assert.match(history, /Gross settled.*50000\.0000 NGN → 50\.0000 CAD/s);
+  const notice = exchangeSubmissionNotice({ kind: 'reported', result: partiallyCovered }, '0');
+  assert.equal(notice.severity, 'warning');
+  assert.match(notice.message, /Quote settled\. 50000\.0000 NGN was outside the quote/);
+});
+
+test('history separates quoted but unsettled principal from source never quoted and from confirmed releases', (t) => {
+  browserStorage(t);
+  const amounts = { ...partiallyCovered.amounts, settledSourceAmount: '30000.0000', settledTargetAmount: '30.0000',
+    unsettledSourceAmount: '20000.0000', unfulfilledSourceAmount: '70000.0000', remainingTargetAmount: '20.0000' };
+  const row = { ...partiallyCovered, status: 'PARTIALLY_SETTLED', currentOutcome: 'PARTIALLY_SETTLED', amounts,
+    allocatedAmount: '30.0000', remainingAmount: '20.0000' };
+  const history = renderReview(`/transactions/review?view=history&batchId=${batchId}`, row);
+  assert.match(history, /Quoted but unsettled.*20000\.0000 NGN.*Total unfulfilled.*70000\.0000 NGN/s);
+  assert.match(history, /Target outstanding.*20\.0000 CAD/s);
+  assert.doesNotMatch(history, /Returned to available balance|provisional/);
+});
+
+test('unconfirmed dispatch, open review and recovery are provisional until Matching records a definitive decision', (t) => {
+  browserStorage(t);
+  const path = `/transactions/review?view=history&batchId=${batchId}`;
+  const leg = { offerId: offer, matchId: firstQuote, counterAmount: '10000.0000', matchedAmount: '10.0000', rate: '1000' };
+  for (const [currentOutcome, recoveryOutcome, label] of [
+    ['PROCESSING', null, 'Dispatch pending'], ['REQUIRES_REVIEW', null, 'Requires review'],
+    ['RECOVERY_PENDING', 'RECOVERY_PENDING', 'Recovery pending'],
+    ['UNMATCHED', 'FUNDS_RETURNED', 'Funds returned'], ['UNMATCHED', 'NO_FUNDS_RESERVED', 'No funds reserved'],
+  ]) {
+    const open = currentOutcome !== 'UNMATCHED';
+    const row = { ...result('PENDING'), sourceCurrency: 'NGN', targetCurrency: 'CAD', userId: customer, quoteId: null,
+      currentOutcome, requestCoverage: open ? null : 'UNMATCHED', resolution: recoveryOutcome,
+      amounts: { requestedTargetAmount: '10.0000', settledSourceAmount: '0', settledTargetAmount: '0', remainingTargetAmount: '10.0000' },
+      legs: [{ ...leg, status: currentOutcome === 'PROCESSING' ? 'DISPATCH_PENDING' : 'REQUIRES_REVIEW', recoveryOutcome }] };
+    const history = renderReview(path, row);
+    assert.ok(history.includes('Leg 1 · ' + label));
+    assert.equal(history.includes('Amounts are provisional'), open);
+    assert.equal(history.includes('Open case for match'), open);
+    assert.equal(history.includes('Returned to available balance · 10000.0000 NGN'), recoveryOutcome === 'FUNDS_RETURNED');
+    assert.doesNotMatch(history, /Outside the quote|Total unfulfilled|Quoted exchange/);
+    const notice = exchangeSubmissionNotice({ kind: 'reported', result: { ...row, amounts: { ...row.amounts, sourceCurrency: 'NGN' } } }, '0');
+    assert.equal(notice.message.includes('was returned'), recoveryOutcome === 'FUNDS_RETURNED');
+    assert.equal(notice.message.includes('No funds were reserved'), recoveryOutcome === 'NO_FUNDS_RESERVED');
+  }
+});
+
+test('a confirmed customer recovery prevents a pending record from offering resume', (t) => {
+  const storage = browserStorage(t);
+  storage.setItem(legacyKey, JSON.stringify({ userId: customer, quoteId: firstQuote, key: 'original-confirmation', result: result('PENDING') }));
+  const row = { ...partiallyCovered, status: 'PENDING', currentOutcome: 'UNMATCHED', requestCoverage: 'UNMATCHED',
+    amounts: { ...partiallyCovered.amounts, settledTargetAmount: '0', settledSourceAmount: '0',
+      unfulfilledSourceAmount: '100000', unsettledSourceAmount: '50000', remainingTargetAmount: '50' },
+    legs: [{ offerId: offer, matchId: firstQuote, counterAmount: '50000', matchedAmount: '50',
+      status: 'REQUIRES_REVIEW', recoveryOutcome: 'FUNDS_RETURNED' }] };
+  const history = renderReview(`/transactions/review?view=history&batchId=${batchId}`, row);
+  assert.match(history, /Target · Unmatched/);
+  assert.match(history, /Recorded execution · Pending/);
+  assert.match(history, /Returned to available balance · 50000 NGN/);
+  assert.doesNotMatch(history, /Resume settlement|Retry confirmation|Open case for match/);
+});
+
+test('a returned reservation on a rejected offer preserves explicit resume for the remaining processing work', (t) => {
+  const storage = browserStorage(t);
+  storage.setItem(legacyKey, JSON.stringify({ userId: customer, quoteId: firstQuote, key: 'original-confirmation', result: result('PENDING') }));
+  const processing = { ...partiallyCovered, status: 'PENDING', currentOutcome: 'PROCESSING', requestCoverage: null,
+    resolution: 'PENDING', amounts: { ...partiallyCovered.amounts, settledTargetAmount: '0', settledSourceAmount: '0',
+      unfulfilledSourceAmount: '100000', unsettledSourceAmount: '50000', remainingTargetAmount: '50' },
+    legs: [{ offerId: offer, matchId: firstQuote, counterAmount: '20000', matchedAmount: '20',
+      status: 'REJECTED', resolution: null, recoveryOutcome: 'FUNDS_RETURNED' },
+    { offerId: otherCustomer, matchId: secondQuote, counterAmount: '30000', matchedAmount: '30', status: 'QUEUED' }] };
+  const history = renderReview(`/transactions/review?view=history&batchId=${batchId}`, processing);
+  assert.match(history, /Resume settlement/);
+  assert.match(history, /Returned to available balance · 20000 NGN/);
+  assert.match(history, /Amounts are provisional/);
+  assert.doesNotMatch(history, /Open case for match/);
+});

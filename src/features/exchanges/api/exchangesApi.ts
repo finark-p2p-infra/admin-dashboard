@@ -1,3 +1,6 @@
+import { parseLosslessJson } from '../../fees/api/feesApi';
+import { isDecimal, isObject, uuid, validExchangeOutcome, validRecovery, type ExchangeOutcome, type RecoveryOutcome } from './exchangeOutcome';
+
 /** Financial values are strings so JSON decoding does not round service decimals. */
 export interface CustomerFee {
   role: string; userId: string; feeAmount: string; feeCurrency: string; deductionSource: string;
@@ -10,11 +13,12 @@ export interface ExchangeQuote {
   partialCompletionPossible: boolean;
   legs: Array<{ offerId: string; rate: string; sourceAmount: string; targetAmount: string; customerFee: CustomerFee }>;
 }
-export interface ExchangeResult {
+export interface ExchangeResult extends ExchangeOutcome {
   batchId: string; status: string; sourceCurrency: string; targetCurrency: string;
   requestedAmount: string; allocatedAmount: string; remainingAmount: string;
   legs: Array<{ matchId: string; offerId: string; creatorUserId: string; matchedAmount: string;
-    counterAmount: string; rate: string; status: string; transactionId: string | null }>;
+    counterAmount: string; rate: string; status: string; transactionId: string | null;
+    resolution?: RecoveryOutcome | null; recoveryOutcome?: RecoveryOutcome | null }>;
 }
 export interface ExchangeQuoteInput { offerIds: string[]; sourceCurrency: string; targetCurrency: string; sourceAmount: string }
 
@@ -24,27 +28,6 @@ export class ExchangeApiError extends Error {
   constructor(message: string, public status?: number, public code?: string) { super(message); }
 }
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const decimal = /^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
-/** Identify malformed decimals without converting them to a floating-point number. */
-function isDecimal(value: unknown): value is string { return typeof value === 'string' && decimal.test(value); }
-/** Check objects before reading untrusted service fields. */
-function isObject(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
-/** Preserve all JSON number tokens while leaving strings and escapes unchanged. */
-function parseLosslessJson(raw: string): unknown {
-  let output = '', inString = false, escaped = false;
-  for (let i = 0; i < raw.length;) {
-    const char = raw[i];
-    if (inString) { output += char; if (escaped) escaped = false; else if (char === '\\') escaped = true; else if (char === '"') inString = false; i++; }
-    else if (char === '"') { inString = true; output += char; i++; }
-    else if (char === '-' || (char >= '0' && char <= '9')) {
-      const token = raw.slice(i).match(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/);
-      if (!token) throw new Error('Invalid JSON number');
-      output += `"${token[0]}"`; i += token[0].length;
-    } else { output += char; i++; }
-  }
-  return JSON.parse(output) as unknown;
-}
 /** Send an exchange request and preserve response precision and error details. */
 async function request(path: string, init: RequestInit): Promise<unknown> {
   let response: Response;
@@ -102,12 +85,13 @@ export async function quoteExchange(userId: string, input: ExchangeQuoteInput): 
   }
   return value as unknown as ExchangeQuote;
 }
-/** Validate a durable exchange result before it is shown or used for recovery. */
+/** Validate a quoted exchange and any current outcome before display or replay. A malformed reply stays uncertain. */
 function parseResult(value: unknown, expectedId?: string): ExchangeResult {
   if (!isObject(value) || typeof value.batchId !== 'string' || !uuid.test(value.batchId) || (expectedId && expectedId !== value.batchId)
       || typeof value.status !== 'string' || typeof value.sourceCurrency !== 'string' || typeof value.targetCurrency !== 'string'
       || !['requestedAmount', 'allocatedAmount', 'remainingAmount'].every((key) => isDecimal(value[key]))
-      || !Array.isArray(value.legs) || !value.legs.every((leg) => isObject(leg)
+      || !validExchangeOutcome(value, true)
+      || !Array.isArray(value.legs) || !value.legs.every((leg) => isObject(leg) && validRecovery(leg)
         && typeof leg.matchId === 'string' && uuid.test(leg.matchId) && typeof leg.offerId === 'string' && uuid.test(leg.offerId)
         && typeof leg.creatorUserId === 'string' && uuid.test(leg.creatorUserId) && typeof leg.status === 'string'
         && (leg.transactionId === null || (typeof leg.transactionId === 'string' && uuid.test(leg.transactionId)))

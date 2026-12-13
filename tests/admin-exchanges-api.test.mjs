@@ -1,11 +1,12 @@
-import { test, afterEach } from 'node:test';
+import { test, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import ts from 'typescript';
+import { createServer } from 'vite';
 
-const source = await readFile(new URL('../src/features/exchanges/api/adminExchangesApi.ts', import.meta.url), 'utf8');
-const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-const api = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
+const loader = await createServer({
+  configFile: false, server: { middlewareMode: true, watch: null, ws: false }, optimizeDeps: { noDiscovery: true },
+});
+after(() => loader.close());
+const api = await loader.ssrLoadModule('/src/features/exchanges/api/adminExchangesApi.ts');
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 const id = '00000000-0000-4000-8000-000000000001';
@@ -112,4 +113,37 @@ test('detail rejects a different exchange and malformed settlement values', asyn
   await assert.rejects(api.getAdminExchange(user), /invalid exchange details/);
   globalThis.fetch = async () => new Response(detail.replace('"remainingAmount":12345678901234.1234', '"remainingAmount":"unknown"'));
   await assert.rejects(api.getAdminExchange(id), /invalid exchange details/);
+});
+
+test('direct batches expose only a target request and keep the original status during review and recovery', async () => {
+  const amounts = { sourceCurrency: 'NGN', targetCurrency: 'CAD', requestedTargetAmount: '30.0000',
+    settledSourceAmount: '10000.0000', settledTargetAmount: '10.0000', remainingTargetAmount: '20.0000' };
+  const batch = { ...JSON.parse(row), requestedAmount: '30.0000', allocatedAmount: '10.0000', remainingAmount: '20.0000',
+    status: 'REQUIRES_REVIEW', requestCoverage: null, amounts };
+  for (const currentOutcome of ['PROCESSING', 'REQUIRES_REVIEW', 'RECOVERY_PENDING']) {
+    const open = { ...batch, currentOutcome };
+    mockHistory(open);
+    assert.deepEqual((await api.searchAdminExchanges()).content, [open]);
+    assert.deepEqual(await api.getAdminExchange(id), { ...open, legs: [] });
+  }
+  const done = { ...batch, currentOutcome: 'PARTIALLY_SETTLED', requestCoverage: 'PARTIALLY_SETTLED' };
+  mockHistory(done);
+  assert.deepEqual((await api.searchAdminExchanges()).content, [done]);
+  assert.deepEqual(await api.getAdminExchange(id), { ...done, legs: [] });
+  for (const change of [{ currentOutcome: 'PROCESSING' }, { requestCoverage: 'UNKNOWN' },
+    { amounts: { ...amounts, requestedSourceAmount: '100000' } }, { amounts: { ...amounts, settledTargetAmount: '-1' } }]) {
+    mockHistory({ ...done, ...change });
+    await assert.rejects(api.searchAdminExchanges(), /invalid exchange list/);
+    await assert.rejects(api.getAdminExchange(id), /invalid exchange details/);
+  }
+});
+
+test('a recovered offer displays only consistent per-offer recovery evidence', async () => {
+  const leg = { matchId: id, offerId: id, creatorUserId: user, status: 'REQUIRES_REVIEW', resolution: 'NO_FUNDS_RESERVED',
+    matchedAmount: '10.0000', counterAmount: '10000.0000', rate: '1000.00', transactionId: null };
+  for (const recoveryOutcome of ['NO_FUNDS_RESERVED', 'FUNDS_RETURNED', 'UNKNOWN']) {
+    globalThis.fetch = async () => Response.json({ ...JSON.parse(row), legs: [{ ...leg, recoveryOutcome }] });
+    if (recoveryOutcome === 'NO_FUNDS_RESERVED') assert.equal((await api.getAdminExchange(id)).legs[0].recoveryOutcome, recoveryOutcome);
+    else await assert.rejects(api.getAdminExchange(id), /invalid exchange details/);
+  }
 });

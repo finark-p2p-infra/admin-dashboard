@@ -1,13 +1,14 @@
 import { type FormEvent, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Box, Button, Card, Chip, Divider, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import CaseFields from './CaseFields';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import ParticipantFees from '../../fees/components/ParticipantFees';
 import { exchangeResolutions, getAdminExchange, searchAdminExchanges, type AdminExchange, type ExchangeFilters } from '../api/adminExchangesApi';
 import { resumeExchangeConfirmation, savedExchangeConfirmations } from '../api/exchangeConfirmations';
 import { caseDate, readableCaseCode } from '../casePresentation';
 
-/** Filter by current outcome and offer confirmation replay only for pending executions with an open queue. */
+/** Filter on Matching’s operational resolution and keep replay restricted to eligible pending confirmations. */
 export default function ExchangeHistoryView({ initialStatus, initialReference, onOpenCase }: {
   initialStatus: string; initialReference: string; onOpenCase: (matchId: string) => void;
 }) {
@@ -27,8 +28,10 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, o
   const detail = useQuery({ queryKey: ['admin-exchange', selectedBatchId], queryFn: () => getAdminExchange(selectedBatchId!),
     enabled: !!selectedBatchId, retry: false });
   const exchange = detail.isSuccess ? detail.data : undefined;
-  // A settlement status means the queue is closed, even if another leg is still pending.
+  // A rejected leg can report a returned hold while later offers can still proceed.
+  // Only the operational resolution and the closed-queue marker restrict an otherwise processing replay.
   const pendingConfirmation = exchange?.status === 'PENDING' && exchange.settlementStatus === undefined
+    && (exchange.currentOutcome === undefined || exchange.currentOutcome === 'PROCESSING')
     && (exchange.resolution ?? exchange.status) === 'PENDING'
     && !exchange.legs?.some(leg => leg.resolution) ? confirmations.find(item =>
     item.quoteId === exchange.quoteId && item.userId === exchange.userId && (!item.batchId || item.batchId === exchange.batchId)) : undefined;
@@ -85,7 +88,7 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, o
       <Box component="form" onSubmit={submit} sx={{ mt: 2 }}>
         <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5}>
           <TextField label="User ID" value={userId} onChange={event => setUserId(event.target.value)} size="small" fullWidth />
-          <TextField select label="Current outcome" value={status} onChange={event => setStatus(event.target.value)} size="small" sx={{ minWidth: 220 }}>
+          <TextField select label="Operational outcome" value={status} onChange={event => setStatus(event.target.value)} size="small" sx={{ minWidth: 220 }}>
             <MenuItem value="">All outcomes</MenuItem>
             {exchangeResolutions.map(value => <MenuItem key={value} value={value}>{readableCaseCode(value)}</MenuItem>)}
           </TextField>
@@ -115,11 +118,15 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, o
       {list.isSuccess && <>
         {list.data.content.length === 0 ? <Typography color="text.secondary" sx={{ px: 2.5, pb: 2 }}>No exchanges found.</Typography> :
           <TableContainer><Table aria-label="Exchange history results" sx={{ minWidth: 800 }}>
-            <TableHead><TableRow>{['Exchange', 'User', 'Current outcome', 'Recorded execution', 'Created', 'Action'].map(label => <TableCell key={label} scope="col">{label}</TableCell>)}</TableRow></TableHead>
+            <TableHead><TableRow>{['Exchange', 'User', 'Current outcome', 'Gross settlement', 'Recorded execution', 'Created', 'Action'].map(label => <TableCell key={label} scope="col">{label}</TableCell>)}</TableRow></TableHead>
             <TableBody>{list.data.content.map(row => <TableRow key={row.batchId} selected={selectedBatchId === row.batchId}>
-              <TableCell component="th" scope="row" sx={{ overflowWrap: 'anywhere' }}>{row.batchId}</TableCell>
-              <TableCell sx={{ overflowWrap: 'anywhere' }}>{row.userId}</TableCell>
+              <TableCell component="th" scope="row" sx={{ minWidth: 150, overflowWrap: 'anywhere' }}>{row.batchId}</TableCell>
+              <TableCell sx={{ minWidth: 150, overflowWrap: 'anywhere' }}>{row.userId}</TableCell>
               <TableCell><CurrentOutcome exchange={row} compact /></TableCell>
+              <TableCell sx={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                {row.amounts && <Typography variant="body2">{row.amounts.settledSourceAmount} {row.sourceCurrency} →</Typography>}
+                {row.amounts?.settledTargetAmount ?? row.allocatedAmount} {row.targetCurrency}
+              </TableCell>
               <TableCell>{readableCaseCode(row.status)}</TableCell>
               <TableCell>{caseDate(row.createdAt)}</TableCell>
               <TableCell><Button aria-label={`View exchange ${row.batchId}`} onClick={() => setSelectedReference(row.batchId)}>View</Button></TableCell>
@@ -155,15 +162,66 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, o
   </Stack>;
 }
 
-/** Keep the operational resolution visible and add target settlement only when it differs. */
+/** Show target coverage, original request coverage and any separate recovery. Older servers only report resolution. */
 function CurrentOutcome({ exchange, compact = false }: { exchange: AdminExchange; compact?: boolean }) {
-  const { resolution, settlementStatus } = exchange;
+  const { resolution, settlementStatus, currentOutcome, requestCoverage } = exchange;
+  if (currentOutcome) {
+    const outcome = readableCaseCode(currentOutcome);
+    const label = requestCoverage ? `Target · ${outcome}` : outcome;
+    const secondary = compact ? 'body2' : 'body1';
+    return <>
+      {compact ? <Chip size="small" label={label} /> : <Typography fontWeight={700}>{label}</Typography>}
+      {requestCoverage && exchange.quoteId &&
+        <Typography variant={secondary}>Original request · {readableCaseCode(requestCoverage)}</Typography>}
+      {resolution && resolution !== currentOutcome && resolution !== requestCoverage && resolution !== 'PENDING' &&
+        <Typography variant={secondary}>Operations · {readableCaseCode(resolution)}</Typography>}
+    </>;
+  }
   const outcome = readableCaseCode(resolution ?? settlementStatus ?? null);
   return <>
     {compact ? <Chip size="small" label={outcome} /> : <Typography>Current outcome · <strong>{outcome}</strong></Typography>}
     {settlementStatus && resolution && settlementStatus !== resolution &&
       <Typography variant={compact ? 'body2' : 'body1'}>Settlement · {readableCaseCode(settlementStatus)}</Typography>}
   </>;
+}
+
+/** Present the service’s gross amounts, keeping unfulfilled principal separate from confirmed releases. */
+function HistoryAmounts({ exchange }: { exchange: AdminExchange }) {
+  const { amounts, sourceCurrency, targetCurrency } = exchange;
+  if (!amounts) return <>
+    {exchange.requestedSourceAmount != null && <Typography>
+      Original request: {exchange.requestedSourceAmount} {exchange.sourceCurrency} · Quoted: {exchange.quotedSourceAmount} {exchange.sourceCurrency} · Unmatched: {exchange.unallocatedSourceAmount} {exchange.sourceCurrency}
+    </Typography>}
+    <Typography>
+      Settlement target: {exchange.requestedAmount} {exchange.targetCurrency} · Settled: {exchange.allocatedAmount} {exchange.targetCurrency} · Remaining: {exchange.remainingAmount} {exchange.targetCurrency}
+    </Typography>
+  </>;
+
+  const fields: [string, string][] = [];
+  if (exchange.quoteId) {
+    fields.push(
+      ['Original request', `${amounts.requestedSourceAmount} ${sourceCurrency}`],
+      ['Quoted exchange', `${amounts.quotedSourceAmount} ${sourceCurrency} → ${amounts.quotedTargetAmount} ${targetCurrency}`],
+      ['Outside the quote', `${amounts.unquotedSourceAmount} ${sourceCurrency}`],
+      ['Quoted but unsettled', `${amounts.unsettledSourceAmount} ${sourceCurrency}`],
+      ['Total unfulfilled', `${amounts.unfulfilledSourceAmount} ${sourceCurrency}`],
+    );
+  } else {
+    fields.push(['Requested target', `${amounts.requestedTargetAmount} ${targetCurrency}`]);
+  }
+  fields.push(
+    ['Target outstanding', `${amounts.remainingTargetAmount} ${targetCurrency}`],
+    ['Gross settled', `${amounts.settledSourceAmount} ${sourceCurrency} → ${amounts.settledTargetAmount} ${targetCurrency}`],
+  );
+  return <Box>
+    <Typography variant="subtitle1" component="h3" fontWeight={700}>Exchange amounts</Typography>
+    {exchange.requestCoverage == null &&
+      <Typography color="text.secondary" variant="body2">Amounts are provisional while this exchange is open.</Typography>}
+    <CaseFields fields={fields} />
+    <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+      Settlement amounts exclude fees. Each offer shows any confirmed return separately.
+    </Typography>
+  </Box>;
 }
 
 /** Show settlement, recorded execution and audited leg decisions without treating skipped amounts as transfers. */
@@ -173,28 +231,26 @@ function HistoricalExchange({ exchange, onOpenCase }: { exchange: AdminExchange;
     <Typography sx={{ overflowWrap: 'anywhere' }}>User: {exchange.userId}</Typography>
     <CurrentOutcome exchange={exchange} />
     <Typography>Recorded execution · {readableCaseCode(exchange.status)}</Typography>
-    {exchange.requestedSourceAmount != null && <Typography>
-      Original request: {exchange.requestedSourceAmount} {exchange.sourceCurrency} · Quoted: {exchange.quotedSourceAmount} {exchange.sourceCurrency} · Unmatched: {exchange.unallocatedSourceAmount} {exchange.sourceCurrency}
-    </Typography>}
-    <Typography>
-      Settlement target: {exchange.requestedAmount} {exchange.targetCurrency} · Settled: {exchange.allocatedAmount} {exchange.targetCurrency} · Remaining: {exchange.remainingAmount} {exchange.targetCurrency}
-    </Typography>
-    {exchange.legs?.map((leg, index) => <Box key={leg.matchId}>
-      <Divider sx={{ mb: 1.5 }} />
-      <Typography fontWeight={700}>Leg {index + 1} · {readableCaseCode(leg.resolution ?? leg.status)}</Typography>
-      {leg.resolution && <Typography>Recorded execution · {readableCaseCode(leg.status)}</Typography>}
-      {leg.beforeReconciliation && <Typography>Before verification · {readableCaseCode(leg.beforeReconciliation)}</Typography>}
-      <Typography sx={{ overflowWrap: 'anywhere' }}>Match: {leg.matchId}</Typography>
-      <Typography sx={{ overflowWrap: 'anywhere' }}>Offer: {leg.offerId}</Typography>
-      {leg.status === 'SKIPPED'
-        ? <Typography>No funds moved.</Typography>
-        : <Typography>Send: {leg.counterAmount} {exchange.sourceCurrency} · Receive: {leg.matchedAmount} {exchange.targetCurrency} · Rate: {leg.rate}</Typography>}
-      <Typography sx={{ overflowWrap: 'anywhere' }}>Transaction: {leg.transactionId ?? 'Unavailable'}</Typography>
-      {(leg.resolution === 'RECOVERY_PENDING' || (!leg.resolution && (leg.status === 'REQUIRES_REVIEW' || leg.status === 'DISPATCH_PENDING'))) && <Button size="small"
-        aria-label={'Open case for match ' + leg.matchId} onClick={() => onOpenCase(leg.matchId)}>
-        Open case
-      </Button>}
-      {leg.transactionId && <ParticipantFees transactionId={leg.transactionId} />}
-    </Box>)}
+    <HistoryAmounts exchange={exchange} />
+    {exchange.legs?.map((leg, index) => {
+      const recovery = leg.recoveryOutcome ?? leg.resolution;
+      return <Box key={leg.matchId}>
+        <Divider sx={{ mb: 1.5 }} />
+        <Typography fontWeight={700}>Leg {index + 1} · {readableCaseCode(recovery ?? leg.status)}</Typography>
+        {recovery && <Typography>Recorded execution · {readableCaseCode(leg.status)}</Typography>}
+        {leg.beforeReconciliation && <Typography>Before verification · {readableCaseCode(leg.beforeReconciliation)}</Typography>}
+        <Typography sx={{ overflowWrap: 'anywhere' }}>Match: {leg.matchId}</Typography>
+        <Typography sx={{ overflowWrap: 'anywhere' }}>Offer: {leg.offerId}</Typography>
+        {leg.status === 'SKIPPED' ? <Typography>No funds moved.</Typography>
+          : recovery === 'FUNDS_RETURNED' ? <Typography>Returned to available balance · {leg.counterAmount} {exchange.sourceCurrency}</Typography>
+          : <Typography>{leg.status === 'SETTLED' ? 'Gross settled' : 'Planned exchange'} · {leg.counterAmount} {exchange.sourceCurrency} → {leg.matchedAmount} {exchange.targetCurrency} · Rate: {leg.rate}</Typography>}
+        <Typography sx={{ overflowWrap: 'anywhere' }}>Transaction: {leg.transactionId ?? 'Unavailable'}</Typography>
+        {(recovery === 'RECOVERY_PENDING' || (!recovery && (leg.status === 'REQUIRES_REVIEW' || leg.status === 'DISPATCH_PENDING'))) && <Button size="small"
+          aria-label={'Open case for match ' + leg.matchId} onClick={() => onOpenCase(leg.matchId)}>
+          Open case
+        </Button>}
+        {leg.transactionId && <ParticipantFees transactionId={leg.transactionId} />}
+      </Box>;
+    })}
   </Stack>;
 }

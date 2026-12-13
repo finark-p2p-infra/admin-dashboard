@@ -310,14 +310,28 @@ protected for separate review. Wait for a confirmed release or confirmation
 that nothing was reserved. After a lost reply, refresh the evidence and use
 the displayed reference to trace the request. Each retry needs confirmation.
 
-In **Exchange history**, filter by user and **Current outcome** or look up
+In **Exchange history**, filter by user and **Operational outcome** or look up
 an exchange ID. **Recorded execution** can still show a hold after funds
 were returned. **Requires review** includes pending recoveries and excludes
 completed recoveries unless another leg still needs review. **Settled**
 includes verified settlements. Open an exchange to see individual outcomes,
 any audited state before verification, the original quoted shortfall,
 settlement totals and leg fees. **Refresh status** updates the details and
-filtered list together. Older Matching versions show an unavailable outcome.
+filtered list together.
+
+With enhanced Matching responses, **Target** measures the quoted or direct
+target currency. **Original request** measures coverage of the customer's
+source budget for a quote. A fully settled 50 CAD quote can cover just
+50,000 NGN of a 100,000 NGN request. **Outside the quote** includes any
+rounding remainder. **Quoted but unsettled** covers the outstanding portion
+inside the quote. **Total unfulfilled** includes both. Direct requests have
+only a target. All settlement figures are gross, before fees.
+
+Open work has provisional amounts. Only an offer marked **Funds returned**
+confirms a release. **No funds reserved** and **Settlement verified** describe
+different outcomes. A single offer can show a confirmed return even when the
+original execution remains pending. Submission notices use the same current
+outcome. Older Matching versions retain the original history and notice format.
 
 For private local case review, start Matching with the `local` Spring profile,
 `MATCHING_OPERATIONS_CASES_ENABLED=true`, and a loopback HTTP listener. Set

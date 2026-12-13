@@ -1,19 +1,23 @@
+import { parseLosslessJson } from '../../fees/api/feesApi';
+import { isDecimal as decimal, isObject as object, recoveryOutcomes, uuid, validExchangeOutcome, validRecovery,
+  type ExchangeOutcome, type RecoveryOutcome } from './exchangeOutcome';
+
 const executionStatuses = ['PENDING', 'PARTIALLY_SETTLED', 'UNMATCHED', 'REQUIRES_REVIEW', 'SETTLED'] as const;
 const settlementStatuses = ['PENDING', 'UNMATCHED', 'PARTIALLY_SETTLED', 'SETTLED'] as const;
-const legResolutions = ['FUNDS_RETURNED', 'NO_FUNDS_RESERVED', 'RECOVERY_PENDING', 'SETTLEMENT_VERIFIED'] as const;
 /** Matching filters on current outcomes while retaining the original execution in status. */
-export const exchangeResolutions = [...executionStatuses, ...legResolutions, 'MIXED_RECOVERY'] as const;
+export const exchangeResolutions = [...executionStatuses, ...recoveryOutcomes, 'MIXED_RECOVERY'] as const;
 
 /** A leg with exact amounts and an optional recovery or settlement decision. */
 export interface AdminExchangeLeg {
   matchId: string; offerId: string; creatorUserId: string; matchedAmount: string;
   counterAmount: string; rate: string; status: string; transactionId: string | null;
-  resolution?: typeof legResolutions[number] | null;
+  resolution?: RecoveryOutcome | null;
+  recoveryOutcome?: RecoveryOutcome | null;
   /** The winning settlement audit's observed state, when available. */
   beforeReconciliation?: 'REQUIRES_REVIEW' | 'DISPATCH_PENDING' | null;
 }
 /** A durable exchange with target-currency totals. Older Matching responses omit resolution. */
-export interface AdminExchange {
+export interface AdminExchange extends ExchangeOutcome {
   batchId: string; userId: string; quoteId: string | null; createdAt: string; status: typeof executionStatuses[number];
   resolution?: typeof exchangeResolutions[number];
   /** Matching reports target coverage only when a manual resolution closed the queue. */
@@ -25,28 +29,7 @@ export interface AdminExchange {
 export interface ExchangePage { content: AdminExchange[]; page: number; size: number; totalElements: number; totalPages: number }
 export interface ExchangeFilters { userId?: string; status?: string; page?: number; size?: number; fromDate?: string; toDate?: string }
 
-/** Preserve number tokens before JSON parsing to avoid rounding financial values. */
-function parseLossless(raw: string): unknown {
-  let output = '', quoted = false, escaped = false;
-  for (let i = 0; i < raw.length;) {
-    const c = raw[i];
-    if (quoted) { output += c; if (escaped) escaped = false; else if (c === '\\') escaped = true; else if (c === '"') quoted = false; i++; }
-    else if (c === '"') { quoted = true; output += c; i++; }
-    else if (c === '-' || (c >= '0' && c <= '9')) {
-      const token = raw.slice(i).match(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/);
-      if (!token) throw new Error('Invalid JSON');
-      output += `"${token[0]}"`; i += token[0].length;
-    } else { output += c; i++; }
-  }
-  return JSON.parse(output) as unknown;
-}
-/** Check untrusted JSON values before accessing object properties. */
-function object(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const money = /^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
-/** Validate a service decimal without converting it to floating point. */
-function decimal(value: unknown): value is string { return typeof value === 'string' && money.test(value); }
-/** Validate execution, resolution and optional settlement separately, allowing prior audit states only for verified legs. */
+/** Validate execution, operational resolution and customer outcome independently, including recovery evidence on each detail leg. */
 function exchange(value: unknown, detail: boolean): value is AdminExchange {
   if (!object(value) || typeof value.batchId !== 'string' || !uuid.test(value.batchId)
       || typeof value.userId !== 'string' || !uuid.test(value.userId)
@@ -56,6 +39,7 @@ function exchange(value: unknown, detail: boolean): value is AdminExchange {
       || (value.resolution !== undefined && !exchangeResolutions.some(outcome => outcome === value.resolution))
       || (value.settlementStatus !== undefined && !settlementStatuses.some(status => status === value.settlementStatus))
       || typeof value.sourceCurrency !== 'string' || typeof value.targetCurrency !== 'string'
+      || !validExchangeOutcome(value, value.quoteId !== null)
       || !['requestedAmount', 'allocatedAmount', 'remainingAmount'].every(key => decimal(value[key]))) return false;
   for (const key of ['requestedSourceAmount','quotedSourceAmount','unallocatedSourceAmount','quotedTargetAmount']) {
     if (value[key] !== null && value[key] !== undefined && !decimal(value[key])) return false;
@@ -64,19 +48,19 @@ function exchange(value: unknown, detail: boolean): value is AdminExchange {
     && typeof leg.matchId === 'string' && uuid.test(leg.matchId)
     && typeof leg.offerId === 'string' && uuid.test(leg.offerId)
     && typeof leg.creatorUserId === 'string' && uuid.test(leg.creatorUserId)
-    && (leg.resolution == null || legResolutions.some(outcome => outcome === leg.resolution))
+    && validRecovery(leg)
     && (leg.beforeReconciliation == null || (leg.resolution === 'SETTLEMENT_VERIFIED'
       && (leg.beforeReconciliation === 'REQUIRES_REVIEW' || leg.beforeReconciliation === 'DISPATCH_PENDING')))
     && typeof leg.status === 'string' && (leg.transactionId === null || (typeof leg.transactionId === 'string' && uuid.test(leg.transactionId)))
     && decimal(leg.matchedAmount) && decimal(leg.counterAmount) && decimal(leg.rate)));
 }
-/** Read the legacy exchange history without advancing a settlement. */
+/** Read exchange history with exact monetary values and without advancing a settlement. */
 async function request(path: string): Promise<unknown> {
   let response: Response;
   try { response = await fetch(path, {method: 'GET'}); }
   catch { throw new Error('Unable to reach the Matching service.'); }
   let value: unknown;
-  try { value = parseLossless(await response.text()); }
+  try { value = parseLosslessJson(await response.text()); }
   catch { throw new Error('The Matching service returned an unreadable response.'); }
   if (!response.ok) {
     const description = object(value) && typeof value.message === 'string' ? value.message
