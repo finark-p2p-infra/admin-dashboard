@@ -12,12 +12,13 @@ import {
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { cancelOffer, isPositiveDecimal, listOffers, uncertainOutcome } from '../api/offersApi';
 import type { Offer, OfferStatus } from '../api/offersApi';
+import OfferCapacitySummary from '../components/OfferCapacitySummary';
 import OfferMatchHistoryDialog from '../components/OfferMatchHistoryDialog';
 import OfferRecoveryPanel from '../components/OfferRecoveryPanel';
 
 const statuses: OfferStatus[] = ['OPEN', 'PARTIALLY_FILLED', 'FULLY_FILLED', 'EXPIRED', 'CANCELLED'];
 const statusLabels: Record<OfferStatus, string> = {
-  OPEN: 'Open', PARTIALLY_FILLED: 'Partially filled', FULLY_FILLED: 'Fully filled', EXPIRED: 'Expired', CANCELLED: 'Cancelled',
+  OPEN: 'Open', PARTIALLY_FILLED: 'Partially claimed', FULLY_FILLED: 'Fully claimed', EXPIRED: 'Expired', CANCELLED: 'Cancelled',
 };
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const pendingKey = 'p2p-admin.pending-offer-cancellation';
@@ -44,7 +45,7 @@ function displayDate(value: string): string {
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
 }
 
-/** Present service status with a descriptive, theme-aware badge. */
+/** Label capacity claims without implying that all claimed funds have settled. */
 function OfferStatusChip({ status }: { status: OfferStatus }) {
   const color = status === 'OPEN' ? 'success' : status === 'PARTIALLY_FILLED' ? 'warning' : status === 'FULLY_FILLED' ? 'primary' : 'default';
   return <Chip size="small" label={statusLabels[status]} color={color} variant={status === 'EXPIRED' || status === 'CANCELLED' ? 'outlined' : 'filled'} sx={{ fontWeight: 650, whiteSpace: 'nowrap' }} />;
@@ -58,7 +59,7 @@ function Detail({ label, value }: { label: string; value: string }) {
   </Stack>;
 }
 
-/** Browse offers, open completed match history and coordinate cancellation recovery. */
+/** Browse claimed and settled capacity, open completed match history and coordinate cancellation recovery. */
 export default function OffersPage() {
   const location = useLocation();
   const navigation = location.state as { createdOfferId?: string; createdUserId?: string } | null;
@@ -185,7 +186,7 @@ export default function OffersPage() {
   return <Box>
     <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} spacing={2} sx={{ mb: 2.5 }}>
       <Box><Typography variant="h4" component="h1" sx={{ mb: 0.75 }}>Offers</Typography>
-        <Typography color="text.secondary">Review offers and their matching progress.</Typography></Box>
+        <Typography color="text.secondary">Claimed amounts include both settled and pending exchanges.</Typography></Box>
       <Stack direction="row" spacing={1} sx={{ alignSelf: { xs: 'flex-start', sm: 'center' } }}>
         <Button component={RouterLink} to="/offers/discover" variant="outlined">Find offers</Button>
         <Button component={RouterLink} to="/offers/new" variant="contained" startIcon={<AddRoundedIcon />}>Create offer</Button>
@@ -202,7 +203,7 @@ export default function OffersPage() {
       <Button size="small" onClick={() => void checkCancellation()} disabled={checking || busy} startIcon={checking ? <CircularProgress size={16} /> : undefined} sx={{ mt: 1 }}>{checking ? 'Checking…' : 'Check offer status'}</Button>
       {checkedMissing && <Typography variant="body2">The offer was not found in the returned pages. This does not establish the outcome; check again before proceeding.</Typography>}
       {checked && <Box sx={{ mt: 1 }}>
-        <Typography variant="body2">Current status: {statusLabels[checked.status]}. Unmatched amount: {checked.remainingAmount} {checked.fromCurrency}.</Typography>
+        <Typography variant="body2">Current status: {statusLabels[checked.status]}. Unclaimed amount: {checked.remainingAmount} {checked.fromCurrency}.</Typography>
         <Typography variant="body2" sx={{ mt: 0.5 }}>Check the wallet ledger separately to confirm any fund movement.</Typography>
         {(checked.status === 'OPEN' || checked.status === 'PARTIALLY_FILLED') ? <Button size="small" disabled={busy} onClick={() => void sendCancellation(pending, checked.fromCurrency)} sx={{ mt: 1 }}>Retry original request</Button>
           : <Button size="small" onClick={acknowledgeReview} disabled={busy} sx={{ mt: 1 }}>I reviewed the current status</Button>}
@@ -230,7 +231,7 @@ export default function OffersPage() {
         {updating && <Box sx={{ px: 2.5, pb: 2 }}><LoadingStatus label={result.data ? 'Updating offers…' : 'Loading offers…'} /></Box>}
         <TableContainer><Table aria-label="Offers" sx={{ minWidth: 780 }} aria-busy={updating}>
           <TableHead><TableRow sx={(theme) => ({ bgcolor: theme.palette.mode === 'dark' ? '#252f42' : '#f8f9fc' })}>
-            <TableCell>Offer / user ID</TableCell><TableCell>Exchange</TableCell><TableCell>Matched</TableCell><TableCell>Status</TableCell><TableCell>Created</TableCell><TableCell align="right">Action</TableCell>
+            <TableCell>Offer / user ID</TableCell><TableCell>Exchange</TableCell><TableCell>Claimed</TableCell><TableCell>Status</TableCell><TableCell>Created</TableCell><TableCell align="right">Action</TableCell>
           </TableRow></TableHead>
           <TableBody>{offers.map((offer) => <TableRow key={offer.offerId} hover selected={selected?.offerId === offer.offerId} tabIndex={0} aria-label={`Select offer ${offer.offerId}`} aria-selected={selected?.offerId === offer.offerId}
             onClick={() => setSelectedId(offer.offerId)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); setSelectedId(offer.offerId); } }}
@@ -253,7 +254,7 @@ export default function OffersPage() {
             <Box><Typography fontWeight={700}>{selected.fromCurrency} <ArrowForwardRoundedIcon sx={{ fontSize: 16, verticalAlign: 'middle' }} /> {selected.toCurrency}</Typography><Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{selected.offerId}</Typography></Box></Stack>
           <Box sx={{ p: 2, bgcolor: 'action.hover', borderRadius: 2, mb: 2 }}><Typography variant="caption" color="text.secondary">Offer amount</Typography><Typography variant="h6">{selected.totalAmount} {selected.fromCurrency}</Typography>
             {selected.expectedReceiveAmount != null && <Typography variant="body2" color="text.secondary">Expected {selected.expectedReceiveAmount} {selected.toCurrency} before fees</Typography>}</Box>
-          <Typography variant="subtitle2" fontWeight={700}>Matching progress</Typography><Detail label="Matched" value={`${selected.filledAmount} ${selected.fromCurrency}`} /><Detail label="Unmatched" value={`${selected.remainingAmount} ${selected.fromCurrency}`} />
+          <OfferCapacitySummary offer={selected} />
           <Divider sx={{ my: 2 }} /><Detail label="Offer ID" value={selected.offerId} /><Detail label="User ID" value={selected.userId} /><Detail label="Rate" value={`1 ${selected.fromCurrency} = ${selected.rate} ${selected.toCurrency}`} />
           <Detail label="Minimum match" value={selected.minMatchAmount == null ? 'Not set' : `${selected.minMatchAmount} ${selected.fromCurrency}`} /><Detail label="Maximum match" value={selected.maxMatchAmount == null ? 'Not set' : `${selected.maxMatchAmount} ${selected.fromCurrency}`} />
           <Detail label="Created" value={displayDate(selected.createdAt)} /><Detail label="Expiry" value={selected.expiresAt === null ? 'No expiry' : displayDate(selected.expiresAt)} />
@@ -267,7 +268,8 @@ export default function OffersPage() {
         </> : <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>Select an offer to see its details.</Typography>}
       </Card>
     </Box>
-    {matchHistoryOffer && <OfferMatchHistoryDialog key={matchHistoryOffer.offerId} offer={matchHistoryOffer} formatDate={displayDate}
+    {matchHistoryOffer && <OfferMatchHistoryDialog key={matchHistoryOffer.offerId}
+      offer={offers.find((offer) => offer.offerId === matchHistoryOffer.offerId) ?? matchHistoryOffer} formatDate={displayDate}
       onClose={() => setMatchHistoryOffer(null)} />}
     <Dialog open={Boolean(confirmation)} onClose={() => { if (!busy) setConfirmation(null); }} fullWidth maxWidth="sm" aria-labelledby="cancel-offer-title">
       <Box component="form" onSubmit={confirmCancellation}><DialogTitle id="cancel-offer-title">Cancel offer?</DialogTitle><DialogContent>

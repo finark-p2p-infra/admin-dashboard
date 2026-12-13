@@ -19,6 +19,7 @@ export type CaseActionReceipt = { correlationId: string } & (
 );
 
 export interface OperationsExchangeCaseFilters {
+  offerId?: string;
   batchId?: string;
   transactionId?: string;
   page?: number;
@@ -394,7 +395,7 @@ async function readCase<T>(path: string, signal: AbortSignal | undefined,
   }
 }
 
-/** Search the unresolved case queue using the service's exact batch and transaction filters. */
+/** Search the unresolved case queue using the service's exact offer, batch and transaction filters. */
 export async function searchOperationsExchangeCases(filters: OperationsExchangeCaseFilters = {},
   signal?: AbortSignal): Promise<OperationsCasePage<OperationsExchangeCaseSummary>> {
   const page = filters.page ?? 0;
@@ -402,6 +403,7 @@ export async function searchOperationsExchangeCases(filters: OperationsExchangeC
   validatePage(page, size);
   const query = new URLSearchParams({ page: String(page), size: String(size) });
   for (const [key, id, label] of [
+    ['offerId', filters.offerId, 'offer ID'],
     ['batchId', filters.batchId, 'batch ID'],
     ['transactionId', filters.transactionId, 'Settlement transaction ID'],
   ] as const) {
@@ -409,7 +411,12 @@ export async function searchOperationsExchangeCases(filters: OperationsExchangeC
     if (!isOperationsCaseId(id)) throw new Error(`Enter a valid ${label}.`);
     query.set(key, id.toLowerCase());
   }
-  return readCase(`${casesPath}?${query}`, signal, data => casePage(data, page, size, summary));
+  return readCase(`${casesPath}?${query}`, signal, data => casePage(data, page, size, row => {
+    const entry = summary(row);
+    // An older Matching server may ignore the offer filter. Never show unrelated cases under this offer.
+    if (filters.offerId && entry.offerId.toLowerCase() !== filters.offerId.toLowerCase()) throw new Error(invalidResponse);
+    return entry;
+  }));
 }
 
 /** Load one case by the original match ID and return refreshed evidence with paginated audit history. */

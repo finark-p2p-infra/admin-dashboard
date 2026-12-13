@@ -113,6 +113,7 @@ test('offer match history uses only the loopback Matching origin for both dev an
   await withConfig('development', { MATCHING_API_URL: origin }, {}, (config) => {
     for (const server of [config.server, config.preview]) {
       assert.deepEqual(target(server.proxy, `${route}?page=0&size=20`), { target: origin, changeOrigin: true });
+      assert.deepEqual(target(server.proxy, route.replace('/matches', '/capacity')), { target: origin, changeOrigin: true });
       for (const invalid of [`${root}/invalid/matches`, `${route}/extra`]) {
         assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(invalid)), false);
       }

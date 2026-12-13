@@ -33,6 +33,7 @@ export default function NeedsReviewPage() {
     next.delete('status');
     next.delete('batchId');
     next.delete('quoteId');
+    next.delete('offerId');
     next.set('matchId', matchId);
     setParams(next);
   }
@@ -45,7 +46,7 @@ export default function NeedsReviewPage() {
       <Tab label="Exchange history" value="history" id="exchange-history-tab" aria-controls="exchange-history-panel" />
     </Tabs>
     <Box role="tabpanel" hidden={view !== 'cases'} id="exchange-cases-panel" aria-labelledby="exchange-cases-tab">
-      {view === 'cases' && <OperationsCaseQueue />}
+      {view === 'cases' && <OperationsCaseQueue key={params.get('offerId') ?? 'all'} />}
     </Box>
     <Box role="tabpanel" hidden={view !== 'history'} id="exchange-history-panel" aria-labelledby="exchange-history-tab">
       {view === 'history' && <ExchangeHistoryView key={`${status}:${reference}`} initialStatus={status} initialReference={reference}

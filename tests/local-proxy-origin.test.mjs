@@ -41,6 +41,7 @@ function guard(method, url, headers, remoteAddress = '127.0.0.1') {
 test('offer match history forwards only a bodyless same-origin local GET and strips browser credentials', () => {
   const root = '/internal/admin/exchanges/offers';
   const path = `${root}/${id}/matches`;
+  const capacity = `${root}/${id}/capacity`;
   const host = '127.0.0.1:5173';
   const result = guard('GET', `${path}?page=0&size=20`, { host, origin: `http://${host}`, 'sec-fetch-site': 'same-origin',
     authorization: 'Bearer browser-provided', cookie: 'unrelated=yes', 'x-admin-user-id': id,
@@ -50,7 +51,10 @@ test('offer match history forwards only a bodyless same-origin local GET and str
   for (const method of ['POST', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']) {
     assert.equal(guard(method, path, { host }).status, 404, method);
   }
-  for (const invalid of [`${root}/invalid/matches`, `${root}/${id}`, `${path}/extra`]) {
+  assert.deepEqual(guard('GET', capacity, { host, cookie: 'not-forwarded' }).headers, { host, accept: 'application/json' });
+  assert.equal(guard('GET', capacity, { host, origin: 'https://outside.example' }).status, 403);
+  assert.equal(guard('POST', capacity, { host }).status, 404);
+  for (const invalid of [`${root}/invalid/matches`, `${root}/${id}`, `${path}/extra`, `${capacity}/extra`]) {
     assert.equal(guard('GET', invalid, { host }).status, 404, invalid);
   }
   for (const headers of [{ host: 'dashboard.example' }, { host, origin: 'https://outside.example' },

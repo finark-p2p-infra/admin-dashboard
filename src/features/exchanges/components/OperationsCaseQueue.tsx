@@ -12,6 +12,8 @@ const pageSize = 20;
 /** Search unresolved Matching cases, trace failed reads and open any case by its original match ID. */
 export default function OperationsCaseQueue() {
   const [params, setParams] = useSearchParams();
+  const offerId = params.get('offerId') ?? undefined;
+  const invalidOffer = offerId !== undefined && !isOperationsCaseId(offerId);
   const requestedMatch = params.get('matchId') ?? '';
   const selected = isOperationsCaseId(requestedMatch) ? requestedMatch.toLowerCase() : null;
   const queueHeading = useRef<HTMLHeadingElement>(null);
@@ -20,10 +22,20 @@ export default function OperationsCaseQueue() {
   const [invalid, setInvalid] = useState({ batch: false, transaction: false });
   const [filters, setFilters] = useState<OperationsExchangeCaseFilters>({ page: 0, size: pageSize });
   const query = useQuery({
-    queryKey: ['operations-exchange-cases', filters],
-    queryFn: ({ signal }) => searchOperationsExchangeCases(filters, signal),
+    queryKey: ['operations-exchange-cases', { ...filters, offerId }],
+    queryFn: ({ signal }) => searchOperationsExchangeCases({ ...filters, offerId }, signal),
+    enabled: !invalidOffer,
     retry: false,
   });
+
+  /** A manual lookup can target any offer. Keep the filter only when opening a scoped queue row. */
+  function leaveOfferScope(matchId?: string) {
+    const next = new URLSearchParams(params);
+    next.delete('offerId');
+    if (matchId) next.set('matchId', matchId);
+    else next.delete('matchId');
+    setParams(next);
+  }
 
   /** Keep the original match ID shareable independently of the current result page. */
   function openCase(matchId: string | null) {
@@ -37,6 +49,7 @@ export default function OperationsCaseQueue() {
   /** Validate exact identifiers and page from the beginning of the filtered queue. */
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (invalidOffer) return;
     const batch = batchId.trim().toLowerCase();
     const transaction = transactionId.trim().toLowerCase();
     const mistakes = { batch: Boolean(batch) && !isOperationsCaseId(batch), transaction: Boolean(transaction) && !isOperationsCaseId(transaction) };
@@ -68,6 +81,10 @@ export default function OperationsCaseQueue() {
   return <Stack spacing={2.5}>
     <Card variant="outlined" sx={{ p: 2.5 }}>
       <Typography component="h2" variant="h6" sx={{ mb: 1.5 }}>Find cases</Typography>
+      {offerId !== undefined && <Alert severity={invalidOffer ? 'warning' : 'info'} sx={{ mb: 2, overflowWrap: 'anywhere' }}
+        action={<Button size="small" onClick={() => leaveOfferScope()}>Clear offer</Button>}>
+        {invalidOffer ? 'Invalid offer ID. Clear this filter to browse cases.' : `Unresolved cases for offer ${offerId}`}
+      </Alert>}
       <Box component="form" aria-label="Filter unresolved cases" onSubmit={search}>
         <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} alignItems={{ md: 'flex-start' }}>
           <TextField label="Batch ID" value={batchId} size="small" fullWidth error={invalid.batch}
@@ -76,10 +93,10 @@ export default function OperationsCaseQueue() {
           <TextField label="Transaction ID" value={transactionId} size="small" fullWidth error={invalid.transaction}
             helperText={invalid.transaction ? 'Enter a valid transaction ID.' : undefined}
             onChange={event => { setTransactionId(event.target.value); setInvalid(current => ({ ...current, transaction: false })); }} />
-          <Button type="submit" variant="contained" sx={{ minHeight: 40, flexShrink: 0 }}>Search</Button>
+          <Button type="submit" variant="contained" disabled={invalidOffer} sx={{ minHeight: 40, flexShrink: 0 }}>Search</Button>
         </Stack>
       </Box>
-      <MatchLookup key={requestedMatch} initialValue={requestedMatch} onOpen={openCase} />
+      <MatchLookup key={requestedMatch} initialValue={requestedMatch} onOpen={leaveOfferScope} />
     </Card>
 
     <Box sx={{
@@ -91,7 +108,7 @@ export default function OperationsCaseQueue() {
       <Card component="section" aria-labelledby="operations-case-queue-heading" aria-busy={query.isFetching} variant="outlined" sx={{ minWidth: 0 }}>
         <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} sx={{ p: 2.5 }}>
           <Typography id="operations-case-queue-heading" ref={queueHeading} tabIndex={-1} component="h2" variant="h6">Case queue</Typography>
-          <Button size="small" variant="outlined" disabled={query.isFetching} onClick={() => void query.refetch()}>Refresh queue</Button>
+          <Button size="small" variant="outlined" disabled={invalidOffer || query.isFetching} onClick={() => void query.refetch()}>Refresh queue</Button>
         </Stack>
         {query.isFetching && <Box sx={{ px: 2.5, pb: 2 }}><LoadingStatus label="Loading exchange cases…" /></Box>}
         {query.isError && <Alert severity="error" sx={{ mx: 2.5, mb: 2 }}

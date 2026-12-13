@@ -12,7 +12,7 @@ const caseCommands = 'review-interrupted-dispatch|reservation-recovery|claim-rec
 const caseCommandRoute = `^/internal/matching/(?:operations/exchange-cases/${uuidSegment}/(?:${caseCommands})`
   + `|recovery/batches/${uuidSegment}/legs/${uuidSegment}/recovery)$`;
 const caseCommandPath = new RegExp(caseCommandRoute);
-const offerMatchHistoryRoute = `^/internal/admin/exchanges/offers/${uuidSegment}/matches`;
+const offerMatchHistoryRoute = `^/internal/admin/exchanges/offers/${uuidSegment}/(?:matches|capacity)`;
 const offerMatchHistoryPath = new RegExp(offerMatchHistoryRoute + '$');
 const offerRecoveryRoute = `^/api/v1/offers/${uuidSegment}/(?:inactive-funds|recoveries(?:/${uuidSegment}(?:/resume)?)?)`;
 const offerRecoveryPath = new RegExp(offerRecoveryRoute + '$');
@@ -36,7 +36,7 @@ function hasBodyFraming(headers: Record<string, string | undefined>): boolean {
 
 /**
  * Permit the local dashboard routes, attach configured identities and trace case reads and commands.
- * @param offerMatchHistoryEnabled whether Matching has a valid loopback origin for offer match history
+ * @param offerMatchHistoryEnabled whether Matching has a loopback origin for offer history and capacity
  * @param caseReaderId local case operator UUID enabled for a valid loopback Matching origin
  * @param offerRecoveryAdminId local operator UUID enabled for a valid loopback Offer origin
  */

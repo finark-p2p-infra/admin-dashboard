@@ -8,9 +8,10 @@ import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { getUser } from '../../users-wallets/api/usersApi';
 import type { UserRecord } from '../../users-wallets/types';
 import { listOfferMatches, type Offer } from '../api/offersApi';
+import OfferCapacitySummary from './OfferCapacitySummary';
 
 interface OfferMatchHistoryDialogProps {
-  offer: Pick<Offer, 'offerId' | 'fromCurrency' | 'toCurrency'>;
+  offer: Offer;
   formatDate: (value: string) => string;
   onClose: () => void;
 }
@@ -24,7 +25,7 @@ function matcherName(userId: string, profile: UserRecord | undefined): string | 
   return undefined;
 }
 
-/** Show completed matches for the opened offer while resolving customer names independently. */
+/** Show the offer's capacity alongside completed matches, resolving customer names independently. */
 export default function OfferMatchHistoryDialog({ offer, formatDate, onClose }: OfferMatchHistoryDialogProps) {
   const titleId = useId();
   const [page, setPage] = useState(0);
@@ -48,11 +49,13 @@ export default function OfferMatchHistoryDialog({ offer, formatDate, onClose }: 
     <DialogContent dividers>
       <Stack spacing={2}>
         <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>Offer {offer.offerId}</Typography>
+        <OfferCapacitySummary offer={offer} />
+        <Typography variant="subtitle2" component="h3" fontWeight={700}>Completed matches</Typography>
         {history.isPending && <LoadingStatus label="Loading match history…" />}
         {history.isError && <Alert severity="error" action={<Button color="inherit" size="small" disabled={history.isFetching}
           onClick={() => { void history.refetch(); }}>Retry</Button>}>{history.error.message}</Alert>}
         {history.isSuccess && matches.length === 0 && <Typography variant="body2" color="text.secondary">
-          {page === 0 ? 'No completed matches for this offer.' : 'No completed matches on this page.'}
+          {page === 0 ? 'No completed matches for this offer. Pending claims are excluded from this history.' : 'No completed matches on this page.'}
         </Typography>}
         {matches.length > 0 && <TableContainer>
           <Table size="small" aria-label="Completed offer matches" sx={{ minWidth: 680 }}>

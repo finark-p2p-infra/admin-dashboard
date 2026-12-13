@@ -5,7 +5,7 @@ import ts from 'typescript';
 
 /** Load the real case API and the shared lossless parser without changing bundler configuration. */
 function moduleUrl(source) {
-  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
+  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
   return `data:text/javascript;base64,${Buffer.from(js).toString('base64')}`;
 }
 
@@ -62,6 +62,19 @@ test('queue reads the exact filters and keeps decimal tokens and historical evid
   assert.equal(request.init.method, 'GET');
   assert.equal(request.init.signal, controller.signal);
   assert.equal(new Headers(request.init.headers).has('authorization'), false);
+});
+
+test('the offer link scopes every page and rejects ignored filters from older servers', async () => {
+  const reply = { items: [summary], page: 1, size: 20, hasNext: false };
+  globalThis.fetch = async url => {
+    assert.equal(new URL(url, 'http://localhost').searchParams.get('offerId'), id);
+    return json(reply);
+  };
+  const filters = { offerId: id.toUpperCase(), page: 1, size: 20 };
+  assert.deepEqual((await api.searchOperationsExchangeCases(filters)).items, [summary]);
+  reply.items = [{ ...summary, offerId: transactionId }];
+  await assert.rejects(api.searchOperationsExchangeCases(filters), api.OperationsCaseError);
+  await assert.rejects(api.searchOperationsExchangeCases({ offerId: 'invalid' }), /valid offer ID/);
 });
 
 test('detail reads audit pagination and separates fresh eligibility, permission and charges', async () => {

@@ -9,6 +9,11 @@ export interface Offer {
 }
 
 export interface OfferPage { content: Offer[]; page: number; size: number; totalElements: number; totalPages: number }
+/** Matching's aggregate in the offer's source currency, independent of paged completed history. */
+export interface OfferCapacity {
+  offerId: string; currency: string; status: OfferStatus;
+  claimedAmount: string; settledAmount: string; pendingAmount: string; remainingAmount: string; availableAmount: string;
+}
 /** Completed match amounts from the matcher's perspective, retained as exact decimal strings. */
 export interface OfferMatch {
   matchId: string; offerId: string; matcherUserId: string;
@@ -293,30 +298,60 @@ function mapOfferMatch(value: unknown, offerId: string): OfferMatch {
     counterAmount: match.counterAmount, matchedAmount: match.matchedAmount, matchedAt: match.matchedAt };
 }
 
-/** Read one page of completed matches for an offer, preserving Matching's ordering and exact decimals. */
-export async function listOfferMatches(offerId: string, page = 0): Promise<OfferMatchPage> {
-  if (!uuidPattern.test(offerId) || !Number.isSafeInteger(page) || page < 0) {
-    throw new OfferApiError('Select a valid offer and match history page.');
-  }
-  const size = 20;
-  const query = new URLSearchParams({ page: String(page), size: String(size) });
+/** Request a completed history page or its independent capacity aggregate through the admin gateway. */
+async function readOfferMatchingData(offerId: string, pageQuery?: URLSearchParams): Promise<unknown> {
+  if (!uuidPattern.test(offerId)) throw new OfferApiError('Select a valid offer.');
+  const resource = pageQuery ? `matches?${pageQuery}` : 'capacity';
+  const label = pageQuery ? 'match history' : 'capacity';
   let response: Response;
   try {
-    response = await fetch(`/internal/admin/exchanges/offers/${offerId}/matches?${query}`, {
+    response = await fetch(`/internal/admin/exchanges/offers/${offerId}/${resource}`, {
       method: 'GET', credentials: 'same-origin', redirect: 'error', cache: 'no-store', headers: { Accept: 'application/json' },
     });
   } catch {
-    throw new OfferApiError('Could not reach Matching to load the offer match history.');
+    throw new OfferApiError(`Could not reach Matching to load the offer ${label}.`);
   }
-  if (!response.ok) throw new OfferApiError('Could not load the offer match history from Matching.', response.status);
-
-  let result: { content?: unknown; page?: unknown; size?: unknown; totalElements?: unknown; totalPages?: unknown;
-    first?: unknown; last?: unknown } | null;
+  if (response.status !== 200) throw new OfferApiError(`Could not load the offer ${label} from Matching.`, response.status);
   try {
-    result = parseLosslessJson(await response.text()) as typeof result;
+    return parseLosslessJson(await response.text());
   } catch {
-    throw new OfferApiError('Matching returned an unreadable match history response.');
+    throw new OfferApiError(`Matching returned an unreadable ${label} response.`);
   }
+}
+
+/** Compare exact offer amounts across services even when one omits trailing fractional zeros. */
+function sameAmount(actual: string, expected: string): boolean {
+  if (/[eE]/.test(actual) || /[eE]/.test(expected)) return actual === expected;
+  const [whole, fraction = ''] = actual.split('.');
+  const [otherWhole, otherFraction = ''] = expected.split('.');
+  return whole === otherWhole && fraction.replace(/0+$/, '') === otherFraction.replace(/0+$/, '');
+}
+
+/** Reject stale or unrelated summaries and preserve Matching's authoritative amounts without deriving totals. */
+export async function getOfferCapacity(offer: Offer): Promise<OfferCapacity> {
+  const data = await readOfferMatchingData(offer.offerId) as OfferCapacity | null;
+  const active = offer.status === 'OPEN' || offer.status === 'PARTIALLY_FILLED';
+  if (!data || data.offerId !== offer.offerId || data.currency !== offer.fromCurrency || !/^[A-Z]{3}$/.test(data.currency)
+      || data.status !== offer.status || !offerStatuses.includes(data.status)
+      || ![data.claimedAmount, data.settledAmount, data.pendingAmount, data.remainingAmount, data.availableAmount]
+        .every(isNonnegativeDecimal)
+      || !sameAmount(data.claimedAmount, offer.filledAmount) || !sameAmount(data.remainingAmount, offer.remainingAmount)
+      // Offer may withhold the entire active remainder when it falls below the minimum match.
+      || (active ? !sameAmount(data.availableAmount, data.remainingAmount)
+        && !(isPositiveDecimal(offer.minMatchAmount) && !isPositiveDecimal(data.availableAmount))
+        : isPositiveDecimal(data.availableAmount))) {
+    throw new OfferApiError('The capacity snapshot does not match this offer. Refresh the offer.');
+  }
+  return data;
+}
+
+/** Read one page of completed matches for an offer, preserving Matching's ordering and exact decimals. */
+export async function listOfferMatches(offerId: string, page = 0): Promise<OfferMatchPage> {
+  if (!Number.isSafeInteger(page) || page < 0) throw new OfferApiError('Select a valid offer and match history page.');
+  const size = 20;
+  const query = new URLSearchParams({ page: String(page), size: String(size) });
+  const result = await readOfferMatchingData(offerId, query) as { content?: unknown; page?: unknown; size?: unknown;
+    totalElements?: unknown; totalPages?: unknown; first?: unknown; last?: unknown } | null;
   const raw = [result?.page, result?.size, result?.totalElements, result?.totalPages];
   if (!Array.isArray(result?.content) || !raw.every((value) => typeof value === 'string' && /^\d+$/.test(value))
       || typeof result.first !== 'boolean' || typeof result.last !== 'boolean') {

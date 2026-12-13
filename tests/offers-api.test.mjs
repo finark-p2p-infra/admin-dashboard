@@ -25,6 +25,63 @@ const matcherUserId = '00000000-0000-4000-8000-000000000012';
 const matchedAt = '2026-12-01T14:02:59.123456Z';
 const matchRow = `{"matchId":"${matchId}","offerId":"${matchedOfferId}","matcherUserId":"${matcherUserId}","counterAmount":123456789012345.6789,"matchedAmount":0.00010000,"matchedAt":"${matchedAt}"}`;
 
+const partialOffer = { offerId: matchedOfferId, status: 'PARTIALLY_FILLED', fromCurrency: 'CAD',
+  filledAmount: '123456789012345.6789', remainingAmount: '0.5000' };
+const capacity = `{"offerId":"${matchedOfferId}","currency":"CAD","status":"PARTIALLY_FILLED",
+  "claimedAmount":123456789012345.6789,"settledAmount":123456789012345.6788,
+  "pendingAmount":0.0001,"remainingAmount":0.5000,"availableAmount":0.5}`;
+
+test('offer capacity uses one read-only aggregate and preserves exact settled, pending and restored amounts', async () => {
+  const calls = [];
+  globalThis.fetch = async (url, init) => { calls.push({ url, init }); return new Response(capacity); };
+  assert.deepEqual(await api.getOfferCapacity(partialOffer), {
+    offerId: matchedOfferId, status: partialOffer.status, currency: 'CAD',
+    claimedAmount: '123456789012345.6789', settledAmount: '123456789012345.6788',
+    pendingAmount: '0.0001', remainingAmount: '0.5000', availableAmount: '0.5',
+  });
+  assert.deepEqual(calls, [{ url: `/internal/admin/exchanges/offers/${matchedOfferId}/capacity`, init: {
+    method: 'GET', credentials: 'same-origin', redirect: 'error', cache: 'no-store', headers: { Accept: 'application/json' },
+  } }]);
+});
+
+test('active capacity can be withheld by Offer when the remainder falls below the minimum', async () => {
+  globalThis.fetch = async () => new Response(capacity.replace('"availableAmount":0.5', '"availableAmount":0'));
+  const data = await api.getOfferCapacity({ ...partialOffer, minMatchAmount: '1.0000' });
+  assert.equal(data.remainingAmount, '0.5000');
+  assert.equal(data.availableAmount, '0');
+  await assert.rejects(api.getOfferCapacity(partialOffer), /snapshot does not match/);
+});
+
+test('offer capacity rejects inconsistent, unavailable or unsupported results instead of substituting zeros', async () => {
+  for (const body of [capacity.replace(matchedOfferId, matchId), capacity.replace('CAD', 'NGN'),
+    capacity.replace('PARTIALLY_FILLED', 'CANCELLED'), capacity.replace('.6789', '.6788'),
+    capacity.replace('0.5000', '0.4999'), capacity.replace('"availableAmount":0.5', '"availableAmount":1'),
+    capacity.replace('0.0001', '-0.0001'), capacity.replace('0.0001', 'null'), '{}']) {
+    globalThis.fetch = async () => new Response(body);
+    await assert.rejects(api.getOfferCapacity(partialOffer), /snapshot does not match/);
+  }
+  for (const status of [202, 403, 404, 409, 503]) {
+    globalThis.fetch = async () => new Response('upstream diagnostic', { status });
+    await assert.rejects(api.getOfferCapacity(partialOffer), { message: 'Could not load the offer capacity from Matching.', status });
+  }
+  let called = false;
+  globalThis.fetch = async () => { called = true; };
+  await assert.rejects(api.getOfferCapacity({ ...partialOffer, offerId: '../invalid' }), /valid offer/);
+  assert.equal(called, false);
+});
+
+test('inactive offers keep unclaimed amounts separate from availability', async () => {
+  for (const status of ['CANCELLED', 'EXPIRED']) {
+    const inactive = capacity.replace('PARTIALLY_FILLED', status);
+    globalThis.fetch = async () => new Response(inactive);
+    await assert.rejects(api.getOfferCapacity({ ...partialOffer, status }), /snapshot does not match/);
+    globalThis.fetch = async () => new Response(inactive.replace('"availableAmount":0.5', '"availableAmount":0.0000'));
+    const data = await api.getOfferCapacity({ ...partialOffer, status });
+    assert.equal(data.remainingAmount, '0.5000');
+    assert.equal(data.availableAmount, '0.0000');
+  }
+});
+
 /** Produce the Match History API page with raw precision-sensitive JSON tokens. */
 function matchHistoryResponse(content, metadata) {
   return new Response(`{"content":[${content}],${metadata}}`);

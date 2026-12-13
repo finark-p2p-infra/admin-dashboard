@@ -146,6 +146,15 @@ for the selected user and collects an ordered selection in the current screen;
 results are indicative and do not reserve funds or offer capacity. To review a
 quote and confirm an exchange, use the Exchanges workflow under Transactions.
 
+**Fully claimed** means that Offer has no capacity left for a new match. The
+capacity summary compares current claims with all matches that Matching has
+recorded as completed, across every history page. Pending includes claims that
+are still processing or under review. A pending amount does not establish a
+Wallet balance. **Check Needs Review for this offer** filters unresolved cases by
+offer ID. Some in-progress claims may have no case yet. Expired and cancelled
+offers have zero available to match even when unclaimed funds remain. An
+active remainder below the minimum match is also shown as unclaimed.
+
 In **Offer details**, choose **View match history** to see completed matches,
 newest first. Amount used is in the offer's target currency. Exchange amount
 is in the offer's source currency. Name lookup runs separately for the matcher
@@ -281,7 +290,8 @@ development proxy are for trusted local use, not production authentication.
 ### Needs Review
 
 Under **Transactions → Needs Review**, use **Unresolved cases** to find a leg by
-its batch, Settlement transaction or original match ID. The queue shows the
+batch, Settlement transaction or original match ID. The offer link filters the
+queue by offer ID. Opening an unrelated match manually clears that filter. The queue shows the
 last recorded evidence. Open a case to see its hold reason, original financial
 references, exact amounts by currency, and investigation and recovery history.
 Refresh the case to retrieve the current details.
