@@ -1,4 +1,5 @@
 const executionStatuses = ['PENDING', 'PARTIALLY_SETTLED', 'UNMATCHED', 'REQUIRES_REVIEW', 'SETTLED'] as const;
+const settlementStatuses = ['PENDING', 'UNMATCHED', 'PARTIALLY_SETTLED', 'SETTLED'] as const;
 const legResolutions = ['FUNDS_RETURNED', 'NO_FUNDS_RESERVED', 'RECOVERY_PENDING', 'SETTLEMENT_VERIFIED'] as const;
 /** Matching filters on current outcomes while retaining the original execution in status. */
 export const exchangeResolutions = [...executionStatuses, ...legResolutions, 'MIXED_RECOVERY'] as const;
@@ -15,6 +16,8 @@ export interface AdminExchangeLeg {
 export interface AdminExchange {
   batchId: string; userId: string; quoteId: string | null; createdAt: string; status: typeof executionStatuses[number];
   resolution?: typeof exchangeResolutions[number];
+  /** Matching reports target coverage only when a manual resolution closed the queue. */
+  settlementStatus?: typeof settlementStatuses[number];
   sourceCurrency: string; targetCurrency: string; requestedAmount: string; allocatedAmount: string;
   remainingAmount: string; requestedSourceAmount: string | null; quotedSourceAmount: string | null;
   unallocatedSourceAmount: string | null; quotedTargetAmount: string | null; legs?: AdminExchangeLeg[];
@@ -43,7 +46,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const money = /^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 /** Validate a service decimal without converting it to floating point. */
 function decimal(value: unknown): value is string { return typeof value === 'string' && money.test(value); }
-/** Validate execution and resolution, accepting prior audit states only for verified settlements. */
+/** Validate execution, resolution and optional settlement separately, allowing prior audit states only for verified legs. */
 function exchange(value: unknown, detail: boolean): value is AdminExchange {
   if (!object(value) || typeof value.batchId !== 'string' || !uuid.test(value.batchId)
       || typeof value.userId !== 'string' || !uuid.test(value.userId)
@@ -51,6 +54,7 @@ function exchange(value: unknown, detail: boolean): value is AdminExchange {
       || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt))
       || !executionStatuses.some(status => status === value.status)
       || (value.resolution !== undefined && !exchangeResolutions.some(outcome => outcome === value.resolution))
+      || (value.settlementStatus !== undefined && !settlementStatuses.some(status => status === value.settlementStatus))
       || typeof value.sourceCurrency !== 'string' || typeof value.targetCurrency !== 'string'
       || !['requestedAmount', 'allocatedAmount', 'remainingAmount'].every(key => decimal(value[key]))) return false;
   for (const key of ['requestedSourceAmount','quotedSourceAmount','unallocatedSourceAmount','quotedTargetAmount']) {

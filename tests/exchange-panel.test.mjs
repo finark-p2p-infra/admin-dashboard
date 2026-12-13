@@ -75,10 +75,13 @@ function reviewQuoteIsDisabled(userId = customer, offerIds = [offer]) {
   return /\sdisabled(?:\s|=|>)/.test(button);
 }
 
-/** Render Needs Review at a specific location with any recorded exchange already loaded. */
-function renderReview(path, exchange) {
+/** Render Needs Review with optional preloaded detail and unfiltered history rows. */
+function renderReview(path, exchange, rows) {
   const client = new QueryClient();
   if (exchange) client.setQueryData(['admin-exchange', exchange.batchId], exchange);
+  if (rows) client.setQueryData(['admin-exchanges', { page: 0, size: 20 }], {
+    content: rows, page: 0, size: 20, totalElements: rows.length, totalPages: 1,
+  });
   return renderToStaticMarkup(createElement(QueryClientProvider, { client },
     createElement(MemoryRouter, { initialEntries: [path] }, createElement(NeedsReviewPage))));
 }
@@ -129,6 +132,7 @@ test('exchange history opens the saved pending exchange and replays its original
   assert.match(history, /Resume settlement/);
   assert.doesNotMatch(renderReview(path, { ...exchange, status: 'REQUIRES_REVIEW' }), /Resume settlement/);
   assert.doesNotMatch(renderReview(path, { ...exchange, userId: otherCustomer }), /Resume settlement/);
+  assert.doesNotMatch(renderReview(path, { ...exchange, settlementStatus: 'PENDING' }), /Resume settlement/);
 
   const [saved] = confirmations.savedExchangeConfirmations();
   const send = t.mock.method(globalThis, 'fetch', async () => Response.json(result('SETTLED'), { status: 201 }));
@@ -170,6 +174,33 @@ test('verified settlement with queued legs never offers the saved confirmation f
   assert.match(history, /Leg 1 · Settlement verified/);
   assert.match(history, /Before verification · Requires review/);
   assert.doesNotMatch(history, /Resume settlement|Retry confirmation|Open case for match/);
+});
+
+test('history shows closed-queue settlement alongside recovery without presenting skipped amounts as transfers', (t) => {
+  browserStorage(t);
+  const path = `/transactions/review?view=history&batchId=${batchId}`;
+  const summary = { ...result('PENDING'), userId: customer, createdAt: '2026-12-01T00:00:00Z',
+    resolution: 'FUNDS_RETURNED', settlementStatus: 'UNMATCHED' };
+  const leg = { offerId: offer, counterAmount: '1.00', matchedAmount: '50.00', rate: '50', transactionId: null };
+  const history = renderReview(path, { ...summary, legs: [
+    { ...leg, matchId: firstQuote, status: 'DISPATCH_PENDING', resolution: 'FUNDS_RETURNED' },
+    { ...leg, matchId: secondQuote, status: 'SKIPPED' },
+  ] }, [summary]);
+  assert.match(history, /Funds returned.*Settlement · Unmatched.*Pending.*<\/table>/s);
+  assert.match(history, /Current outcome · <strong>Funds returned<\/strong>.*Settlement · Unmatched.*Recorded execution · Pending/s);
+  assert.match(history, /Leg 2 · Skipped.*No funds moved\./s);
+  assert.doesNotMatch(history.split('Leg 2 · Skipped')[1], /1\.00 CAD|50\.00 NGN|Send:|Receive:|Open case for match|Participant fees/);
+});
+
+test('identical settlement and resolution appear once per history view with separate source shortfall', (t) => {
+  browserStorage(t);
+  const exchange = { ...result('REQUIRES_REVIEW'), userId: customer, createdAt: '2026-12-01T00:00:00Z',
+    resolution: 'PARTIALLY_SETTLED', settlementStatus: 'PARTIALLY_SETTLED', allocatedAmount: '50', remainingAmount: '50',
+    requestedSourceAmount: '3.0000', quotedSourceAmount: '2.0000', unallocatedSourceAmount: '1.0000' };
+  const history = renderReview(`/transactions/review?view=history&batchId=${batchId}`, exchange, [exchange]);
+  assert.equal(history.match(/Partially settled/g)?.length, 2);
+  assert.match(history, /Unmatched: 1\.0000 CAD/);
+  assert.match(history, /Settled: 50 NGN · Remaining: 50 NGN/);
 });
 
 test('unresolved cases omits the saved confirmations panel and history can open an unknown quote', (t) => {

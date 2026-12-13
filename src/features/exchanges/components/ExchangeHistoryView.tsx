@@ -7,7 +7,7 @@ import { exchangeResolutions, getAdminExchange, searchAdminExchanges, type Admin
 import { resumeExchangeConfirmation, savedExchangeConfirmations } from '../api/exchangeConfirmations';
 import { caseDate, readableCaseCode } from '../casePresentation';
 
-/** Filter by current outcome and only offer confirmation replay for an unresolved, pending execution. */
+/** Filter by current outcome and offer confirmation replay only for pending executions with an open queue. */
 export default function ExchangeHistoryView({ initialStatus, initialReference, onOpenCase }: {
   initialStatus: string; initialReference: string; onOpenCase: (matchId: string) => void;
 }) {
@@ -27,8 +27,9 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, o
   const detail = useQuery({ queryKey: ['admin-exchange', selectedBatchId], queryFn: () => getAdminExchange(selectedBatchId!),
     enabled: !!selectedBatchId, retry: false });
   const exchange = detail.isSuccess ? detail.data : undefined;
-  // Queued legs can keep the recorded execution pending even after reconciliation.
-  const pendingConfirmation = exchange?.status === 'PENDING' && (exchange.resolution ?? exchange.status) === 'PENDING'
+  // A settlement status means the queue is closed, even if another leg is still pending.
+  const pendingConfirmation = exchange?.status === 'PENDING' && exchange.settlementStatus === undefined
+    && (exchange.resolution ?? exchange.status) === 'PENDING'
     && !exchange.legs?.some(leg => leg.resolution) ? confirmations.find(item =>
     item.quoteId === exchange.quoteId && item.userId === exchange.userId && (!item.batchId || item.batchId === exchange.batchId)) : undefined;
   const confirmation = selectedBatchId ? pendingConfirmation : savedQuote;
@@ -118,7 +119,7 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, o
             <TableBody>{list.data.content.map(row => <TableRow key={row.batchId} selected={selectedBatchId === row.batchId}>
               <TableCell component="th" scope="row" sx={{ overflowWrap: 'anywhere' }}>{row.batchId}</TableCell>
               <TableCell sx={{ overflowWrap: 'anywhere' }}>{row.userId}</TableCell>
-              <TableCell><Chip size="small" label={readableCaseCode(row.resolution ?? null)} /></TableCell>
+              <TableCell><CurrentOutcome exchange={row} compact /></TableCell>
               <TableCell>{readableCaseCode(row.status)}</TableCell>
               <TableCell>{caseDate(row.createdAt)}</TableCell>
               <TableCell><Button aria-label={`View exchange ${row.batchId}`} onClick={() => setSelectedReference(row.batchId)}>View</Button></TableCell>
@@ -154,12 +155,23 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, o
   </Stack>;
 }
 
-/** Show current outcomes alongside recorded execution and any audited pre-verification state. */
+/** Keep the operational resolution visible and add target settlement only when it differs. */
+function CurrentOutcome({ exchange, compact = false }: { exchange: AdminExchange; compact?: boolean }) {
+  const { resolution, settlementStatus } = exchange;
+  const outcome = readableCaseCode(resolution ?? settlementStatus ?? null);
+  return <>
+    {compact ? <Chip size="small" label={outcome} /> : <Typography>Current outcome · <strong>{outcome}</strong></Typography>}
+    {settlementStatus && resolution && settlementStatus !== resolution &&
+      <Typography variant={compact ? 'body2' : 'body1'}>Settlement · {readableCaseCode(settlementStatus)}</Typography>}
+  </>;
+}
+
+/** Show settlement, recorded execution and audited leg decisions without treating skipped amounts as transfers. */
 function HistoricalExchange({ exchange, onOpenCase }: { exchange: AdminExchange; onOpenCase: (matchId: string) => void }) {
   return <Stack spacing={1.3}>
     <Typography sx={{ overflowWrap: 'anywhere' }}>Exchange: {exchange.batchId}</Typography>
     <Typography sx={{ overflowWrap: 'anywhere' }}>User: {exchange.userId}</Typography>
-    <Typography>Current outcome · <strong>{readableCaseCode(exchange.resolution ?? null)}</strong></Typography>
+    <CurrentOutcome exchange={exchange} />
     <Typography>Recorded execution · {readableCaseCode(exchange.status)}</Typography>
     {exchange.requestedSourceAmount != null && <Typography>
       Original request: {exchange.requestedSourceAmount} {exchange.sourceCurrency} · Quoted: {exchange.quotedSourceAmount} {exchange.sourceCurrency} · Unmatched: {exchange.unallocatedSourceAmount} {exchange.sourceCurrency}
@@ -174,7 +186,9 @@ function HistoricalExchange({ exchange, onOpenCase }: { exchange: AdminExchange;
       {leg.beforeReconciliation && <Typography>Before verification · {readableCaseCode(leg.beforeReconciliation)}</Typography>}
       <Typography sx={{ overflowWrap: 'anywhere' }}>Match: {leg.matchId}</Typography>
       <Typography sx={{ overflowWrap: 'anywhere' }}>Offer: {leg.offerId}</Typography>
-      <Typography>Send: {leg.counterAmount} {exchange.sourceCurrency} · Receive: {leg.matchedAmount} {exchange.targetCurrency} · Rate: {leg.rate}</Typography>
+      {leg.status === 'SKIPPED'
+        ? <Typography>No funds moved.</Typography>
+        : <Typography>Send: {leg.counterAmount} {exchange.sourceCurrency} · Receive: {leg.matchedAmount} {exchange.targetCurrency} · Rate: {leg.rate}</Typography>}
       <Typography sx={{ overflowWrap: 'anywhere' }}>Transaction: {leg.transactionId ?? 'Unavailable'}</Typography>
       {(leg.resolution === 'RECOVERY_PENDING' || (!leg.resolution && (leg.status === 'REQUIRES_REVIEW' || leg.status === 'DISPATCH_PENDING'))) && <Button size="small"
         aria-label={'Open case for match ' + leg.matchId} onClick={() => onOpenCase(leg.matchId)}>

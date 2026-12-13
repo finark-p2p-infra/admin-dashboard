@@ -47,6 +47,35 @@ test('history searches by current resolution and preserves recorded execution', 
   }
 });
 
+/** Serve the same batch as both a search hit and a detail response until fetch is restored. */
+function mockHistory(batch) {
+  globalThis.fetch = async url => Response.json(url.endsWith(id) ? { ...batch, legs: [] }
+    : { content: [batch], page: 0, size: 20, totalElements: 1, totalPages: 1 });
+}
+
+test('closed queues retain settlement, resolution and exact amounts in both history responses', async () => {
+  for (const [settlementStatus, resolution, status, allocatedAmount, remainingAmount] of [
+    ['UNMATCHED', 'FUNDS_RETURNED', 'PENDING', '0.0000', '30.0000'],
+    ['PENDING', 'RECOVERY_PENDING', 'REQUIRES_REVIEW', '10.0000', '20.0000'],
+    ['PARTIALLY_SETTLED', 'PARTIALLY_SETTLED', 'REQUIRES_REVIEW', '10.0000', '20.0000'],
+    ['SETTLED', 'SETTLEMENT_VERIFIED', 'SETTLED', '30.0000', '0.0000'],
+  ]) {
+    const batch = { ...JSON.parse(row), requestedAmount: '30.0000', allocatedAmount, remainingAmount,
+      status, resolution, settlementStatus };
+    mockHistory(batch);
+    assert.deepEqual((await api.searchAdminExchanges()).content, [batch]);
+    assert.deepEqual(await api.getAdminExchange(id), { ...batch, legs: [] });
+  }
+});
+
+test('history rejects unsupported settlement values including execution and recovery codes', async () => {
+  for (const settlementStatus of [null, 'REQUIRES_REVIEW', 'FUNDS_RETURNED', 'UNKNOWN']) {
+    mockHistory({ ...JSON.parse(row), settlementStatus });
+    await assert.rejects(api.searchAdminExchanges(), /invalid exchange list/);
+    await assert.rejects(api.getAdminExchange(id), /invalid exchange details/);
+  }
+});
+
 test('detail keeps leg decisions separate and rejects unknown or batch-only outcomes', async () => {
   const leg = { matchId: id, offerId: id, creatorUserId: user, status: 'REQUIRES_REVIEW',
     matchedAmount: '10.0000', counterAmount: '10000.0000', rate: '1000.00', transactionId: null };
