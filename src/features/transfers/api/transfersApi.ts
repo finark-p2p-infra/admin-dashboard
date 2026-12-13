@@ -1,8 +1,16 @@
 import { parseLosslessJson } from '../../fees/api/feesApi';
 
+export const transferStatuses = ['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED'] as const;
+type TransferStatus = typeof transferStatuses[number];
+
+/** Accept only Transfer service statuses from URL filters and API responses. */
+export function isTransferStatus(value: unknown): value is TransferStatus {
+  return transferStatuses.some(status => status === value);
+}
+
 /** Operator-visible transfer details returned by the Transfer service. */
 export interface AdminTransfer {
-  transferId: string; userId: string; walletId: string; transferReference: string; status: string;
+  transferId: string; userId: string; walletId: string; transferReference: string; status: TransferStatus;
   amount: string; fee: string; totalDebitAmount: string; currency: string; payoutMethod: string;
   providerReference: string | null; failureCode: string | null; failureReason: string | null;
   walletDebitReference: string | null; walletRefundReference: string | null; refunded: boolean;
@@ -16,11 +24,11 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const money = /^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 /** Check an untrusted JSON object before accessing its properties. */
 function object(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value); }
-/** Validate returned strings, nullable descriptions and exact monetary fields. */
+/** Validate the current status, returned strings, nullable descriptions and exact monetary fields. */
 function transfer(value: unknown): value is AdminTransfer {
-  if (!object(value)) return false;
+  if (!object(value) || !isTransferStatus(value.status)) return false;
   return ['transferId', 'userId', 'walletId'].every(key => typeof value[key] === 'string' && uuid.test(value[key] as string))
-    && ['transferReference', 'status', 'currency', 'payoutMethod', 'transferType', 'payoutMode'].every(key => typeof value[key] === 'string')
+    && ['transferReference', 'currency', 'payoutMethod', 'transferType', 'payoutMode'].every(key => typeof value[key] === 'string')
     && ['amount', 'fee', 'totalDebitAmount'].every(key => typeof value[key] === 'string' && money.test(value[key] as string))
     && ['providerReference', 'failureCode', 'failureReason', 'walletDebitReference', 'walletRefundReference', 'retryUnavailableReason', 'refundUnavailableReason']
       .every(key => value[key] === null || typeof value[key] === 'string')
@@ -44,9 +52,10 @@ async function request(path: string, method = 'GET', reason?: string): Promise<u
   }
   return result;
 }
-/** Search the admin operations list using bounded server-side pagination. */
+/** Reject unsupported filters before searching the paginated admin operations list. */
 export async function searchTransfers(filters: TransferFilters): Promise<TransferPage> {
   if (filters.userId && !uuid.test(filters.userId)) throw new Error('Enter a valid user ID.');
+  if (filters.status && !isTransferStatus(filters.status)) throw new Error('Invalid transfer status.');
   if (!Number.isSafeInteger(filters.page) || filters.page < 0) throw new Error('Invalid page.');
   const query = new URLSearchParams({ page: String(filters.page), size: '20' });
   for (const key of ['userId', 'status', 'transferReference'] as const) if (filters[key]) query.set(key, filters[key]!);

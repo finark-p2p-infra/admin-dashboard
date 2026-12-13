@@ -20,8 +20,24 @@ test('transfer list forwards filters and preserves amount and service eligibilit
   const page = await api.searchTransfers({ page: 0, userId: id, status: 'FAILED', transferReference: 'TR-1' });
   const query = new URL(path, 'http://localhost').searchParams;
   assert.equal(query.get('userId'), id); assert.equal(query.get('transferReference'), 'TR-1');
+  assert.equal(query.get('status'), 'FAILED');
+  assert.equal(page.content[0].status, 'FAILED');
   assert.equal(page.content[0].amount, '12345678901234.1234');
   assert.equal(page.content[0].retryEligible, false); assert.equal(page.content[0].refundPending, true);
+});
+
+test('transfer filters and responses accept only current service statuses', async () => {
+  assert.deepEqual(api.transferStatuses, ['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED']);
+  for (const status of api.transferStatuses) {
+    globalThis.fetch = async () => new Response(item.replace('"status":"FAILED"', `"status":"${status}"`));
+    assert.equal((await api.getTransfer(id)).status, status);
+  }
+  const retired = item.replace('"status":"FAILED"', '"status":"CANCELLED"');
+  globalThis.fetch = async () => new Response(retired);
+  await assert.rejects(api.searchTransfers({ page: 0, status: 'CANCELLED' }), /Invalid transfer status/);
+  await assert.rejects(api.getTransfer(id), /invalid transfer details/);
+  globalThis.fetch = async () => new Response(`{"content":[${retired}],"number":0,"totalElements":1,"totalPages":1,"first":true,"last":true}`);
+  await assert.rejects(api.searchTransfers({ page: 0 }), /invalid page/);
 });
 
 test('detail validates identity and does not invent action eligibility', async () => {

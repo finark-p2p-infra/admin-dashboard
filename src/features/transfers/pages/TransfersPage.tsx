@@ -3,22 +3,21 @@ import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { Alert, Box, Button, Card, Chip, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import { actOnTransfer, getTransfer, searchTransfers, type TransferFilters } from '../api/transfersApi';
+import { actOnTransfer, getTransfer, isTransferStatus, searchTransfers, transferStatuses, type TransferFilters } from '../api/transfersApi';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const statuses = ['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED', 'CANCELLED'];
 /** Return a readable error without discarding service-supplied details. */
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : 'Unable to load transfers.'; }
 
-/** Open the transfer queue with the optional status supplied by the current URL. */
+/** Apply a supported status from the URL, otherwise open the unfiltered queue. */
 export default function TransfersPage() {
   const [params] = useSearchParams();
   const requestedStatus = params.get('status') ?? '';
-  const initialStatus = statuses.includes(requestedStatus) ? requestedStatus : '';
+  const initialStatus = isTransferStatus(requestedStatus) ? requestedStatus : '';
   return <TransferOperations key={initialStatus} initialStatus={initialStatus} />;
 }
 
-/** Search operations starting with the supplied status and use service-determined action eligibility. */
+/** Search by service-supported status and use service-determined action eligibility. */
 function TransferOperations({ initialStatus }: { initialStatus: string }) {
   const [userId, setUserId] = useState('');
   const [reference, setReference] = useState('');
@@ -66,7 +65,7 @@ function TransferOperations({ initialStatus }: { initialStatus: string }) {
       <Box component="form" onSubmit={search}><Stack direction={{ xs: 'column', lg: 'row' }} gap={1.5}>
         <TextField label="User ID" value={userId} onChange={e => setUserId(e.target.value)} size="small" fullWidth />
         <TextField label="Transfer reference" value={reference} onChange={e => setReference(e.target.value)} size="small" fullWidth />
-        <TextField select label="Status" value={status} onChange={e => setStatus(e.target.value)} size="small" sx={{ minWidth: 175 }}><MenuItem value="">All statuses</MenuItem>{statuses.map(s => <MenuItem key={s} value={s}>{s}</MenuItem>)}</TextField>
+        <TextField select label="Status" value={status} onChange={e => setStatus(e.target.value)} size="small" sx={{ minWidth: 175 }}><MenuItem value="">All statuses</MenuItem>{transferStatuses.map(s => <MenuItem key={s} value={s}>{s}</MenuItem>)}</TextField>
         <Button type="submit" variant="contained" sx={{ alignSelf: 'flex-start' }}>Search</Button>
       </Stack>{filterError && <Alert severity="error" sx={{ mt: 1 }}>{filterError}</Alert>}</Box>
     </Card>
