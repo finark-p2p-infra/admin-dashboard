@@ -11,11 +11,11 @@ const states = {
   INITIATED: { label: 'Initiated', color: 'default', title: 'Review has not started', description: 'The deposit is waiting to enter the review queue.' },
   PENDING: { label: 'Pending', color: 'warning', title: 'Awaiting approval', description: 'Verify the payment before approving the wallet credit.' },
   VERIFIED: { label: 'Verified', color: 'info', title: 'Ready for wallet credit', description: 'The payment was verified. Continue approval to credit the wallet.' },
-  CREDIT_PENDING: { label: 'Credit pending', color: 'warning', title: 'Credit awaiting confirmation', description: 'Refresh the status or retry the wallet credit for this deposit.' },
+  CREDIT_PENDING: { label: 'Credit pending', color: 'warning', title: 'Credit awaiting confirmation', description: 'Check the original wallet credit. This check cannot add funds or send another credit request.' },
   COMPLETED: { label: 'Completed', color: 'success', title: 'Wallet credited' },
   REJECTED: { label: 'Rejected', color: 'error', title: 'Deposit rejected' },
   FAILED: { label: 'Failed', color: 'error', title: 'Deposit failed' },
-  FAILED_REQUIRES_REVIEW: { label: 'Needs investigation', color: 'warning', title: 'Wallet credit needs investigation', description: 'Automatic retry is unavailable for this deposit.' },
+  FAILED_REQUIRES_REVIEW: { label: 'Needs investigation', color: 'warning', title: 'Wallet credit needs investigation', description: 'Review the payment and Wallet records using the deposit ID.' },
 } as const;
 const amountFormat = new Intl.NumberFormat('en-CA');
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'long', timeStyle: 'short' });
@@ -114,7 +114,7 @@ export default function DepositDetails({ deposit, loading, refreshing, error, ac
   );
 }
 
-/** Show only the review actions available for the deposit's current status. */
+/** Show review actions for unapproved deposits and only an evidence check for pending credits. */
 function DepositActions({ deposit, disabled, onAction }: { deposit: Deposit; disabled: boolean; onAction: SubmitAction }) {
   const [amount, setAmount] = useState<string | undefined>(undefined);
   const [note, setNote] = useState('');
@@ -136,7 +136,7 @@ function DepositActions({ deposit, disabled, onAction }: { deposit: Deposit; dis
   }
 
   if (deposit.status === 'CREDIT_PENDING') {
-    return <Box><Button variant="contained" disabled={disabled} onClick={() => onAction('wallet-credit/retry', {})}>Retry wallet credit</Button></Box>;
+    return <Box><Button variant="contained" disabled={disabled} onClick={() => onAction('check-credit', {})}>Check credit status</Button></Box>;
   }
   if (!canApprove) return null;
 

@@ -62,12 +62,16 @@ all local services. Configure `DEPOSIT_ADMIN_USER_ID` and `TRANSFER_ADMIN_USER_I
 as local development UUIDs in `.env.local` and restart Vite. These identities
 are placeholders, not authentication; the bridge must not be exposed publicly.
 
-Deposits supports review, approval, rejection and wallet-credit retry. An
-uncertain approval or rejection retains its original request identity in browser
-storage; use the deposit ID to inspect its current state before recovery. Clearing
-browser storage loses that local recovery record. Review-required credits cannot
-be automatically retried. Restart Deposit after updating it for the admin detail
-endpoint.
+Update Wallet, then Deposit, before using **Check credit status**. Older Deposit
+versions send another Wallet credit command on the same admin route. With D19A,
+approval dispatches once. The check uses the original ledger evidence and can
+complete a pending deposit without requesting another credit. If the credit
+remains unconfirmed, investigate using the deposit ID. **Refresh status** only
+reloads the deposit record.
+
+An uncertain approval or rejection retains its original request identity in browser
+storage. Check the deposit status before resubmitting. Acknowledge an updated
+status to clear the local request. Clearing browser storage loses that record.
 
 Under **Deposits → Create Deposit**, choose an active user and wallet and create
 a pending test deposit. The review link opens that record for approval and

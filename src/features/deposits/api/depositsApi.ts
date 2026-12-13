@@ -5,8 +5,10 @@ export interface Deposit {
   proofFileUrl: string | null; currency: string; amount: string; status: string; createdAt: string;
 }
 export interface DepositPage { content: Deposit[]; page: number; size: number; totalElements: number }
-export type DepositAction = 'approve' | 'reject' | 'wallet-credit/retry';
-export interface DepositAttempt { depositId: string; action: DepositAction; key: string; body: { confirmedAmount?: string; adminNote?: string; rejectionReason?: string } }
+export interface DepositAttempt { depositId: string; action: 'approve' | 'reject'; key: string; body: { confirmedAmount?: string; adminNote?: string; rejectionReason?: string } }
+export type DepositCommand = DepositAttempt | { depositId: string; action: 'check-credit' };
+export type DepositAction = DepositCommand['action'];
+export type DepositOutcome = 'CREDIT_PENDING' | 'COMPLETED' | 'FAILED_REQUIRES_REVIEW' | 'REJECTED';
 /** Carries a definitive HTTP response status for safe recovery decisions. */
 export class DepositApiError extends Error {
   /** Store the failure status returned by the Deposit service. */
@@ -56,11 +58,25 @@ export async function getDeposit(id: string): Promise<Deposit> {
   if (!validDeposit(value) || value.depositId !== id) throw new Error('Deposit service returned invalid deposit details.');
   return value;
 }
-/** Submit a reviewed action; callers retain its identity until its outcome is reconciled. */
-export async function actOnDeposit(attempt: DepositAttempt): Promise<void> {
-  if (!uuid.test(attempt.depositId) || !attempt.key || !['approve', 'reject', 'wallet-credit/retry'].includes(attempt.action)) throw new Error('Invalid deposit action.');
-  const value = await request(`/api/v1/admin/deposits/${attempt.depositId}/${attempt.action}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': attempt.key }, body: JSON.stringify(attempt.body),
-  });
-  if (!object(value) || value.depositId !== attempt.depositId || typeof value.status !== 'string') throw new Error('Deposit service returned an invalid action result.');
+/** Send a review decision or evidence check and accept only the requested deposit's expected outcomes. */
+export async function actOnDeposit(command: DepositCommand): Promise<DepositOutcome> {
+  if (!uuid.test(command.depositId)) throw new Error('Invalid deposit ID.');
+  const path = `/api/v1/admin/deposits/${command.depositId}`;
+  let value: unknown;
+  if (command.action === 'check-credit') {
+    // This legacy route now reconciles Wallet evidence without issuing another credit.
+    value = await request(`${path}/wallet-credit/retry`, { method: 'POST' });
+  } else {
+    if (!command.key || !['approve', 'reject'].includes(command.action)) throw new Error('Invalid deposit action.');
+    value = await request(`${path}/${command.action}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': command.key }, body: JSON.stringify(command.body),
+    });
+  }
+  if (object(value) && value.depositId === command.depositId) {
+    const { status } = value;
+    if (command.action === 'reject') {
+      if (status === 'REJECTED') return status;
+    } else if (status === 'CREDIT_PENDING' || status === 'COMPLETED' || status === 'FAILED_REQUIRES_REVIEW') return status;
+  }
+  throw new Error('Deposit service returned an invalid action result.');
 }

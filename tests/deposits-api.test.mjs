@@ -38,8 +38,31 @@ test('approval retry uses identical action identity and payload', async () => {
   const calls = [];
   globalThis.fetch = async (url, init) => {calls.push({url, init}); if (calls.length === 1) throw new Error('lost'); return new Response(`{"depositId":"${id}","status":"CREDIT_PENDING"}`);};
   const attempt = {depositId:id, action:'approve', key:'same-key', body:{confirmedAmount:'100.0000', adminNote:'checked'}};
-  await assert.rejects(api.actOnDeposit(attempt)); await api.actOnDeposit(attempt);
+  await assert.rejects(api.actOnDeposit(attempt)); assert.equal(await api.actOnDeposit(attempt), 'CREDIT_PENDING');
   assert.deepEqual(calls[0], calls[1]); assert.equal(calls[0].init.headers['Idempotency-Key'], 'same-key');
+});
+test('manual checks use only the admin evidence route without submitting another approval or payment', async () => {
+  const calls = [];
+  const statuses = ['CREDIT_PENDING', 'COMPLETED', 'FAILED_REQUIRES_REVIEW'];
+  globalThis.fetch = async (url, init) => {
+    calls.push({url, init});
+    if (calls.length === 1) throw new Error('lost reply');
+    return Response.json({depositId: id, status: statuses[calls.length - 2]});
+  };
+  const check = {depositId: id, action: 'check-credit'};
+  await assert.rejects(api.actOnDeposit(check), /lost reply/);
+  assert.equal(calls.length, 1);
+  for (const status of statuses) assert.equal(await api.actOnDeposit(check), status);
+  for (const call of calls) assert.deepEqual(call, {
+    url: `/api/v1/admin/deposits/${id}/wallet-credit/retry`, init: {method: 'POST'},
+  });
+});
+test('foreign or unexpected status responses cannot confirm the selected credit', async () => {
+  for (const value of [{depositId: 'other', status: 'COMPLETED'}, {depositId: id, status: 'REJECTED'},
+    {depositId: id, status: 'UNKNOWN'}, {depositId: id}]) {
+    globalThis.fetch = async () => Response.json(value);
+    await assert.rejects(api.actOnDeposit({depositId: id, action: 'check-credit'}), /invalid action result/);
+  }
 });
 test('ambiguous failures preserve recovery even after a later rejection', () => {
   const mismatch = new api.DepositApiError('Confirmed amount does not match deposit amount', 409);

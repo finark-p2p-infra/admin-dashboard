@@ -1,18 +1,25 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { Alert, Box, Button, Card, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { actOnDeposit, getDeposit, isDefinitiveFirstRejection, listDeposits } from '../api/depositsApi';
-import type { DepositAction, DepositAttempt } from '../api/depositsApi';
+import type { DepositAction, DepositAttempt, DepositCommand, DepositOutcome } from '../api/depositsApi';
 import DepositDetails from '../components/DepositDetails';
 
 const STORAGE_KEY = 'p2p-deposit-action-v1';
+const outcomes = {
+  CREDIT_PENDING: { severity: 'warning', text: 'Wallet credit is still unconfirmed. Check again later or investigate this deposit.' },
+  COMPLETED: { severity: 'success', text: 'Wallet credit confirmed. The deposit is complete.' },
+  FAILED_REQUIRES_REVIEW: { severity: 'warning', text: 'Wallet credit requires investigation. Review the deposit and Wallet records.' },
+  REJECTED: { severity: 'info', text: 'Deposit rejected.' },
+} as const;
 const statuses = ['PENDING', 'VERIFIED', 'CREDIT_PENDING', 'FAILED_REQUIRES_REVIEW', 'FAILED', 'REJECTED', 'COMPLETED', 'INITIATED'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** Restore an unfinished request so its original idempotency key can be reused. */
+/** Restore unfinished review decisions only. Legacy Wallet retries must never be resubmitted. */
 function loadAttempt(): DepositAttempt | null {
   try { const raw = localStorage.getItem(STORAGE_KEY); const item: unknown = raw ? JSON.parse(raw) : null;
-    if (item && typeof item === 'object' && 'depositId' in item && 'action' in item && 'key' in item && 'body' in item) return item as DepositAttempt;
+    if (item && typeof item === 'object' && 'depositId' in item && 'action' in item && 'key' in item && 'body' in item
+      && (item.action === 'approve' || item.action === 'reject')) return item as DepositAttempt;
   } catch { /* Storage access may be unavailable. */ }
   return null;
 }
@@ -28,8 +35,9 @@ export default function DepositsPage() {
   return <DepositReview key={`${initialStatus}:${initialDeposit}`} initialStatus={initialStatus} initialDeposit={initialDeposit} />;
 }
 
-/** Manage review and wallet-credit recovery across the queue and selected deposit. */
+/** Manage review decisions and explicit credit checks across the queue and selected deposit. */
 function DepositReview({ initialStatus, initialDeposit }: { initialStatus: string; initialDeposit: string }) {
+  const client = useQueryClient();
   const [status, setStatus] = useState(initialStatus);
   const [page, setPage] = useState(0);
   const [reference, setReference] = useState(initialDeposit);
@@ -37,7 +45,7 @@ function DepositReview({ initialStatus, initialDeposit }: { initialStatus: strin
   const [attempt, setAttempt] = useState<DepositAttempt | null>(loadAttempt);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [result, setResult] = useState('');
+  const [result, setResult] = useState<DepositOutcome | null>(null);
   const list = useQuery({queryKey: ['admin-deposits', status, page], queryFn: () => listDeposits(status, page), retry: false});
   const detail = useQuery({queryKey: ['admin-deposit', selected], queryFn: () => getDeposit(selected!), enabled: Boolean(selected), retry: false});
   const item = detail.data;
@@ -64,7 +72,7 @@ function DepositReview({ initialStatus, initialDeposit }: { initialStatus: strin
   /** Open a deposit and refresh the record if the selection is repeated. */
   function openDeposit(id: string) {
     setError('');
-    setResult('');
+    setResult(null);
     if (id === selected) {
       focusDetails();
       void detail.refetch();
@@ -78,55 +86,65 @@ function DepositReview({ initialStatus, initialDeposit }: { initialStatus: strin
     event.preventDefault();
     openDeposit(reference.trim().toLowerCase());
   }
-  /** Save the action before sending so an interrupted write can be replayed unchanged. */
-  async function submit(value: DepositAttempt) {
-    setBusy(true); setError(''); setResult('');
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(value)); setAttempt(value); }
-    catch { setError('Could not save recovery details. No action was sent.'); setBusy(false); return; }
-    try {
-      await actOnDeposit(value);
-      localStorage.removeItem(STORAGE_KEY); setAttempt(null);
-      setSelected(value.depositId); setResult('Request received. Check the latest deposit status.');
-    } catch (error) {
-      // A first-attempt client rejection is definitive; after an earlier timeout,
-      // even a rejection cannot prove whether the prior attempt was committed.
-      if (isDefinitiveFirstRejection(error, Boolean(attempt))) {
-        localStorage.removeItem(STORAGE_KEY); setAttempt(null); setError(message(error));
-      } else setError(`${message(error)} The outcome may be unknown. Check the deposit status and retry the same request if appropriate.`);
+  /** Retain interrupted review writes for exact replay. A credit check needs no stored request. */
+  async function submit(value: DepositCommand) {
+    setBusy(true); setError(''); setResult(null);
+    if (value.action !== 'check-credit') {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(value)); setAttempt(value); }
+      catch { setError('Could not save recovery details. No action was sent.'); setBusy(false); return; }
     }
-    finally { await Promise.all([list.refetch(), selected === value.depositId ? detail.refetch() : Promise.resolve()]); setBusy(false); }
+    try {
+      const outcome = await actOnDeposit(value);
+      if (value.action !== 'check-credit') { localStorage.removeItem(STORAGE_KEY); setAttempt(null); }
+      setSelected(value.depositId); setResult(outcome);
+    } catch (error) {
+      if (value.action === 'check-credit') {
+        setError('The credit check could not be confirmed. Refresh the deposit and check again if credit is still pending.');
+      } else if (isDefinitiveFirstRejection(error, Boolean(attempt))) {
+        localStorage.removeItem(STORAGE_KEY); setAttempt(null); setError(message(error));
+      } else setError(`${message(error)} The outcome is uncertain. Review the latest deposit status.`);
+    } finally {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['admin-deposits'] }),
+        client.invalidateQueries({ queryKey: ['admin-deposit', value.depositId] }),
+      ]);
+      setBusy(false);
+    }
   }
   const actionsDisabled = busy || Boolean(attempt) || detail.isFetching || detail.isError;
 
   /** Save and send a review action for the current record, using the supplied exact payload. */
   function act(action: DepositAction, body: DepositAttempt['body']) {
     if (!item || actionsDisabled) return;
-    void submit({depositId: item.depositId, action, body, key: crypto.randomUUID()});
+    void submit(action === 'check-credit' ? { depositId: item.depositId, action }
+      : { depositId: item.depositId, action, body, key: crypto.randomUUID() });
   }
+  const reviewingAttempt = attempt && item?.depositId === attempt.depositId && !detail.isError && !detail.isFetching;
+  const canAcknowledge = reviewingAttempt && Object.hasOwn(outcomes, item.status);
   /** Clear an uncertain request only after a fresh service state has moved past initial review. */
   function acknowledgeCurrentState() {
-    if (!attempt || !item || item.depositId !== attempt.depositId || detail.isError || detail.isFetching
-      || !['CREDIT_PENDING', 'COMPLETED', 'REJECTED', 'FAILED_REQUIRES_REVIEW'].includes(item.status)) return;
+    if (!canAcknowledge) return;
     try { localStorage.removeItem(STORAGE_KEY); setAttempt(null); setError(''); }
     catch { setError('Could not clear local recovery details.'); }
   }
   const actionFeedback = (attempt || error || result) && <Stack spacing={1}>
-    {attempt && <Alert severity="warning">A {attempt.action} request for {attempt.depositId} needs attention. Check its status before retrying.
+    {attempt && <Alert severity="warning">The {attempt.action === 'approve' ? 'approval' : 'rejection'} for {attempt.depositId} needs attention.
+      {canAcknowledge ? ' Acknowledge the updated status to continue.' : ' Check the deposit status before resubmitting.'}
       <Stack direction="row" gap={0.5} flexWrap="wrap" sx={{ mt: 0.5 }}>
-        <Button disabled={busy} onClick={() => { setReference(attempt.depositId); openDeposit(attempt.depositId); }}>Check status</Button>
-        <Button disabled={busy} onClick={() => void submit(attempt)}>Retry same request</Button>
-        {item?.depositId === attempt.depositId && ['CREDIT_PENDING', 'COMPLETED', 'REJECTED', 'FAILED_REQUIRES_REVIEW'].includes(item.status)
-          && <Button disabled={busy || detail.isError || detail.isFetching} onClick={acknowledgeCurrentState}>Acknowledge current state</Button>}
+        <Button disabled={busy} onClick={() => { setReference(attempt.depositId); openDeposit(attempt.depositId); }}>Check deposit status</Button>
+        {reviewingAttempt && (item.status === 'PENDING' || (item.status === 'VERIFIED' && attempt.action === 'approve'))
+          && <Button disabled={busy} onClick={() => void submit(attempt)}>Retry same request</Button>}
+        {canAcknowledge && <Button disabled={busy} onClick={acknowledgeCurrentState}>Acknowledge current state</Button>}
       </Stack>
     </Alert>}
     {error && <Alert severity="error">{error}</Alert>}
-    {result && <Alert severity="info">{result}</Alert>}
+    {result && (!item || item.status === result || detail.isError) && <Alert severity={outcomes[result].severity}>{outcomes[result].text}</Alert>}
   </Stack>;
 
   return <Box>
     <Typography variant="h4" component="h1" fontWeight={750}>Deposits</Typography>
     <Typography color="text.secondary" sx={{mt: 1, mb: 3}}>Review deposits and their wallet credit status.</Typography>
-    <Alert severity="info" sx={{mb:3}}>Verify the bank payment before approving. Approval starts wallet credit; a pending or uncertain response is not proof that credit failed.</Alert>
+    <Alert severity="info" sx={{mb:3}}>Verify the bank payment before approving. Approval requests one wallet credit. If confirmation is pending, use Check credit status.</Alert>
     {!selected && actionFeedback && <Box sx={{ mb: 3 }}>{actionFeedback}</Box>}
     <Card variant="outlined" sx={{p:3, mb:3}}><Typography variant="h6">Review queue</Typography>
       <Stack direction={{xs:'column', md:'row'}} spacing={2} sx={{mt:2}}><TextField select label="Status" value={status} onChange={e => {setStatus(e.target.value); setPage(0);}} sx={{minWidth:240}}>{statuses.map(s => <MenuItem key={s} value={s}>{s.replaceAll('_',' ')}</MenuItem>)}</TextField><Button onClick={() => void list.refetch()} disabled={list.isFetching}>Refresh</Button></Stack>
