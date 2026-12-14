@@ -14,6 +14,7 @@ const firstQuote = '00000000-0000-4000-8000-000000000004';
 const batchId = '00000000-0000-4000-8000-000000000005';
 const secondQuote = '00000000-0000-4000-8000-000000000006';
 const legacyKey = 'p2p-exchange-confirmation-v1';
+const quoteKey = 'p2p-exchange-confirmation-v2:' + firstQuote;
 let loader;
 let ExchangePanel;
 let NeedsReviewPage;
@@ -119,6 +120,128 @@ test('an unknown and a pending confirmation for the same customer retain indepen
   assert.deepEqual(confirmations.savedExchangeConfirmations(), [saved[1]]);
   assert.deepEqual(requests.map(request => request.key), [saved[0].key, saved[1].key, saved[0].key]);
   assert.ok(requests.every(request => request.path === '/api/v1/exchanges' && request.userId === customer && request.key === request.persistedKey));
+});
+
+/** Matching confirmed this quote expired before any exchange was accepted. */
+function unusedExpiry() {
+  return Response.json({ status: 409, error: 'Conflict', errorCode: 'QUOTE_EXPIRED_UNUSED', quoteId: firstQuote,
+    message: 'Quote has expired; request a new quote', timestamp: '2030-01-01T00:00:00Z' },
+  { status: 409, headers: { 'X-Correlation-ID': batchId } });
+}
+
+test('a fresh unused expiry warns once without a retry action and preserves unrelated confirmations', async (t) => {
+  const storage = browserStorage(t);
+  const unrelated = JSON.stringify({ userId: customer, quoteId: secondQuote, key: 'second' });
+  storage.setItem(legacyKey, unrelated);
+  const send = t.mock.method(globalThis, 'fetch', async () => unusedExpiry());
+  const outcome = await confirmations.submitExchangeConfirmation(customer, firstQuote);
+  assert.equal(outcome.kind, 'rejected');
+  assert.equal(outcome.retryKey, undefined);
+  const notice = exchangeSubmissionNotice(outcome, '0');
+  assert.equal(notice.severity, 'warning');
+  assert.match(notice.message, new RegExp(`expired.*Request a new quote.*Reference ${batchId}`));
+  assert.equal(notice.path, undefined);
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(storage.getItem(quoteKey), null);
+  assert.equal(storage.getItem(legacyKey), unrelated);
+});
+
+test('a confirmed unused expiry retires matching saved requests and leaves no batch lookup on reload', async (t) => {
+  const storage = browserStorage(t);
+  const saved = { userId: customer, quoteId: firstQuote, key: 'original' };
+  const path = `/transactions/review?view=history&quoteId=${firstQuote}`;
+  const send = t.mock.method(globalThis, 'fetch', async (_path, init) => {
+    assert.equal(init.headers['Idempotency-Key'], saved.key);
+    return unusedExpiry();
+  });
+  for (const slots of [[legacyKey], [quoteKey], [legacyKey, quoteKey]]) {
+    for (const slot of slots) storage.setItem(slot, JSON.stringify(saved));
+    assert.match(renderReview(path), /Retry confirmation/);
+    const outcome = await confirmations.resumeExchangeConfirmation(confirmations.savedExchangeConfirmations()[0]);
+    assert.equal(outcome.kind, 'rejected');
+    assert.match(outcome.message, /Request a new quote/);
+    assert.equal(storage.length, 0);
+    const history = renderReview(path);
+    assert.match(history, /No saved confirmation for this quote/);
+    assert.doesNotMatch(history, /Retry confirmation|Refresh status|Resume settlement/);
+  }
+  assert.equal(send.mock.callCount(), 3);
+});
+
+test('expiry cannot discard accepted, changed or damaged confirmations during a replay', async (t) => {
+  const storage = browserStorage(t);
+  const saved = { userId: customer, quoteId: firstQuote, key: 'original' };
+  let replacement;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (replacement) storage.setItem(...replacement);
+    return unusedExpiry();
+  });
+  for (const change of [
+    [quoteKey, JSON.stringify({ ...saved, batchId })], [quoteKey, JSON.stringify({ ...saved, userId: otherCustomer })],
+    [quoteKey, JSON.stringify({ ...saved, key: 'another' })], [quoteKey, JSON.stringify({ ...saved, quoteId: secondQuote })],
+    [quoteKey, '{'], [quoteKey, JSON.stringify({ ...saved, batchId: null })],
+    [legacyKey, JSON.stringify({ ...saved, result: result('PENDING') })],
+    [legacyKey, JSON.stringify({ ...saved, result: result('SETTLED') })],
+  ]) {
+    storage.setItem(quoteKey, JSON.stringify(saved));
+    storage.setItem(legacyKey, JSON.stringify(saved));
+    replacement = change;
+    const outcome = await confirmations.resumeExchangeConfirmation(saved);
+    assert.equal(outcome.kind, 'uncertain');
+    assert.doesNotMatch(outcome.message, /Request a new quote/);
+    assert.equal(storage.getItem(change[0]), change[1]);
+    assert.equal(storage.length, 2);
+  }
+  storage.removeItem(legacyKey);
+  replacement = undefined;
+  assert.equal((await confirmations.resumeExchangeConfirmation({ ...saved, batchId })).kind, 'uncertain');
+  assert.equal(storage.getItem(quoteKey), JSON.stringify(saved));
+});
+
+test('a failed expiry cleanup leaves the original request and a traceable warning', async (t) => {
+  const storage = browserStorage(t);
+  t.mock.method(storage, 'removeItem', () => { throw Error('Storage unavailable'); });
+  t.mock.method(globalThis, 'fetch', async () => unusedExpiry());
+  const outcome = await confirmations.submitExchangeConfirmation(customer, firstQuote);
+  assert.equal(outcome.kind, 'uncertain');
+  assert.match(outcome.message, new RegExp(`Reference ${batchId}`));
+  assert.doesNotMatch(outcome.message, /Request a new quote/);
+  assert.equal(confirmations.savedExchangeConfirmations()[0].quoteId, firstQuote);
+});
+
+test('a generic expiry conflict and unreadable reply retain the key until Matching returns the original batch', async (t) => {
+  const storage = browserStorage(t);
+  const attempts = [];
+  t.mock.method(globalThis, 'fetch', async (_path, init) => {
+    attempts.push(init.headers['Idempotency-Key']);
+    if (attempts.length === 1) return Response.json({ message: 'Quote has expired' }, { status: 409 });
+    if (attempts.length === 2) return new Response('{', { status: 409 });
+    return Response.json(result('SETTLED'), { status: 201 });
+  });
+  assert.equal((await confirmations.submitExchangeConfirmation(customer, firstQuote)).kind, 'uncertain');
+  const [saved] = confirmations.savedExchangeConfirmations();
+  assert.equal((await confirmations.resumeExchangeConfirmation(saved)).kind, 'uncertain');
+  assert.deepEqual(confirmations.savedExchangeConfirmations(), [saved]);
+  assert.equal((await confirmations.resumeExchangeConfirmation(saved)).result.batchId, batchId);
+  assert.deepEqual(attempts, [saved.key, saved.key, saved.key]);
+  assert.equal(storage.length, 0);
+});
+
+test('an unreadable legacy record does not prevent a wallet refusal or completion from clearing a new request', async (t) => {
+  const storage = browserStorage(t);
+  storage.setItem(legacyKey, '{');
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json(result('SETTLED'), { status: 201 }));
+  send.mock.mockImplementationOnce(async () => Response.json({
+    status: 422, errorCode: 'RECEIVING_WALLET_INELIGIBLE', currency: 'NGN',
+  }, { status: 422 }));
+  const refusal = await confirmations.submitExchangeConfirmation(customer, firstQuote);
+  assert.equal(refusal.kind, 'rejected');
+  assert.ok(refusal.retryKey);
+  assert.equal(storage.getItem(quoteKey), null);
+  const completion = await confirmations.submitExchangeConfirmation(customer, firstQuote, refusal.retryKey);
+  assert.equal(completion.result.status, 'SETTLED');
+  assert.equal(storage.getItem(quoteKey), null);
+  assert.equal(storage.getItem(legacyKey), '{');
 });
 
 test('wallet refusals preserve the active quote and key for explicit retry without an unknown history record', async (t) => {

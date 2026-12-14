@@ -32,6 +32,22 @@ export class ExchangeApiError extends Error {
 /** Matching explicitly declined this attempt before accepting an exchange. */
 export class ReceivingWalletRefusal extends ExchangeApiError {}
 
+/** Matching checked the original key and confirmed the expired quote was never accepted. */
+export class UnusedQuoteExpiry extends ExchangeApiError {
+  /** Preserve the safe trace for a storage conflict without presenting expiry as the final outcome. */
+  constructor(public reference: string) {
+    super(`This quote expired before confirmation. Request a new quote. Reference ${reference}`, 409, 'QUOTE_EXPIRED_UNUSED');
+  }
+}
+
+/** Reject mismatched metadata, batch evidence and alternate codes without relying on the message or the clock. */
+function isUnusedExpiry(status: number, body: Record<string, unknown>, quoteId: string): boolean {
+  const fields = ['timestamp', 'status', 'error', 'errorCode', 'message', 'quoteId'];
+  return status === 409 && body.status === '409' && body.errorCode === 'QUOTE_EXPIRED_UNUSED'
+    && typeof body.quoteId === 'string' && body.quoteId.toLowerCase() === quoteId.toLowerCase()
+    && Object.entries(body).every(([field, value]) => fields.includes(field) && typeof value === 'string');
+}
+
 /** Only Matching's complete, consistent refusal can rule out acceptance. Never display provider details. */
 function receivingWalletError(status: number, body: Record<string, unknown>, reference: string): ExchangeApiError {
   const { currency, offerId, errorCode } = body;
@@ -49,8 +65,8 @@ function receivingWalletError(status: number, body: Record<string, unknown>, ref
   return new ReceivingWalletRefusal(`${reason} Matching declined this request. Reference ${reference}`, status, errorCode);
 }
 
-/** Give each attempt a trace separate from its replay key and preserve exact response decimals. */
-async function request(path: string, init: RequestInit) {
+/** Give each attempt a trace and preserve exact decimals. Only a confirmation can prove its quote expired unused. */
+async function request(path: string, init: RequestInit, confirmationQuoteId?: string) {
   const requestId = crypto.randomUUID();
   const header = 'X-Correlation-ID';
   let response: Response;
@@ -67,6 +83,11 @@ async function request(path: string, init: RequestInit) {
   if (!response.ok) {
     const error = isObject(body) ? body : {};
     const code = typeof error.errorCode === 'string' ? error.errorCode : typeof error.code === 'string' ? error.code : undefined;
+    if (confirmationQuoteId && (response.status === 409 || code === 'QUOTE_EXPIRED_UNUSED')) {
+      if (isUnusedExpiry(response.status, error, confirmationQuoteId)) throw new UnusedQuoteExpiry(reference);
+      throw new ExchangeApiError(`Matching could not confirm the outcome. Reference ${reference}`,
+        response.status === 409 ? 409 : undefined, code);
+    }
     if (init.method === 'POST' && (response.status === 422 || code?.startsWith('RECEIVING_WALLET_'))) {
       throw receivingWalletError(response.status, error, reference);
     }
@@ -78,7 +99,7 @@ async function request(path: string, init: RequestInit) {
 }
 /** A confirmation should be replayed with its original key when its outcome is uncertain. */
 export function uncertainExchangeOutcome(error: unknown): boolean {
-  if (error instanceof ReceivingWalletRefusal) return false;
+  if (error instanceof ReceivingWalletRefusal || error instanceof UnusedQuoteExpiry) return false;
   return !(error instanceof ExchangeApiError) || error.status === undefined || error.status >= 500 || [408, 409, 429].includes(error.status);
 }
 /** Validate the user header before a request is sent. */
@@ -139,7 +160,7 @@ export async function confirmExchange(userId: string, key: string, quoteId: stri
   validUser(userId);
   if (!key.trim() || !uuid.test(quoteId)) throw new ExchangeApiError('A valid quote and idempotency key are required.', 400, 'INVALID_CONFIRMATION');
   return parseResult(await request('/api/v1/exchanges', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-ID': userId,
-    'Idempotency-Key': key }, body: JSON.stringify({ quoteId }) }));
+    'Idempotency-Key': key }, body: JSON.stringify({ quoteId }) }, quoteId));
 }
 /** Retrieve an exchange using the same customer identity that confirmed it. */
 export async function getExchange(userId: string, exchangeId: string): Promise<ExchangeResult> {

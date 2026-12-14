@@ -281,6 +281,12 @@ its original confirmation. After an uncertain submission, open the saved quote
 from the notification or search by its quote ID to **Retry confirmation** with
 the original idempotency key. **Transactions** shows recorded transaction details.
 
+If Matching confirms that the exact quote expired unused (`QUOTE_EXPIRED_UNUSED`),
+the dashboard clears that pending confirmation and prompts you to request a new
+quote. A timeout, a generic conflict or the browser clock alone cannot establish
+that outcome. An accepted confirmation can still be replayed with the original
+key after quote expiry.
+
 Transaction details and exchange legs show both participants' recorded fees
 using Settlement's internal admin endpoint. A missing fee is shown as unavailable,
 not zero. The calculation-history link searches Fee Revenue by transaction ID.

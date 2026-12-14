@@ -8,9 +8,9 @@ import { exchangeResolutions, getAdminExchange, searchAdminExchanges, type Admin
 import { resumeExchangeConfirmation, savedExchangeConfirmations } from '../api/exchangeConfirmations';
 import { caseDate, readableCaseCode } from '../casePresentation';
 
-/** Filter on Matching’s operational resolution and keep replay restricted to eligible pending confirmations. */
-export default function ExchangeHistoryView({ initialStatus, initialReference, onOpenCase }: {
-  initialStatus: string; initialReference: string; onOpenCase: (matchId: string) => void;
+/** Restrict replay to eligible confirmations and never look up a retired quote link as a batch. */
+export default function ExchangeHistoryView({ initialStatus, initialReference, isQuoteLink, onOpenCase }: {
+  initialStatus: string; initialReference: string; isQuoteLink: boolean; onOpenCase: (matchId: string) => void;
 }) {
   const queryClient = useQueryClient();
   const defaultStatus = exchangeResolutions.find(value => value === initialStatus) ?? '';
@@ -23,7 +23,8 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, o
   const confirmations = savedExchangeConfirmations();
   const savedQuote = confirmations.find(item => item.quoteId.toLowerCase() === selectedReference);
   const unknownQuotes = confirmations.filter(item => !item.batchId);
-  const selectedBatchId = savedQuote ? savedQuote.batchId?.toLowerCase() ?? null : selectedReference;
+  const selectingQuote = savedQuote || (isQuoteLink && selectedReference === defaultReference);
+  const selectedBatchId = selectingQuote ? savedQuote?.batchId?.toLowerCase() ?? null : selectedReference;
   const list = useQuery({ queryKey: ['admin-exchanges', filters], queryFn: () => searchAdminExchanges(filters), retry: false });
   const detail = useQuery({ queryKey: ['admin-exchange', selectedBatchId], queryFn: () => getAdminExchange(selectedBatchId!),
     enabled: !!selectedBatchId, retry: false });
@@ -40,11 +41,16 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, o
     mutationFn: resumeExchangeConfirmation,
     networkMode: 'always',
     retry: false,
-    /** Open the reported exchange and refresh the records that reflect its settlement. */
+    /** Retire only the expired selection, or open the reported batch and refresh settlement views. */
     onSuccess(outcome, original) {
+      const quoteId = original.quoteId.toLowerCase();
+      if (outcome.kind === 'rejected') {
+        setSelectedReference(current => current === quoteId ? null : current);
+        setReference(current => current.trim().toLowerCase() === quoteId ? '' : current);
+        return;
+      }
       if (outcome.kind !== 'reported') return;
       const { batchId } = outcome.result;
-      const quoteId = original.quoteId.toLowerCase();
       setSelectedReference(current => current === quoteId ? batchId : current);
       setReference(current => current.trim().toLowerCase() === quoteId ? batchId : current);
       void queryClient.invalidateQueries({ queryKey: ['operations-exchange-cases'] });
@@ -108,6 +114,9 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, o
       </Box>
     </Card>
 
+    {replay.data?.kind === 'rejected' && <Alert severity="warning" onClose={() => replay.reset()}>
+      {replay.data.message}
+    </Alert>}
     <Card variant="outlined">
       <Typography variant="h6" component="h2" sx={{ p: 2.5 }}>Exchanges</Typography>
       {list.isFetching && <Box sx={{ px: 2.5, pb: 2 }}><LoadingStatus label="Loading exchanges…" /></Box>}
@@ -146,12 +155,13 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, o
         <Stack direction="row" gap={1} flexWrap="wrap">
           {selectedBatchId && <Button variant="outlined" disabled={detail.isFetching} onClick={refreshStatus}>Refresh status</Button>}
           {confirmation && <Button variant="outlined" disabled={replay.isPending || detail.isFetching}
-            onClick={() => replay.mutate(confirmation)}>
+            onClick={() => replay.mutate(selectedBatchId ? { ...confirmation, batchId: selectedBatchId } : confirmation)}>
             {selectedBatchId ? 'Resume settlement' : 'Retry confirmation'}
           </Button>}
         </Stack>
       </Stack>
       {!selectedBatchId && savedQuote && <Typography sx={{ overflowWrap: 'anywhere' }}>Quote {savedQuote.quoteId} · Outcome unknown</Typography>}
+      {!selectedBatchId && !savedQuote && <Alert severity="info">No saved confirmation for this quote in this browser.</Alert>}
       {replayWarning && <Alert severity="warning" sx={{ mb: 1.5 }}>{replayWarning}</Alert>}
       {detail.isFetching && <LoadingStatus label="Loading exchange…" />}
       {detail.isError && <Alert severity="error" action={<Button color="inherit" onClick={refreshStatus}>Retry</Button>}>

@@ -5,7 +5,7 @@ import OperationsCaseQueue from '../components/OperationsCaseQueue';
 
 type ReviewView = 'cases' | 'history';
 
-/** Open the case queue or exchange history, taking direct links to exchanges and saved quotes. */
+/** Keep saved quote links distinct from batch links, even after a confirmation leaves browser storage. */
 export default function NeedsReviewPage() {
   const [params, setParams] = useSearchParams();
   const status = params.get('status') ?? '';
@@ -50,7 +50,7 @@ export default function NeedsReviewPage() {
     </Box>
     <Box role="tabpanel" hidden={view !== 'history'} id="exchange-history-panel" aria-labelledby="exchange-history-tab">
       {view === 'history' && <ExchangeHistoryView key={`${status}:${reference}`} initialStatus={status} initialReference={reference}
-        onOpenCase={openHistoricalCase} />}
+        isQuoteLink={!params.get('batchId') && !!params.get('quoteId')} onOpenCase={openHistoricalCase} />}
     </Box>
   </Box>;
 }

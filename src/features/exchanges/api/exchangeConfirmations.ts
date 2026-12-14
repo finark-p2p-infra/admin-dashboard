@@ -1,4 +1,4 @@
-import { confirmExchange, ReceivingWalletRefusal, uncertainExchangeOutcome, type ExchangeResult } from './exchangesApi';
+import { confirmExchange, ReceivingWalletRefusal, uncertainExchangeOutcome, UnusedQuoteExpiry, type ExchangeResult } from './exchangesApi';
 
 const legacyKey = 'p2p-exchange-confirmation-v1';
 const keyPrefix = 'p2p-exchange-confirmation-v2:';
@@ -48,33 +48,52 @@ export function savedExchangeConfirmations(): SavedConfirmation[] {
   }
 }
 
-/** Return false if another tab replaced the request or recorded acceptance before a refusal arrived. */
-function clearConfirmation(confirmation: SavedConfirmation, decision: 'refused' | 'finished'): boolean {
+/** Recheck both saved identities before removal. An unused expiry may also retire a legacy-only request. */
+function clearConfirmation(confirmation: SavedConfirmation, decision: 'refused' | 'expired' | 'finished'): boolean {
+  if (decision !== 'finished' && confirmation.batchId !== undefined) return false;
   const storageKey = keyPrefix + confirmation.quoteId;
-  const current = readConfirmation(storageKey);
-  if (current && (current.userId !== confirmation.userId || current.quoteId !== confirmation.quoteId
-      || current.key !== confirmation.key)) return false;
-  if (decision === 'refused' && (!current || current.batchId !== undefined)) return false;
-  const legacy = readConfirmation(legacyKey);
-  if (legacy?.quoteId === confirmation.quoteId && legacy.key === confirmation.key) localStorage.removeItem(legacyKey);
-  if (current) localStorage.removeItem(storageKey);
-  return true;
+  const matches: string[] = [];
+  for (const slot of [legacyKey, storageKey]) {
+    const raw = localStorage.getItem(slot);
+    if (raw === null) continue;
+    // The legacy slot is shared by every quote. Never remove a receipt or a replacement from another tab.
+    let stored: Partial<SavedConfirmation>;
+    try { stored = JSON.parse(raw); } catch {
+      // An unreadable legacy slot does not identify this quote. Leave it alone.
+      if (slot === legacyKey) continue;
+      return false;
+    }
+    if (slot === legacyKey && stored?.quoteId !== confirmation.quoteId) continue;
+    if (stored?.userId !== confirmation.userId || stored.quoteId !== confirmation.quoteId || stored.key !== confirmation.key) {
+      if (slot === legacyKey && decision !== 'expired') continue;
+      return false;
+    }
+    if (decision !== 'finished' && Object.keys(stored).some(field => !['userId', 'quoteId', 'key'].includes(field))) return false;
+    matches.push(slot);
+  }
+  if (decision === 'refused' && !matches.includes(storageKey)) return false;
+  for (const slot of matches) localStorage.removeItem(slot);
+  return matches.length > 0;
 }
 
-/** Retain unknown submissions for replay. A fresh wallet refusal leaves only the active draft retryable. */
+/** Preserve uncertain replays unless Matching proves the original quote expired unused. */
 async function executeConfirmation(confirmation: SavedConfirmation, replay: boolean): Promise<ConfirmationOutcome> {
   let result: ExchangeResult;
   try {
     result = await confirmExchange(confirmation.userId, confirmation.key, confirmation.quoteId);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to confirm exchange.';
-    if (replay || uncertainExchangeOutcome(error)) {
+    const expired = error instanceof UnusedQuoteExpiry;
+    if ((replay && !expired) || uncertainExchangeOutcome(error)) {
       return { kind: 'uncertain', message: `Confirmation outcome unknown. ${message}`, quoteId: confirmation.quoteId };
     }
     let cleared = false;
-    try { cleared = clearConfirmation(confirmation, 'refused'); } catch { /* The saved outcome cannot be verified. */ }
-    if (!cleared) return { kind: 'uncertain', quoteId: confirmation.quoteId,
-      message: `Confirmation outcome unknown. Check the latest result for quote ${confirmation.quoteId}.` };
+    try { cleared = clearConfirmation(confirmation, expired ? 'expired' : 'refused'); } catch { /* Keep unresolved evidence. */ }
+    if (!cleared) {
+      const reference = expired ? ` Reference ${error.reference}` : '';
+      return { kind: 'uncertain', quoteId: confirmation.quoteId,
+        message: `Confirmation outcome unknown. Check the latest result for quote ${confirmation.quoteId}.${reference}` };
+    }
     if (error instanceof ReceivingWalletRefusal) return { kind: 'rejected', message, retryKey: confirmation.key };
     return { kind: 'rejected', message };
   }
@@ -85,13 +104,17 @@ async function executeConfirmation(confirmation: SavedConfirmation, replay: bool
   return { kind: 'reported', result };
 }
 
-/** Persist before sending. An unresolved submission takes precedence over a refused draft's retry key. */
+/** Persist before sending. Preserve the original identity if already saved or unreadable. */
 export async function submitExchangeConfirmation(userId: string, quoteId: string, retryKey?: string): Promise<ConfirmationOutcome> {
   let confirmation: SavedConfirmation;
   try {
     const storageKey = keyPrefix + quoteId;
     const legacy = readConfirmation(legacyKey);
-    const saved = readConfirmation(storageKey) ?? (legacy?.quoteId === quoteId ? legacy : undefined);
+    const current = readConfirmation(storageKey);
+    if (localStorage.getItem(storageKey) !== null && current?.quoteId !== quoteId) {
+      return { kind: 'uncertain', quoteId, message: 'Unable to verify the saved confirmation. Check browser storage.' };
+    }
+    const saved = current ?? (legacy?.quoteId === quoteId ? legacy : undefined);
     if (saved) {
       if (saved.userId !== userId) return { kind: 'rejected', message: 'The saved quote belongs to a different user.' };
       return executeConfirmation(saved, true);

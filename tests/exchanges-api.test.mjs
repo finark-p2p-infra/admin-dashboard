@@ -49,6 +49,29 @@ test('confirmation replays identical payload and key after uncertain response', 
   assert.equal(value.legs[0].status, 'QUEUED');
 });
 
+test('only an unused expiry for the submitted quote on the confirmation endpoint is definitive', async () => {
+  const expired = { status: 409, errorCode: 'QUOTE_EXPIRED_UNUSED', quoteId: id };
+  for (const [status, body] of [
+    [409, {}], [409, { ...expired, errorCode: undefined, code: expired.errorCode }],
+    [409, { ...expired, code: 'KEY_CONFLICT' }], [409, { ...expired, quoteId: offer }],
+    [409, { ...expired, quoteId: null }], [409, { ...expired, batchId: offer }],
+    [409, { ...expired, error: { batchId: offer } }],
+    [409, { ...expired, status: 400 }], [409, { ...expired, status: undefined }],
+    [400, expired], [503, expired],
+  ]) {
+    globalThis.fetch = async () => Response.json({ ...body, message: 'Quote has expired; request a new quote' },
+      { status, headers: { 'X-Correlation-ID': user } });
+    await assert.rejects(api.confirmExchange(user, 'key', id), error => {
+      assert.ok(api.uncertainExchangeOutcome(error));
+      assert.match(error.message, new RegExp(`Reference ${user}`));
+      assert.doesNotMatch(error.message, /expired|new quote/);
+      return true;
+    });
+  }
+  globalThis.fetch = async () => Response.json(expired, { status: 409 });
+  await assert.rejects(api.quoteExchange(user, input), api.uncertainExchangeOutcome);
+});
+
 test('quote refusals identify the customer currency or affected offer without disclosing provider messages', async () => {
   for (const refusal of [
     { status: 422, errorCode: 'RECEIVING_WALLET_INELIGIBLE', currency: 'NGN', offerId: null },
