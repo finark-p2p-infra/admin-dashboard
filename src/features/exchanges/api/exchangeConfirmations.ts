@@ -1,4 +1,4 @@
-import { confirmExchange, uncertainExchangeOutcome, type ExchangeResult } from './exchangesApi';
+import { confirmExchange, ReceivingWalletRefusal, uncertainExchangeOutcome, type ExchangeResult } from './exchangesApi';
 
 const legacyKey = 'p2p-exchange-confirmation-v1';
 const keyPrefix = 'p2p-exchange-confirmation-v2:';
@@ -14,7 +14,7 @@ export interface SavedConfirmation {
 export type ConfirmationOutcome =
   | { kind: 'reported'; result: ExchangeResult }
   | { kind: 'uncertain'; message: string; quoteId: string }
-  | { kind: 'rejected'; message: string };
+  | { kind: 'rejected'; message: string; retryKey?: string };
 
 /** Read the original replay identity from either storage format, ignoring old completed exchanges. */
 function readConfirmation(storageKey: string): SavedConfirmation | undefined {
@@ -48,33 +48,45 @@ export function savedExchangeConfirmations(): SavedConfirmation[] {
   }
 }
 
-/** Remove only the saved identity for the confirmation that finished. */
-function clearConfirmation(confirmation: SavedConfirmation): void {
+/** Return false if another tab replaced the request or recorded acceptance before a refusal arrived. */
+function clearConfirmation(confirmation: SavedConfirmation, decision: 'refused' | 'finished'): boolean {
+  const storageKey = keyPrefix + confirmation.quoteId;
+  const current = readConfirmation(storageKey);
+  if (current && (current.userId !== confirmation.userId || current.quoteId !== confirmation.quoteId
+      || current.key !== confirmation.key)) return false;
+  if (decision === 'refused' && (!current || current.batchId !== undefined)) return false;
   const legacy = readConfirmation(legacyKey);
   if (legacy?.quoteId === confirmation.quoteId && legacy.key === confirmation.key) localStorage.removeItem(legacyKey);
-  localStorage.removeItem(keyPrefix + confirmation.quoteId);
+  if (current) localStorage.removeItem(storageKey);
+  return true;
 }
 
-/** Send the recorded request and return its quote ID when the outcome needs a retry. */
+/** Retain unknown submissions for replay. A fresh wallet refusal leaves only the active draft retryable. */
 async function executeConfirmation(confirmation: SavedConfirmation, replay: boolean): Promise<ConfirmationOutcome> {
   let result: ExchangeResult;
   try {
     result = await confirmExchange(confirmation.userId, confirmation.key, confirmation.quoteId);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to confirm exchange.';
-    if (replay || uncertainExchangeOutcome(error)) return { kind: 'uncertain', message, quoteId: confirmation.quoteId };
-    try { clearConfirmation(confirmation); } catch { /* Keep the original identity if storage is unavailable. */ }
+    if (replay || uncertainExchangeOutcome(error)) {
+      return { kind: 'uncertain', message: `Confirmation outcome unknown. ${message}`, quoteId: confirmation.quoteId };
+    }
+    let cleared = false;
+    try { cleared = clearConfirmation(confirmation, 'refused'); } catch { /* The saved outcome cannot be verified. */ }
+    if (!cleared) return { kind: 'uncertain', quoteId: confirmation.quoteId,
+      message: `Confirmation outcome unknown. Check the latest result for quote ${confirmation.quoteId}.` };
+    if (error instanceof ReceivingWalletRefusal) return { kind: 'rejected', message, retryKey: confirmation.key };
     return { kind: 'rejected', message };
   }
   try {
-    if (finalStatuses.has(result.status)) clearConfirmation(confirmation);
+    if (finalStatuses.has(result.status)) clearConfirmation(confirmation, 'finished');
     else localStorage.setItem(keyPrefix + confirmation.quoteId, JSON.stringify({ ...confirmation, batchId: result.batchId }));
   } catch { /* The original identity is enough to replay and find the exchange again. */ }
   return { kind: 'reported', result };
 }
 
-/** Save a new quote's replay identity before sending. An existing quote always uses its original key. */
-export async function submitExchangeConfirmation(userId: string, quoteId: string): Promise<ConfirmationOutcome> {
+/** Persist before sending. An unresolved submission takes precedence over a refused draft's retry key. */
+export async function submitExchangeConfirmation(userId: string, quoteId: string, retryKey?: string): Promise<ConfirmationOutcome> {
   let confirmation: SavedConfirmation;
   try {
     const storageKey = keyPrefix + quoteId;
@@ -84,7 +96,7 @@ export async function submitExchangeConfirmation(userId: string, quoteId: string
       if (saved.userId !== userId) return { kind: 'rejected', message: 'The saved quote belongs to a different user.' };
       return executeConfirmation(saved, true);
     }
-    confirmation = { userId, quoteId, key: crypto.randomUUID() };
+    confirmation = { userId, quoteId, key: retryKey ?? crypto.randomUUID() };
     localStorage.setItem(storageKey, JSON.stringify(confirmation));
   } catch {
     return { kind: 'rejected', message: 'Unable to save the confirmation. Check browser storage and try again.' };

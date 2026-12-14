@@ -121,6 +121,87 @@ test('an unknown and a pending confirmation for the same customer retain indepen
   assert.ok(requests.every(request => request.path === '/api/v1/exchanges' && request.userId === customer && request.key === request.persistedKey));
 });
 
+test('wallet refusals preserve the active quote and key for explicit retry without an unknown history record', async (t) => {
+  browserStorage(t);
+  const attempts = [];
+  t.mock.method(globalThis, 'fetch', async (path, init) => {
+    attempts.push([path, init.headers['X-User-ID'], init.headers['Idempotency-Key'], init.body]);
+    if (attempts.length === 3) return Response.json(result('SETTLED'), { status: 201 });
+    const status = attempts.length === 1 ? 422 : 503;
+    const errorCode = status === 422 ? 'RECEIVING_WALLET_INELIGIBLE' : 'RECEIVING_WALLET_UNVERIFIED';
+    return Response.json({ status, errorCode, currency: 'NGN' }, { status, headers: { 'X-Correlation-ID': batchId } });
+  });
+  let retryKey;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const outcome = await confirmations.submitExchangeConfirmation(customer, firstQuote, retryKey);
+    assert.equal(attempts.length, attempt);
+    assert.equal(outcome.kind, 'rejected');
+    retryKey = outcome.retryKey;
+    assert.ok(retryKey);
+    assert.equal(retryKey, attempts[0][2]);
+    const notice = exchangeSubmissionNotice(outcome, '0');
+    assert.equal(notice.severity, 'warning');
+    assert.match(notice.message, new RegExp(`NGN receiving wallet.*Reference ${batchId}`));
+    assert.equal(notice.path, undefined);
+    assert.ok(!notice.message.includes(retryKey));
+    assert.deepEqual(confirmations.savedExchangeConfirmations(), []);
+  }
+  const accepted = await confirmations.submitExchangeConfirmation(customer, firstQuote, retryKey);
+  assert.equal(accepted.result.status, 'SETTLED');
+  assert.deepEqual(attempts, [attempts[0], attempts[0], attempts[0]]);
+});
+
+test('a delayed wallet refusal preserves an accepted replay and its resume action in another tab', async (t) => {
+  browserStorage(t);
+  let reply;
+  const delayed = new Promise(resolve => { reply = resolve; });
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json(result('PENDING'), { status: 202 }));
+  send.mock.mockImplementationOnce(() => delayed);
+  const original = confirmations.submitExchangeConfirmation(customer, firstQuote);
+  const [saved] = confirmations.savedExchangeConfirmations();
+  assert.equal((await confirmations.resumeExchangeConfirmation(saved)).result.status, 'PENDING');
+  reply(Response.json({ status: 422, errorCode: 'RECEIVING_WALLET_INELIGIBLE', currency: 'NGN' }, { status: 422 }));
+  const outcome = await original;
+  assert.equal(outcome.kind, 'uncertain');
+  assert.doesNotMatch(outcome.message, /declined|needs an active/);
+  assert.deepEqual(confirmations.savedExchangeConfirmations(), [{ ...saved, batchId }]);
+  const path = exchangeSubmissionNotice(outcome, '0').path;
+  assert.match(renderReview(path, { ...result('PENDING'), userId: customer, quoteId: firstQuote }), /Resume settlement/);
+  assert.equal(send.mock.callCount(), 2);
+});
+
+test('a delayed wallet refusal cannot delete another confirmation key for the same quote', async (t) => {
+  const storage = browserStorage(t);
+  let reply;
+  t.mock.method(globalThis, 'fetch', () => new Promise(resolve => { reply = resolve; }));
+  const original = confirmations.submitExchangeConfirmation(customer, firstQuote);
+  const [saved] = confirmations.savedExchangeConfirmations();
+  const newer = { ...saved, key: 'newer-identity' };
+  storage.setItem(storage.key(0), JSON.stringify(newer));
+  reply(Response.json({ status: 503, errorCode: 'RECEIVING_WALLET_UNVERIFIED', currency: 'NGN' }, { status: 503 }));
+  assert.equal((await original).kind, 'uncertain');
+  assert.deepEqual(confirmations.savedExchangeConfirmations(), [newer]);
+});
+
+test('an inconclusive submission and a refused replay retain the original identity for history', async (t) => {
+  browserStorage(t);
+  const attempts = [];
+  t.mock.method(globalThis, 'fetch', async (_path, init) => {
+    attempts.push(init.headers['Idempotency-Key']);
+    if (attempts.length === 1) return Response.json({}, { status: 503 });
+    return Response.json({ status: 503, errorCode: 'RECEIVING_WALLET_UNVERIFIED', currency: 'NGN' }, { status: 503 });
+  });
+  const original = await confirmations.submitExchangeConfirmation(customer, firstQuote);
+  assert.equal(original.kind, 'uncertain');
+  assert.match(original.message, /outcome unknown.*Reference/);
+  assert.equal(attempts.length, 1);
+  const [saved] = confirmations.savedExchangeConfirmations();
+  const retry = await confirmations.resumeExchangeConfirmation(saved);
+  assert.equal(retry.kind, 'uncertain');
+  assert.deepEqual(attempts, [saved.key, saved.key]);
+  assert.deepEqual(confirmations.savedExchangeConfirmations(), [saved]);
+});
+
 test('exchange history opens the saved pending exchange and replays its original confirmation', async (t) => {
   const storage = browserStorage(t);
   storage.setItem(legacyKey, JSON.stringify({ userId: customer, quoteId: firstQuote, key: 'original-confirmation', result: result('PENDING') }));

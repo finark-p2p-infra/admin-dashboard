@@ -33,9 +33,51 @@ test('confirmation replays identical payload and key after uncertain response', 
   globalThis.fetch = async (url, init) => { sent.push({url, init}); if (sent.length === 1) throw Error('lost'); return new Response(result, {status:202}); };
   await assert.rejects(api.confirmExchange(user, 'stable-key', id), api.uncertainExchangeOutcome);
   const value = await api.confirmExchange(user, 'stable-key', id);
+  const traces = sent.map(({ init }) => init.headers['X-Correlation-ID']);
+  assert.ok(traces.every(trace => /^[0-9a-f-]{36}$/i.test(trace)));
+  assert.notEqual(traces[0], traces[1]);
+  for (const { init } of sent) delete init.headers['X-Correlation-ID'];
   assert.deepEqual(sent[0], sent[1]);
   assert.equal(sent[0].init.headers['Idempotency-Key'], 'stable-key');
   assert.equal(value.legs[0].status, 'QUEUED');
+});
+
+test('quote refusals identify the customer currency or affected offer without disclosing provider messages', async () => {
+  for (const refusal of [
+    { status: 422, errorCode: 'RECEIVING_WALLET_INELIGIBLE', currency: 'NGN', offerId: null },
+    { status: 503, errorCode: 'RECEIVING_WALLET_UNVERIFIED', currency: 'CAD', offerId: offer },
+  ]) {
+    globalThis.fetch = async () => Response.json({ ...refusal, message: 'Private maker details' },
+      { status: refusal.status, headers: { 'X-Correlation-ID': id } });
+    await assert.rejects(api.quoteExchange(user, input), (error) => {
+      assert.equal(api.uncertainExchangeOutcome(error), false);
+      assert.equal(error.code, refusal.errorCode);
+      assert.match(error.message, refusal.offerId ? /could not verify the CAD receiving wallet/ : /needs an active NGN receiving wallet/);
+      if (refusal.offerId) assert.ok(error.message.includes(offer));
+      assert.match(error.message, new RegExp(`Reference ${id}`));
+      assert.doesNotMatch(error.message, /Private maker details/);
+      return true;
+    });
+  }
+});
+
+test('malformed, conflicting and unrelated responses cannot prove a wallet refusal on confirmation', async () => {
+  const blocked = { status: 503, errorCode: 'RECEIVING_WALLET_UNVERIFIED', currency: 'NGN' };
+  for (const [status, body] of [[503, {}], [503, { ...blocked, currency: 'invalid' }],
+    [503, { ...blocked, offerId: 'private' }], [503, { ...blocked, status: 422 }],
+    [422, { ...blocked, status: 422 }], [503, { ...blocked, errorCode: 'RECEIVING_WALLET_INELIGIBLE' }]]) {
+    let reference;
+    globalThis.fetch = async (_path, init) => {
+      reference = init.headers['X-Correlation-ID'];
+      return Response.json({ ...body, message: 'private' }, { status, headers: { 'X-Correlation-ID': 'private' } });
+    };
+    await assert.rejects(api.confirmExchange(user, 'stable-key', id), (error) => {
+      assert.ok(api.uncertainExchangeOutcome(error));
+      assert.ok(error.message.includes(reference));
+      assert.doesNotMatch(error.message, /private|declined/);
+      return true;
+    });
+  }
 });
 
 test('status lookup retains identity and rejects mismatched exchange IDs', async () => {

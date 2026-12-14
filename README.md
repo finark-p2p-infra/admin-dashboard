@@ -268,6 +268,13 @@ for full settlement or a warning for other outcomes. You can request another
 quote as soon as the submission request returns. Find and refresh the exchange
 in **Needs Review → Exchange history**.
 
+Matching checks receiving wallets before quoting and again on confirmation.
+If Matching declines the request, the warning identifies the receiving
+currency, the affected offer where applicable and a trace reference. After
+correcting the issue, choose **Review quote** again or, for an unexpired
+quote, **Confirm exchange**. An explicit retry uses the original confirmation
+key. A declined request creates no exchange.
+
 The browser saves each confirmation before sending it. Open a pending exchange
 in **Exchange history** and choose **Resume settlement** when the browser has
 its original confirmation. After an uncertain submission, open the saved quote

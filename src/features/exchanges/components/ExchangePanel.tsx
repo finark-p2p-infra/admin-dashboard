@@ -6,7 +6,7 @@ import { quoteExchange, type ExchangeQuote } from '../api/exchangesApi';
 import { exchangeSubmissionNotice } from '../casePresentation';
 
 interface Terms { userId: string; sourceCurrency: string; targetCurrency: string; sendAmount: string }
-interface QuoteDraft { selectionKey: string; quote: ExchangeQuote }
+interface QuoteDraft { selectionKey: string; quote: ExchangeQuote; retryKey?: string }
 interface Props { search: Terms | null; offerIds: string[]; onLockChange: (locked: boolean) => void }
 
 /** Quote and submit the current offer selection, then show the submission notification. */
@@ -51,15 +51,16 @@ export default function ExchangePanel({ search, offerIds, onLockChange }: Props)
     }
   }
 
-  /** Confirm the active quote and clear its preview so the form is ready for another quote. */
+  /** Keep refused terms for explicit retry until expiry. Unknown confirmations use Exchange history. */
   async function confirmQuote() {
-    if (!search || !quote || requestInProgress.current || Date.parse(quote.expiresAt) <= Date.now()) return;
+    if (!search || !draft || !quote || requestInProgress.current || Date.parse(quote.expiresAt) <= Date.now()) return;
     requestInProgress.current = true;
     setBusy(true);
     setDraftError('');
+    setNotice(null);
     try {
-      const outcome = await submitExchangeConfirmation(search.userId, quote.quoteId);
-      setDraft(null);
+      const outcome = await submitExchangeConfirmation(search.userId, quote.quoteId, draft.retryKey);
+      setDraft(outcome.kind === 'rejected' && outcome.retryKey ? { ...draft, retryKey: outcome.retryKey } : null);
       setNotice(exchangeSubmissionNotice(outcome, quote.unallocatedSourceAmount));
     } finally {
       requestInProgress.current = false;
@@ -70,7 +71,7 @@ export default function ExchangePanel({ search, offerIds, onLockChange }: Props)
   return (
     <Card component="section" aria-labelledby="exchange-quote-heading" variant="outlined" sx={{ mt: 2.5, p: 3 }}>
       <Typography id="exchange-quote-heading" variant="h6" component="h2">Review exchange</Typography>
-      {draftError && <Alert severity="error" sx={{ mt: 2 }}>{draftError}</Alert>}
+      {draftError && <Alert severity="error" sx={{ mt: 2, overflowWrap: 'anywhere' }}>{draftError}</Alert>}
       {quote ? (
         <Stack spacing={1.2} sx={{ mt: 2 }}>
           <Typography variant="body2">User ID: {search?.userId}</Typography>
@@ -103,10 +104,11 @@ export default function ExchangePanel({ search, offerIds, onLockChange }: Props)
           <Button variant="contained" sx={{ mt: 2 }} disabled={!canQuote || busy} onClick={() => void makeQuote()}>Review quote</Button>
         </>
       )}
-      <Snackbar open={notice !== null} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+      {/* Keep a refused quote's confirmation controls accessible while its warning is visible. */}
+      <Snackbar open={notice !== null} anchorOrigin={{ vertical: quote ? 'top' : 'bottom', horizontal: 'right' }}
         autoHideDuration={notice?.severity === 'success' ? 8000 : undefined}
         onClose={(_, reason) => { if (reason !== 'clickaway') setNotice(null); }}>
-        {notice ? <Alert severity={notice.severity} onClose={() => setNotice(null)}>
+        {notice ? <Alert severity={notice.severity} sx={{ overflowWrap: 'anywhere' }} onClose={() => setNotice(null)}>
           {notice.message} {notice.path && <Link component={RouterLink} to={notice.path} color="inherit">{notice.link}</Link>}
         </Alert> : undefined}
       </Snackbar>

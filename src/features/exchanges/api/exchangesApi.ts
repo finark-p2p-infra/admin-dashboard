@@ -28,23 +28,56 @@ export class ExchangeApiError extends Error {
   constructor(message: string, public status?: number, public code?: string) { super(message); }
 }
 
-/** Send an exchange request and preserve response precision and error details. */
-async function request(path: string, init: RequestInit): Promise<unknown> {
+/** Matching explicitly declined this attempt before accepting an exchange. */
+export class ReceivingWalletRefusal extends ExchangeApiError {}
+
+/** Only Matching's complete, consistent refusal can rule out acceptance. Never display provider details. */
+function receivingWalletError(status: number, body: Record<string, unknown>, reference: string): ExchangeApiError {
+  const { currency, offerId, errorCode } = body;
+  const ineligible = status === 422 && errorCode === 'RECEIVING_WALLET_INELIGIBLE';
+  const unverified = status === 503 && errorCode === 'RECEIVING_WALLET_UNVERIFIED';
+  if ((!ineligible && !unverified) || body.status !== String(status)
+      || typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)
+      || (offerId != null && (typeof offerId !== 'string' || !uuid.test(offerId)))) {
+    return new ExchangeApiError(`Matching returned an invalid wallet check. Reference ${reference}`);
+  }
+  const receiver = offerId ? `Offer ${offerId}` : 'The selected customer';
+  const reason = ineligible
+    ? `${receiver} needs an active ${currency} receiving wallet.`
+    : `Matching could not verify the ${currency} receiving wallet for ${receiver.toLowerCase()}.`;
+  return new ReceivingWalletRefusal(`${reason} Matching declined this request. Reference ${reference}`, status, errorCode);
+}
+
+/** Give each attempt a trace separate from its replay key and preserve exact response decimals. */
+async function request(path: string, init: RequestInit) {
+  const requestId = crypto.randomUUID();
+  const header = 'X-Correlation-ID';
   let response: Response;
-  try { response = await fetch(path, init); } catch { throw new ExchangeApiError('The Matching service could not be reached. The request outcome may be unknown.'); }
+  try { response = await fetch(path, { ...init, headers: { ...init.headers, [header]: requestId } }); }
+  catch {
+    console.warn('Matching request did not return a response', { correlationId: requestId });
+    throw new ExchangeApiError(`The Matching service could not be reached. Reference ${requestId}`);
+  }
+  const returnedId = response.headers.get(header);
+  const reference = returnedId && uuid.test(returnedId) ? returnedId : requestId;
   let body: unknown;
   try { body = parseLosslessJson(await response.text()); }
-  catch { throw new ExchangeApiError(response.ok ? 'The Matching service returned an unreadable response. The request outcome may be unknown.' : `Matching service request failed (${response.status}).`, response.ok ? undefined : response.status); }
+  catch { throw new ExchangeApiError(`Matching returned an unreadable response. Reference ${reference}`); }
   if (!response.ok) {
     const error = isObject(body) ? body : {};
-    throw new ExchangeApiError(typeof error.message === 'string' ? error.message : `Matching service request failed (${response.status}).`, response.status,
-      typeof error.errorCode === 'string' ? error.errorCode : typeof error.code === 'string' ? error.code : undefined);
+    const code = typeof error.errorCode === 'string' ? error.errorCode : typeof error.code === 'string' ? error.code : undefined;
+    if (init.method === 'POST' && (response.status === 422 || code?.startsWith('RECEIVING_WALLET_'))) {
+      throw receivingWalletError(response.status, error, reference);
+    }
+    const message = response.status < 500 && typeof error.message === 'string'
+      ? error.message : `Matching service request failed (${response.status}).`;
+    throw new ExchangeApiError(`${message} Reference ${reference}`, response.status, code);
   }
-  return body;
+  return { body, reference };
 }
 /** A confirmation should be replayed with its original key when its outcome is uncertain. */
 export function uncertainExchangeOutcome(error: unknown): boolean {
-  if (error instanceof ExchangeApiError && error.code === 'USER_IDENTITY_NOT_CONFIGURED') return false;
+  if (error instanceof ReceivingWalletRefusal) return false;
   return !(error instanceof ExchangeApiError) || error.status === undefined || error.status >= 500 || [408, 409, 429].includes(error.status);
 }
 /** Validate the user header before a request is sent. */
@@ -71,7 +104,7 @@ export async function quoteExchange(userId: string, input: ExchangeQuoteInput): 
       || !/^\d{1,15}(?:\.\d{1,4})?$/.test(input.sourceAmount) || !/[1-9]/.test(input.sourceAmount)) {
     throw new ExchangeApiError('Select offers and provide a valid amount and currency pair.', 400, 'INVALID_QUOTE');
   }
-  const value = await request('/api/v1/exchanges/quote', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-ID': userId },
+  const { body: value, reference } = await request('/api/v1/exchanges/quote', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-ID': userId },
     body: JSON.stringify({ ...input, sourceCurrency: source, targetCurrency: target }) });
   if (!isObject(value) || typeof value.quoteId !== 'string' || !uuid.test(value.quoteId)
       || value.sourceCurrency !== source || value.targetCurrency !== target
@@ -81,12 +114,12 @@ export async function quoteExchange(userId: string, input: ExchangeQuoteInput): 
       || value.legs.length > input.offerIds.length || !value.legs.every((leg) => isObject(leg)
         && typeof leg.offerId === 'string' && input.offerIds.includes(leg.offerId)
         && isDecimal(leg.rate) && isDecimal(leg.sourceAmount) && isDecimal(leg.targetAmount) && validFee(leg.customerFee, userId))) {
-    throw new ExchangeApiError('The Matching service returned an invalid quote.');
+    throw new ExchangeApiError(`The Matching service returned an invalid quote. Reference ${reference}`);
   }
   return value as unknown as ExchangeQuote;
 }
 /** Validate a quoted exchange and any current outcome before display or replay. A malformed reply stays uncertain. */
-function parseResult(value: unknown, expectedId?: string): ExchangeResult {
+function parseResult({ body: value, reference }: { body: unknown; reference: string }, expectedId?: string): ExchangeResult {
   if (!isObject(value) || typeof value.batchId !== 'string' || !uuid.test(value.batchId) || (expectedId && expectedId !== value.batchId)
       || typeof value.status !== 'string' || typeof value.sourceCurrency !== 'string' || typeof value.targetCurrency !== 'string'
       || !['requestedAmount', 'allocatedAmount', 'remainingAmount'].every((key) => isDecimal(value[key]))
@@ -96,7 +129,7 @@ function parseResult(value: unknown, expectedId?: string): ExchangeResult {
         && typeof leg.creatorUserId === 'string' && uuid.test(leg.creatorUserId) && typeof leg.status === 'string'
         && (leg.transactionId === null || (typeof leg.transactionId === 'string' && uuid.test(leg.transactionId)))
         && isDecimal(leg.matchedAmount) && isDecimal(leg.counterAmount) && isDecimal(leg.rate))) {
-    throw new ExchangeApiError('The Matching service returned an invalid exchange. The request outcome may be unknown.');
+    throw new ExchangeApiError(`The Matching service returned an invalid exchange. Reference ${reference}`);
   }
   return value as unknown as ExchangeResult;
 }
