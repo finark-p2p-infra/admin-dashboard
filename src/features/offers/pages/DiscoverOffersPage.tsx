@@ -10,6 +10,7 @@ import {
   MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField,
   Tooltip, Typography,
 } from '@mui/material';
+import { matchAmountUnits } from '../../../shared/utils/matchAmount';
 import ExchangePanel from '../../exchanges/components/ExchangePanel';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { getCurrencies, listUsers } from '../../users-wallets/api/usersApi';
@@ -22,13 +23,6 @@ interface SearchTerms {
   sourceCurrency: string;
   targetCurrency: string;
   sendAmount: string;
-}
-
-/** Validate the marketplace's positive NUMERIC(19,4) send amount without floating point. */
-function validAmount(value: string): boolean {
-  const match = /^(\d{1,15})(?:\.(\d{1,4}))?$/.exec(value);
-  if (!match) return false;
-  return BigInt(match[1]) * 10000n + BigInt((match[2] ?? '').padEnd(4, '0')) > 0n;
 }
 
 /** Show open-ended offers and format dated offers in the operator's local time. */
@@ -78,13 +72,13 @@ export default function DiscoverOffersPage({ exchangeMode = false }: { exchangeM
     setFieldError('');
   }
 
-  /** Start a fresh live search using the current user, currencies, and source amount. */
+  /** Search only when the customer can fund at least one minimum match. */
   function searchOffers(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!user) { setFieldError('Select the user whose exchange you are searching for.'); return; }
     if (!sourceCurrency || !targetCurrency || sourceCurrency === targetCurrency) { setFieldError('Choose two different currencies.'); return; }
     if (!currencies.data?.includes(sourceCurrency) || !currencies.data?.includes(targetCurrency)) { setFieldError('Choose supported currencies.'); return; }
-    if (!validAmount(sendAmount)) { setFieldError('Enter a positive send amount with up to 15 whole digits and four decimal places.'); return; }
+    if (matchAmountUnits(sendAmount) === null) { setFieldError('Enter at least 0.01 with up to 15 whole digits and four decimal places.'); return; }
     setFieldError('');
     setSelected([]);
     setCursor(null);
@@ -156,7 +150,7 @@ export default function DiscoverOffersPage({ exchangeMode = false }: { exchangeM
             noOptionsText={userSearch.length < 2 ? 'Type at least two characters' : users.isError ? 'Unable to load users' : 'No users found'}
             renderInput={(params) => <TextField {...params} required label="User" error={users.isError} helperText={users.isError ? 'Unable to search users.' : 'Search active users by name or email.'} />} />
           <TextField required label="Amount to send" value={sendAmount} onChange={(event) => { setSendAmount(event.target.value); invalidateSearch(); }}
-            helperText="Amount the selected user wants to send." slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
+            helperText="Minimum send amount is 0.01." slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 2 }}>
             <TextField select required label="Send currency" value={sourceCurrency} onChange={(event) => { setSourceCurrency(event.target.value); invalidateSearch(); }} disabled={currencies.isFetching || currencies.isError}>
               {(currencies.data ?? []).map((currency) => <MenuItem key={currency} value={currency}>{currency}</MenuItem>)}

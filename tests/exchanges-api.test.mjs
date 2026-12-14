@@ -16,6 +16,13 @@ const quote = `{"quoteId":"${id}","sourceCurrency":"CAD","targetCurrency":"NGN",
 const result = `{"batchId":"${id}","status":"PENDING","sourceCurrency":"CAD","targetCurrency":"NGN","requestedAmount":100.0000,"allocatedAmount":0.0000,"remainingAmount":100.0000,"legs":[{"matchId":"${id}","offerId":"${offer}","creatorUserId":"${user}","matchedAmount":70.0000,"counterAmount":10.0000,"rate":1.00000000,"status":"QUEUED","transactionId":null}]}`;
 const input = {offerIds:[offer], sourceCurrency:'CAD', targetCurrency:'NGN', sourceAmount:'100.0000'};
 
+test('a budget below 0.01 is rejected before requesting a quote', async () => {
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response(quote); };
+  await assert.rejects(api.quoteExchange(user, { ...input, sourceAmount: '0.0099' }), { code: 'INVALID_QUOTE' });
+  assert.equal(calls, 0);
+});
+
 test('partial quote retains exact decimals and uses selected user and ordered offers', async () => {
   let sent;
   globalThis.fetch = async (url, init) => { sent = { url, init }; return new Response(quote); };

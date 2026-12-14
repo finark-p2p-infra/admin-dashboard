@@ -1,12 +1,13 @@
-import { test, afterEach } from 'node:test';
+import { test, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import ts from 'typescript';
+import { createServer } from 'vite';
 
-// Exercise the production adapter with service-shaped JSON and exact decimal tokens.
-const source = await readFile(new URL('../src/features/offers/api/offersApi.ts', import.meta.url), 'utf8');
-const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-const api = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
+const loader = await createServer({
+  configFile: false, server: { middlewareMode: true, watch: null, ws: false }, optimizeDeps: { noDiscovery: true },
+});
+after(() => loader.close());
+const api = await loader.ssrLoadModule('/src/features/offers/api/offersApi.ts');
+const { indicativeRate, validateOfferAmounts } = await loader.ssrLoadModule('/src/features/offers/offerAmounts.ts');
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 
@@ -44,18 +45,20 @@ test('offer capacity uses one read-only aggregate and preserves exact settled, p
   } }]);
 });
 
-test('active capacity can be withheld by Offer when the remainder falls below the minimum', async () => {
+test('Offer may withhold the remainder for either currency even without an explicit maker minimum', async () => {
   globalThis.fetch = async () => new Response(capacity.replace('"availableAmount":0.5', '"availableAmount":0'));
-  const data = await api.getOfferCapacity({ ...partialOffer, minMatchAmount: '1.0000' });
-  assert.equal(data.remainingAmount, '0.5000');
-  assert.equal(data.availableAmount, '0');
-  await assert.rejects(api.getOfferCapacity(partialOffer), /snapshot does not match/);
+  for (const terms of [{ minMatchAmount: '1.0000' }, { minMatchAmount: null, rate: '0.01000000' }]) {
+    const data = await api.getOfferCapacity({ ...partialOffer, ...terms });
+    assert.equal(data.remainingAmount, '0.5000');
+    assert.equal(data.availableAmount, '0');
+  }
 });
 
 test('offer capacity rejects inconsistent, unavailable or unsupported results instead of substituting zeros', async () => {
   for (const body of [capacity.replace(matchedOfferId, matchId), capacity.replace('CAD', 'NGN'),
     capacity.replace('PARTIALLY_FILLED', 'CANCELLED'), capacity.replace('.6789', '.6788'),
     capacity.replace('0.5000', '0.4999'), capacity.replace('"availableAmount":0.5', '"availableAmount":1'),
+    capacity.replace('"availableAmount":0.5', '"availableAmount":0.4'),
     capacity.replace('0.0001', '-0.0001'), capacity.replace('0.0001', 'null'), '{}']) {
     globalThis.fetch = async () => new Response(body);
     await assert.rejects(api.getOfferCapacity(partialOffer), /snapshot does not match/);
@@ -142,6 +145,41 @@ test('malformed metadata and unsupported statuses do not appear to be complete o
   await assert.rejects(api.listOffers(), /invalid offer/);
 });
 
+test('new offers require both original amounts and a full match of at least 0.0100 after rate rounding', () => {
+  const terms = { amount: '0.0100', receiveAmount: '0.0100', minimum: '', maximum: '' };
+  assert.deepEqual(validateOfferAmounts(terms), {});
+  for (const field of ['amount', 'receiveAmount', 'minimum', 'maximum']) {
+    assert.match(validateOfferAmounts({ ...terms, [field]: '0.0099' })[field], /at least 0\.01/);
+  }
+  assert.match(validateOfferAmounts({ ...terms, amount: '0.005', receiveAmount: '5' }).amount, /at least 0\.01/);
+  assert.equal(indicativeRate('990000', '0.0100'), '0.00000001');
+  assert.match(validateOfferAmounts({ ...terms, amount: '990000' }).receiveAmount, /converts to less than 0\.01/);
+  assert.match(validateOfferAmounts({ ...terms, amount: '1000000', receiveAmount: '0.0099' }).receiveAmount, /at least 0\.01/);
+  assert.equal(indicativeRate('2000000', '0.0100'), '0.00000001');
+  assert.deepEqual(validateOfferAmounts({ ...terms, amount: '2000000' }), {});
+});
+
+test('the largest permitted leg must reach 0.0100 after HALF_UP conversion', () => {
+  const terms = { amount: '1', receiveAmount: '0.5', minimum: '0.0100', maximum: '0.0198' };
+  assert.match(validateOfferAmounts(terms).maximum, /Increase the maximum/);
+  assert.deepEqual(validateOfferAmounts({ ...terms, maximum: '0.0199' }), {});
+  assert.deepEqual(validateOfferAmounts({ ...terms, maximum: '0.0200' }), {});
+  assert.match(validateOfferAmounts({ ...terms, minimum: '0.0200' }).maximum, /minimum match/);
+  assert.match(validateOfferAmounts({ ...terms, maximum: '1.0001' }).maximum, /Cannot exceed/);
+});
+
+test('a saved offer below the new minimum can still replay its exact original request', async () => {
+  const saved = { ...payload, amount: '0.0050', expectedReceiveAmount: '5', maxMatchAmount: null };
+  let sent;
+  globalThis.fetch = async (_, init) => {
+    sent = init;
+    return new Response(offer.replaceAll('12345678901234.1234', '0.0050'), { status: 201 });
+  };
+  await api.createOffer('00000000-0000-4000-8000-000000000010', 'saved-key', saved);
+  assert.equal(sent.headers['Idempotency-Key'], 'saved-key');
+  assert.deepEqual(JSON.parse(sent.body), saved);
+});
+
 test('offer creation carries the selected user, same key, and exact decimal request body', async () => {
   const requests = [];
   globalThis.fetch = async (url, init) => { requests.push({ url, init }); return new Response(offer.replace('"status"', '"expectedReceiveAmount":500.0001,"status"'), { status: 201 }); };
@@ -214,7 +252,7 @@ test('marketplace discovery uses the customer identity and maker currency direct
 test('marketplace discovery rejects incomplete or invalid input without a request', async () => {
   globalThis.fetch = async () => { throw new Error('must not send'); };
   const valid = { userId: '00000000-0000-4000-8000-000000000010', sourceCurrency: 'NGN', targetCurrency: 'CAD', sendAmount: '1' };
-  for (const fields of [{ userId: '' }, { targetCurrency: 'NGN' }, { sendAmount: '0' }, { sendAmount: '1.00001' }, { size: 101 },
+  for (const fields of [{ userId: '' }, { targetCurrency: 'NGN' }, { sendAmount: '0' }, { sendAmount: '0.0099' }, { sendAmount: '1.00001' }, { size: 101 },
     { cursor: { rate: '1', createdAt: '2026-01-01T12:00:00Z' } }]) {
     await assert.rejects(api.searchMarketplaceOffers({ ...valid, ...fields }), (error) => error.status === 400);
   }

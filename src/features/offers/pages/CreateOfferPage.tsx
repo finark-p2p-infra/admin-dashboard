@@ -13,20 +13,17 @@ import DateTimeField from '../../../shared/components/DateTimeField';
 import { getAvailability, getCurrencies, listUsers } from '../../users-wallets/api/usersApi';
 import type { UserRecord } from '../../users-wallets/types';
 import { createOffer, OfferApiError, uncertainOutcome, type CreateOfferPayload } from '../api/offersApi';
+import { indicativeRate, validateOfferAmounts, type OfferAmounts } from '../offerAmounts';
 
-interface OfferForm {
+interface OfferForm extends OfferAmounts {
   user: UserRecord | null;
   fromCurrency: string;
   toCurrency: string;
-  amount: string;
-  receiveAmount: string;
-  minimum: string;
-  maximum: string;
   autoExpire: boolean;
   expiresAt: string;
 }
 interface PendingOffer { userId: string; userLabel: string; key: string; payload: CreateOfferPayload; uncertain: boolean }
-type FieldErrors = Partial<Record<'user' | 'fromCurrency' | 'toCurrency' | 'amount' | 'receiveAmount' | 'minimum' | 'maximum' | 'expiresAt', string>>;
+type FieldErrors = Partial<Record<keyof OfferAmounts | 'user' | 'fromCurrency' | 'toCurrency' | 'expiresAt', string>>;
 const PENDING_KEY = 'p2p-admin.pending-offer-creation';
 const emptyValues: OfferForm = { user: null, fromCurrency: '', toCurrency: '', amount: '', receiveAmount: '', minimum: '', maximum: '', autoExpire: false, expiresAt: '' };
 
@@ -55,49 +52,17 @@ function readPendingOffer(): { pending: PendingOffer | null; unavailable: boolea
   } catch { return { pending: null, unavailable: true }; }
 }
 
-/** Convert a positive four-place amount to exact integer units, rejecting database overflow. */
-function units(value: string): bigint | null {
-  const match = /^(\d{1,15})(?:\.(\d{1,4}))?$/.exec(value);
-  if (!match) return null;
-  const result = BigInt(match[1]) * 10000n + BigInt((match[2] || '').padEnd(4, '0'));
-  return result > 0n ? result : null;
-}
-
-/** Validate the V2 offer fields without converting monetary values to floating point. */
+/** Validate new offer terms, owner, currencies and expiry before review and confirmation. */
 function validate(values: OfferForm): FieldErrors {
-  const errors: FieldErrors = {};
-  const amount = units(values.amount);
+  const errors: FieldErrors = validateOfferAmounts(values);
   if (!values.user) errors.user = 'Select a user.';
   if (!values.fromCurrency) errors.fromCurrency = 'Select a wallet currency.';
   if (!values.toCurrency || values.fromCurrency === values.toCurrency) errors.toCurrency = 'Choose a different receiving currency.';
-  if (amount === null) errors.amount = 'Enter a positive amount with up to 15 whole digits and four decimal places.';
-  if (units(values.receiveAmount) === null) errors.receiveAmount = 'Enter a positive amount with up to 15 whole digits and four decimal places.';
-  const receive = units(values.receiveAmount);
-  if (amount !== null && receive !== null) {
-    const rate = (receive * 100000000n * 2n + amount) / (amount * 2n);
-    // A rounded zero or an overflow cannot be stored as a usable NUMERIC(19,8) rate.
-    if (rate === 0n || rate >= 10000000000000000000n) errors.receiveAmount = 'These amounts produce a rate outside the supported range.';
-  }
-  for (const field of ['minimum', 'maximum'] as const) {
-    if (!values[field]) continue;
-    const bound = units(values[field]);
-    if (bound === null || bound < 100n) errors[field] = 'Enter at least 0.01 with up to four decimal places.';
-    else if (amount !== null && bound > amount) errors[field] = 'Cannot exceed the amount sent.';
-  }
-  if (values.minimum && values.maximum && !errors.minimum && !errors.maximum && units(values.minimum)! > units(values.maximum)!) errors.maximum = 'Must be at least the minimum match amount.';
   if (values.autoExpire) {
     const expiry = Date.parse(values.expiresAt);
     if (!Number.isFinite(expiry) || expiry <= Date.now()) errors.expiresAt = 'Choose a future date and time.';
   }
   return errors;
-}
-
-/** Show the service's eight-place HALF_UP rate calculation using exact integer arithmetic. */
-function indicativeRate(send: string, receive: string): string {
-  const a = units(send); const b = units(receive);
-  if (!a || !b) return '—';
-  const scaled = (b * 100000000n * 2n + a) / (a * 2n);
-  return `${scaled / 100000000n}.${String(scaled % 100000000n).padStart(8, '0')}`;
 }
 
 /** Create an offer for a selected user and retain the exact request across uncertain outcomes. */
@@ -266,7 +231,7 @@ export default function CreateOfferPage() {
               loading={searchPending || users.isFetching} disabled={Boolean(pending) || busy} noOptionsText={search.length < 2 ? 'Type at least two characters' : users.isError ? 'Unable to load users' : 'No users found'}
               renderInput={(params) => <TextField {...params} required label="User" error={Boolean(errors.user || users.isError)} helperText={errors.user || (users.isError ? 'Unable to search users. Try again.' : 'Search by name or email; up to 20 results are shown.')} />} />
           </Card>
-          <Card variant="outlined" sx={{ p: { xs: 2.5, md: 3 } }}><Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: 2.5 }}><SwapHorizRoundedIcon color="primary" /><Box><Typography component="h2" variant="h6">Exchange details</Typography><Typography variant="body2" color="text.secondary">Amounts are before fees.</Typography></Box></Stack>
+          <Card variant="outlined" sx={{ p: { xs: 2.5, md: 3 } }}><Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: 2.5 }}><SwapHorizRoundedIcon color="primary" /><Box><Typography component="h2" variant="h6">Exchange details</Typography><Typography variant="body2" color="text.secondary">Each match must be at least 0.01 in both currencies before fees.</Typography></Box></Stack>
             {availability.isError && <Alert severity="error" sx={{ mb: 2 }} action={<Button size="small" onClick={() => void availability.refetch()}>Retry</Button>}>Unable to load the user’s wallets.</Alert>}
             {currencies.isError && <Alert severity="error" sx={{ mb: 2 }} action={<Button size="small" onClick={() => void currencies.refetch()}>Retry</Button>}>Unable to load supported currencies.</Alert>}
             {values.user && availability.data && activeWallets.length < 2 && <Alert severity="info" sx={{ mb: 2 }}>The user needs active wallets for both currencies to settle an exchange. <Button size="small" component={RouterLink} to={`/users-wallets/${values.user.id}`}>View user wallets</Button></Alert>}

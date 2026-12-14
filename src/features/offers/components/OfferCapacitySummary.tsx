@@ -4,7 +4,7 @@ import { Alert, Box, Button, Link, Stack, Typography } from '@mui/material';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { getOfferCapacity, isPositiveDecimal, type Offer } from '../api/offersApi';
 
-/** Keep the offer detail and history dialog on the same authoritative, read-only capacity snapshot. */
+/** Show the recorded capacity, including any unclaimed funds that no longer support a match. */
 export default function OfferCapacitySummary({ offer }: { offer: Offer }) {
   const client = useQueryClient();
   const capacity = useQuery({
@@ -50,7 +50,7 @@ export default function OfferCapacitySummary({ offer }: { offer: Offer }) {
         </Box>)}
       </Box>
       {belowMinimum && <Typography variant="body2" color="text.secondary">
-        The unclaimed amount is below this offer’s minimum match.
+        The unclaimed amount cannot meet the minimum in both currencies. It stays reserved. After cancellation or expiry, check Fund recovery.
       </Typography>}
       {isPositiveDecimal(data.pendingAmount) && <Typography variant="body2" color="text.secondary">
         Pending claims have no completed match yet. This amount is unavailable for new matches. {reviewLink}

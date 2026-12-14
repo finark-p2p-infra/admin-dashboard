@@ -67,12 +67,13 @@ test('a partially claimed offer displays settled, held and restored amounts inde
   assert.match(html, /Available to match<\/dt><dd[^>]*>4\.0000 CAD/);
 });
 
-test('a remainder blocked by the minimum stays visible without offering it for another match', async () => {
-  const html = await renderOffers({ ...fullyClaimed, status: 'PARTIALLY_FILLED', claimedAmount: '8.0000',
-    settledAmount: '8.0000', pendingAmount: '0.0000', remainingAmount: '2.0000', availableAmount: '0.0000' });
-  assert.match(html, /Unclaimed<\/dt><dd[^>]*>2\.0000 CAD/);
+test('a remainder blocked by either minimum stays visible without offering it for another match', async () => {
+  const html = await renderOffers({ ...fullyClaimed, status: 'PARTIALLY_FILLED', claimedAmount: '9.9901',
+    settledAmount: '9.9901', pendingAmount: '0.0000', remainingAmount: '0.0099', availableAmount: '0.0000' });
+  assert.match(html, /Unclaimed<\/dt><dd[^>]*>0\.0099 CAD/);
   assert.match(html, /Available to match<\/dt><dd[^>]*>0\.0000 CAD/);
-  assert.match(html, /below this offer’s minimum match/);
+  assert.match(html, /cannot meet the minimum in both currencies/);
+  assert.match(html, /stays reserved.*Fund recovery/);
 });
 
 test('a fully settled offer does not suggest unresolved claims', async () => {

@@ -1,3 +1,5 @@
+import { matchAmountUnits } from '../../../shared/utils/matchAmount';
+
 export type OfferStatus = 'OPEN' | 'PARTIALLY_FILLED' | 'FULLY_FILLED' | 'EXPIRED' | 'CANCELLED';
 
 /** Decimal values are retained as strings to avoid losing financial precision in JavaScript. */
@@ -191,17 +193,15 @@ function isOfferExpiry(value: unknown): value is string | null {
   return value === null || isOffsetTimestamp(value);
 }
 
-/** Fetch one live page for a customer's send budget and retain its exact continuation cursor. */
+/** Fetch one live page for a budget of at least 0.01 and retain its exact continuation cursor. */
 export async function searchMarketplaceOffers(search: MarketplaceSearch): Promise<MarketplacePage> {
   const source = search.sourceCurrency.toUpperCase();
   const target = search.targetCurrency.toUpperCase();
   const size = search.size ?? 20;
-  const amountParts = typeof search.sendAmount === 'string' ? /^(\d{1,15})(?:\.(\d{1,4}))?$/.exec(search.sendAmount) : null;
-  const amountUnits = amountParts ? BigInt(amountParts[1]) * 10000n + BigInt((amountParts[2] || '').padEnd(4, '0')) : 0n;
   if (!uuidPattern.test(search.userId) || !/^[A-Z]{3}$/.test(source) || !/^[A-Z]{3}$/.test(target) || source === target
-      || !amountParts || amountUnits <= 0n || !Number.isInteger(size) || size < 1 || size > 100
+      || matchAmountUnits(search.sendAmount) === null || !Number.isInteger(size) || size < 1 || size > 100
       || (search.allowPartial !== undefined && typeof search.allowPartial !== 'boolean')) {
-    throw new OfferApiError('Choose a user, different currencies, and a positive send amount with up to four decimal places.', 400, 'INVALID_MARKETPLACE_SEARCH');
+    throw new OfferApiError('Choose a user, different currencies, and a send amount of at least 0.01 with up to four decimal places.', 400, 'INVALID_MARKETPLACE_SEARCH');
   }
   const cursor = search.cursor;
   if (cursor && (!isPositiveDecimal(cursor.rate) || !isOffsetTimestamp(cursor.createdAt)
@@ -327,7 +327,7 @@ function sameAmount(actual: string, expected: string): boolean {
   return whole === otherWhole && fraction.replace(/0+$/, '') === otherFraction.replace(/0+$/, '');
 }
 
-/** Reject stale or unrelated summaries and preserve Matching's authoritative amounts without deriving totals. */
+/** Reject stale or unrelated summaries. Offer may withhold the full remainder based on either currency. */
 export async function getOfferCapacity(offer: Offer): Promise<OfferCapacity> {
   const data = await readOfferMatchingData(offer.offerId) as OfferCapacity | null;
   const active = offer.status === 'OPEN' || offer.status === 'PARTIALLY_FILLED';
@@ -336,10 +336,7 @@ export async function getOfferCapacity(offer: Offer): Promise<OfferCapacity> {
       || ![data.claimedAmount, data.settledAmount, data.pendingAmount, data.remainingAmount, data.availableAmount]
         .every(isNonnegativeDecimal)
       || !sameAmount(data.claimedAmount, offer.filledAmount) || !sameAmount(data.remainingAmount, offer.remainingAmount)
-      // Offer may withhold the entire active remainder when it falls below the minimum match.
-      || (active ? !sameAmount(data.availableAmount, data.remainingAmount)
-        && !(isPositiveDecimal(offer.minMatchAmount) && !isPositiveDecimal(data.availableAmount))
-        : isPositiveDecimal(data.availableAmount))) {
+      || (isPositiveDecimal(data.availableAmount) && (!active || !sameAmount(data.availableAmount, data.remainingAmount)))) {
     throw new OfferApiError('The capacity snapshot does not match this offer. Refresh the offer.');
   }
   return data;

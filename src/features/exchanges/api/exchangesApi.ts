@@ -1,3 +1,4 @@
+import { matchAmountUnits } from '../../../shared/utils/matchAmount';
 import { parseLosslessJson } from '../../fees/api/feesApi';
 import { isDecimal, isObject, uuid, validExchangeOutcome, validRecovery, type ExchangeOutcome, type RecoveryOutcome } from './exchangeOutcome';
 
@@ -94,15 +95,15 @@ function validFee(value: unknown, userId: string): value is CustomerFee {
     && (value.feeConfigVersion === null || (typeof value.feeConfigVersion === 'string' && /^\d+$/.test(value.feeConfigVersion)))
     && isDecimal(value.totalSendDebitAmount) && isDecimal(value.netReceiveAmount);
 }
-/** Request an expiring, non-reserving quote for the selected user's ordered offers. */
+/** Request an expiring, non-reserving quote after validating the minimum budget and ordered selection. */
 export async function quoteExchange(userId: string, input: ExchangeQuoteInput): Promise<ExchangeQuote> {
   validUser(userId);
   const source = input.sourceCurrency.toUpperCase(), target = input.targetCurrency.toUpperCase();
   if (!Array.isArray(input.offerIds) || input.offerIds.length < 1 || input.offerIds.length > 20
       || input.offerIds.some((id) => !uuid.test(id)) || new Set(input.offerIds).size !== input.offerIds.length
       || !/^[A-Z]{3}$/.test(source) || !/^[A-Z]{3}$/.test(target) || source === target
-      || !/^\d{1,15}(?:\.\d{1,4})?$/.test(input.sourceAmount) || !/[1-9]/.test(input.sourceAmount)) {
-    throw new ExchangeApiError('Select offers and provide a valid amount and currency pair.', 400, 'INVALID_QUOTE');
+      || matchAmountUnits(input.sourceAmount) === null) {
+    throw new ExchangeApiError('Select offers and provide at least 0.01 with a valid currency pair.', 400, 'INVALID_QUOTE');
   }
   const { body: value, reference } = await request('/api/v1/exchanges/quote', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-ID': userId },
     body: JSON.stringify({ ...input, sourceCurrency: source, targetCurrency: target }) });
