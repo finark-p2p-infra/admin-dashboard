@@ -1,5 +1,6 @@
 import { test, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { assertSameCommand } from './load-api.mjs';
 import { createServer } from 'vite';
 
 const loader = await createServer({
@@ -41,7 +42,7 @@ test('offer capacity uses one read-only aggregate and preserves exact settled, p
     pendingAmount: '0.0001', remainingAmount: '0.5000', availableAmount: '0.5',
   });
   assert.deepEqual(calls, [{ url: `/internal/admin/exchanges/offers/${matchedOfferId}/capacity`, init: {
-    method: 'GET', credentials: 'same-origin', redirect: 'error', cache: 'no-store', headers: { Accept: 'application/json' },
+    method: 'GET', credentials: 'same-origin', redirect: 'error', cache: 'no-store', headers: { Accept: 'application/json', 'X-Correlation-ID': calls[0].init.headers['X-Correlation-ID'] },
   } }]);
 });
 
@@ -65,7 +66,12 @@ test('offer capacity rejects inconsistent, unavailable or unsupported results in
   }
   for (const status of [202, 403, 404, 409, 503]) {
     globalThis.fetch = async () => new Response('upstream diagnostic', { status });
-    await assert.rejects(api.getOfferCapacity(partialOffer), { message: 'Could not load the offer capacity from Matching.', status });
+    await assert.rejects(api.getOfferCapacity(partialOffer), error => {
+      assert.equal(error.status, status);
+      assert.match(error.message, /Reference [a-f0-9-]{36}$/);
+      assert.doesNotMatch(error.message, /upstream diagnostic/);
+      return true;
+    });
   }
   let called = false;
   globalThis.fetch = async () => { called = true; };
@@ -122,7 +128,7 @@ test('offer match history distinguishes empty pages from unavailable or invalid 
   globalThis.fetch = async () => matchHistoryResponse('', empty.replace('"page":0', '"page":1'));
   await assert.rejects(api.listOfferMatches(matchedOfferId), /invalid match history pagination/);
   globalThis.fetch = async () => new Response('upstream diagnostic', { status: 503 });
-  await assert.rejects(api.listOfferMatches(matchedOfferId), { message: 'Could not load the offer match history from Matching.', status: 503 });
+  await assert.rejects(api.listOfferMatches(matchedOfferId), { message: /^Matching request failed .*Reference [a-f0-9-]{36}$/, status: 503 });
 });
 
 test('offer listing uses admin filters and preserves decimal precision', async () => {
@@ -185,7 +191,7 @@ test('offer creation carries the selected user, same key, and exact decimal requ
   globalThis.fetch = async (url, init) => { requests.push({ url, init }); return new Response(offer.replace('"status"', '"expectedReceiveAmount":500.0001,"status"'), { status: 201 }); };
   const result = await api.createOffer('00000000-0000-4000-8000-000000000010', 'original-key', payload);
   await api.createOffer('00000000-0000-4000-8000-000000000010', 'original-key', payload);
-  assert.deepEqual(requests[0], requests[1]);
+  assertSameCommand(requests[0], requests[1]);
   assert.equal(requests[0].url, '/api/v2/offers');
   assert.equal(requests[0].init.headers['X-User-ID'], '00000000-0000-4000-8000-000000000010');
   assert.equal(requests[0].init.headers['Idempotency-Key'], 'original-key');
@@ -293,7 +299,7 @@ test('open-ended creation sends the original key without a timestamp', async () 
   const userId = '00000000-0000-4000-8000-000000000010';
   assert.equal((await api.createOffer(userId, 'open-ended-key', original)).expiresAt, null);
   await api.createOffer(userId, 'open-ended-key', original);
-  assert.deepEqual(requests[0], requests[1]);
+  assertSameCommand(requests[0], requests[1]);
   assert.deepEqual(JSON.parse(requests[0].init.body), original);
 
   for (const invalid of [{ ...original, expiresAt }, { ...terms, autoExpire: true }, { ...payload, expiresAt: 'invalid' }]) {
@@ -433,4 +439,21 @@ test('recovery failures report the accepted reference or the original reference 
   };
   await assert.rejects(api.getOfferRecovery(recoveryOffer, recoveryId), (error) =>
     !api.recoveryStartRejected(error) && api.uncertainOutcome(error) && error.correlationId === sentReference);
+});
+
+test('an echoed private key is never a recovery failure reference', async () => {
+  globalThis.fetch = async () => recoveryResponse('FAILED', '34', null, 200, recoveryKey);
+  await assert.rejects(api.startOfferRecovery(recoveryOffer, recoveryKey), error => {
+    assert.ok(api.uncertainOutcome(error));
+    assert.ok(!error.message.includes(recoveryKey));
+    assert.equal(error.correlationId, reference);
+    return true;
+  });
+});
+
+test('routing and server failures cannot impersonate a local identity refusal', async () => {
+  for (const status of [404, 500]) {
+    globalThis.fetch = async () => Response.json({ code: 'ADMIN_IDENTITY_NOT_CONFIGURED' }, { status });
+    await assert.rejects(api.cancelOffer(matchedOfferId, 'key', 'reviewed'), api.uncertainOutcome);
+  }
 });

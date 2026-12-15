@@ -109,7 +109,7 @@ function DepositReview({ initialStatus, initialDeposit }: { initialStatus: strin
       setSelected(value.depositId); setResult(outcome);
     } catch (error) {
       if (value.action === 'check-credit') {
-        setError('The credit check could not be confirmed. Refresh the deposit and check again if credit is still pending.');
+        setError(message(error) + ' Refresh the deposit and check again if credit is still pending.');
       } else if (isDefinitiveFirstRejection(error, Boolean(attempt))) {
         localStorage.removeItem(STORAGE_KEY); setAttempt(null); setError(message(error));
       } else setError(`${message(error)} The outcome is uncertain. Review the latest deposit status.`);
@@ -161,7 +161,9 @@ function DepositReview({ initialStatus, initialDeposit }: { initialStatus: strin
   }
   const actionFeedback = (attempt || error || result || recovery || busy) && <Stack spacing={1}>
     {busy && recovering.current && <Alert severity="info">Checking the original credit with Wallet…</Alert>}
-    {attempt && <Alert severity="warning">The {attempt.action === 'approve' ? 'approval' : 'rejection'} for {attempt.depositId} needs attention.
+    {attempt && <Alert severity="warning" sx={{ overflowWrap: 'anywhere' }}>
+      {error && <Typography>{error}</Typography>}
+      The {attempt.action === 'approve' ? 'approval' : 'rejection'} for {attempt.depositId} needs attention.
       {canAcknowledge ? ' Acknowledge the updated status to continue.' : ' Check the deposit status before resubmitting.'}
       <Stack direction="row" gap={0.5} flexWrap="wrap" sx={{ mt: 0.5 }}>
         <Button disabled={busy} onClick={() => { setReference(attempt.depositId); openDeposit(attempt.depositId); }}>Check deposit status</Button>
@@ -170,7 +172,7 @@ function DepositReview({ initialStatus, initialDeposit }: { initialStatus: strin
         {canAcknowledge && <Button disabled={busy} onClick={acknowledgeCurrentState}>Acknowledge current state</Button>}
       </Stack>
     </Alert>}
-    {error && <Alert severity="error" sx={{ overflowWrap: 'anywhere' }}>{error}</Alert>}
+    {error && !attempt && <Alert severity="error" sx={{ overflowWrap: 'anywhere' }}>{error}</Alert>}
     {recovery && recovery.depositId === selected && (recovery.outcome === 'COMPLETED' || item?.status !== 'COMPLETED') &&
       <Alert severity={recoveryOutcomes[recovery.outcome].severity} sx={{ overflowWrap: 'anywhere' }}>
         {recoveryOutcomes[recovery.outcome].text} Reference {recovery.correlationId}

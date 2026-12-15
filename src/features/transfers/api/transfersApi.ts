@@ -1,3 +1,4 @@
+import { apiRequest } from '../../../shared/http/apiErrors';
 import { parseLosslessJson } from '../../fees/api/feesApi';
 
 export const transferStatuses = ['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED'] as const;
@@ -35,22 +36,9 @@ function transfer(value: unknown): value is AdminTransfer {
     && ['refunded', 'refundPending', 'retryEligible', 'refundEligible'].every(key => typeof value[key] === 'boolean')
     && ['createdAt', 'updatedAt'].every(key => typeof value[key] === 'string' && Number.isFinite(Date.parse(value[key] as string)));
 }
-/** Read service JSON without rounding values; uncertain write outcomes require a fresh lookup. */
-async function request(path: string, method = 'GET', reason?: string): Promise<unknown> {
-  let response: Response;
-  try {
-    response = await fetch(path, method === 'GET' ? undefined : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) });
-  } catch { throw new Error(method === 'POST' ? 'The action outcome is unknown. Refresh the transfer before taking further action.' : 'Unable to reach the Transfer service.'); }
-  if (response.status === 204) return null;
-  let result: unknown;
-  try { result = parseLosslessJson(await response.text()); }
-  catch { throw new Error(method === 'POST' ? 'The action outcome is unknown. Refresh the transfer before taking further action.' : `Transfer service returned an unreadable response (${response.status}).`); }
-  if (!response.ok) {
-    const description = object(result) && typeof result.message === 'string' ? result.message : `Transfer service request failed (${response.status}).`;
-    if (method === 'POST' && (response.status >= 500 || response.status === 408 || response.status === 429)) throw new Error(`${description} The outcome may be unknown. Refresh the transfer before taking further action.`);
-    throw new Error(description);
-  }
-  return result;
+/** Load exact transfer values and route errors through the shared operator guidance. */
+async function request(path: string): Promise<unknown> {
+  return (await apiRequest(path, { service: 'Transfer', parse: parseLosslessJson })).body;
 }
 /** Reject unsupported filters before searching the paginated admin operations list. */
 export async function searchTransfers(filters: TransferFilters): Promise<TransferPage> {
@@ -75,5 +63,12 @@ export async function getTransfer(id: string): Promise<AdminTransfer> {
 /** Send one operator action; callers must refresh status before any repeat action. */
 export async function actOnTransfer(id: string, action: 'retry' | 'refund', reason: string): Promise<void> {
   if (!uuid.test(id) || !reason.trim() || reason.length > 500) throw new Error('Enter a valid transfer ID and reason of up to 500 characters.');
-  await request(`/api/v1/admin/transfers/${id}/${action}`, 'POST', reason.trim());
+  const uncertain = 'The outcome may be unknown. Refresh the transfer before taking further action.';
+  const { body, correlationId } = await apiRequest(`/api/v1/admin/transfers/${id}/${action}`, {
+    service: 'Transfer', parse: parseLosslessJson, expectedStatus: action === 'refund' ? 204 : 200, uncertain,
+    init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: reason.trim() }) },
+  });
+  if (action === 'retry' && (!object(body) || body.transferId !== id || !isTransferStatus(body.status))) {
+    throw new Error(uncertain + ' Reference ' + correlationId);
+  }
 }

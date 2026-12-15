@@ -133,7 +133,7 @@ export default function DiscoverOffersPage({ exchangeMode = false }: { exchangeM
         <Typography component="h2" variant="h6">Exchange search</Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2.5 }}>Select an active user and enter the amount they want to send.</Typography>
         {fieldError && <Alert severity="error" sx={{ mb: 2 }}>{fieldError}</Alert>}
-        {currencies.isError && <Alert severity="error" sx={{ mb: 2 }} action={<Button size="small" onClick={() => void currencies.refetch()}>Retry</Button>}>Unable to load supported currencies.</Alert>}
+        {currencies.isError && <Alert severity="error" sx={{ mb: 2 }} action={<Button size="small" onClick={() => void currencies.refetch()}>Retry</Button>}>{currencies.error.message}</Alert>}
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3, minmax(0, 1fr))' }, gap: 2 }}>
           <Autocomplete options={searchPending ? [] : users.data?.content ?? []} value={user} inputValue={userInput}
             filterOptions={(options) => options} loading={searchPending || users.isFetching}
@@ -148,7 +148,7 @@ export default function DiscoverOffersPage({ exchangeMode = false }: { exchangeM
             }}
             onChange={(_, next) => { setUser(next); setUserInput(next ? `${next.name} · ${next.email}` : ''); invalidateSearch(); }}
             noOptionsText={userSearch.length < 2 ? 'Type at least two characters' : users.isError ? 'Unable to load users' : 'No users found'}
-            renderInput={(params) => <TextField {...params} required label="User" error={users.isError} helperText={users.isError ? 'Unable to search users.' : 'Search active users by name or email.'} />} />
+            renderInput={(params) => <TextField {...params} required label="User" error={users.isError} helperText={users.isError ? users.error.message : 'Search active users by name or email.'} />} />
           <TextField required label="Amount to send" value={sendAmount} onChange={(event) => { setSendAmount(event.target.value); invalidateSearch(); }}
             helperText="Minimum send amount is 0.01." slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 2 }}>

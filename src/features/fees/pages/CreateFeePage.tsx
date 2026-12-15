@@ -9,7 +9,7 @@ import {
   Alert, Box, Button, Card, Chip, CircularProgress, Divider, FormControl, FormControlLabel, FormLabel,
   MenuItem, Radio, RadioGroup, Stack, Step, StepLabel, Stepper, TextField, Typography,
 } from '@mui/material';
-import { createFeeConfig, uncertainFeeWrite } from '../api/feesApi';
+import { createFeeConfig, FeeApiError, uncertainFeeWrite } from '../api/feesApi';
 import type { NewFeeConfiguration } from '../api/feesApi';
 import DateTimeField from '../../../shared/components/DateTimeField';
 
@@ -169,6 +169,7 @@ export default function CreateFeePage() {
     } catch (cause) {
       if (uncertainFeeWrite(cause)) {
         if (mountedRef.current) {
+          setSaveError(cause instanceof FeeApiError ? cause.message : '');
           setPending(JSON.stringify(input));
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }
@@ -217,14 +218,14 @@ export default function CreateFeePage() {
       <Typography component="h1" variant="h4" sx={{ mb: 0.75 }}>Create fee configuration</Typography>
       <Typography color="text.secondary" sx={{ mb: 2 }}>Set up a fee rule and review it before saving a draft.</Typography>
       {pending && <Alert severity="warning" sx={{ mb: 3 }}>
-        The previous fee creation result is unknown. Check the fee configurations for the intended rule before creating another.
+        {saveError || 'The previous fee creation result is unknown.'} Check the fee configurations for the intended rule before creating another.
         <Typography variant="body2" sx={{ mt: 0.5, overflowWrap: 'anywhere' }}>{describePending(pending)}</Typography>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ mt: 1 }}>
           <Button component={RouterLink} to="/fees" size="small">Check fee configurations</Button>
           <Button size="small" onClick={acknowledgePending}>I checked the configurations</Button>
         </Stack>
       </Alert>}
-      {saveError && (pending || step !== 2) && <Alert severity="error" sx={{ mb: 3 }}>{saveError}</Alert>}
+      {saveError && !pending && step !== 2 && <Alert severity="error" sx={{ mb: 3 }}>{saveError}</Alert>}
 
       <Stepper activeStep={step} alternativeLabel sx={{ mb: 3, maxWidth: 800, mx: 'auto', '& .MuiStepLabel-label': { fontSize: { xs: 12, sm: 14 } } }}>
         {steps.map((label) => <Step key={label}><StepLabel>{label}</StepLabel></Step>)}

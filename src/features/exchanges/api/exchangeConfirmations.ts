@@ -1,4 +1,4 @@
-import { confirmExchange, ReceivingWalletRefusal, uncertainExchangeOutcome, UnusedQuoteExpiry, type ExchangeResult } from './exchangesApi';
+import { confirmExchange, ExchangeApiError, ReceivingWalletRefusal, UnusedQuoteExpiry, type ExchangeResult } from './exchangesApi';
 
 const legacyKey = 'p2p-exchange-confirmation-v1';
 const keyPrefix = 'p2p-exchange-confirmation-v2:';
@@ -76,26 +76,27 @@ function clearConfirmation(confirmation: SavedConfirmation, decision: 'refused' 
   return matches.length > 0;
 }
 
-/** Preserve uncertain replays unless Matching proves the original quote expired unused. */
+/** Only retire a proven refusal after checking the saved identity. A refused replay cannot disprove prior acceptance. */
 async function executeConfirmation(confirmation: SavedConfirmation, replay: boolean): Promise<ConfirmationOutcome> {
   let result: ExchangeResult;
   try {
-    result = await confirmExchange(confirmation.userId, confirmation.key, confirmation.quoteId);
+    result = await confirmExchange(confirmation.userId, confirmation.key, confirmation.quoteId, confirmation.batchId);
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unable to confirm exchange.';
-    const expired = error instanceof UnusedQuoteExpiry;
-    if ((replay && !expired) || uncertainExchangeOutcome(error)) {
+    if (!(error instanceof UnusedQuoteExpiry || error instanceof ReceivingWalletRefusal)) {
+      const message = error instanceof ExchangeApiError ? error.message : 'Unable to confirm exchange.';
       return { kind: 'uncertain', message: `Confirmation outcome unknown. ${message}`, quoteId: confirmation.quoteId };
     }
     let cleared = false;
-    try { cleared = clearConfirmation(confirmation, expired ? 'expired' : 'refused'); } catch { /* Keep unresolved evidence. */ }
-    if (!cleared) {
-      const reference = expired ? ` Reference ${error.reference}` : '';
-      return { kind: 'uncertain', quoteId: confirmation.quoteId,
-        message: `Confirmation outcome unknown. Check the latest result for quote ${confirmation.quoteId}.${reference}` };
+    if (!replay || error instanceof UnusedQuoteExpiry) {
+      try { cleared = clearConfirmation(confirmation, error instanceof UnusedQuoteExpiry ? 'expired' : 'refused'); }
+      catch { /* Keep unresolved evidence. */ }
     }
-    if (error instanceof ReceivingWalletRefusal) return { kind: 'rejected', message, retryKey: confirmation.key };
-    return { kind: 'rejected', message };
+    if (!cleared) {
+      return { kind: 'uncertain', quoteId: confirmation.quoteId,
+        message: `Confirmation outcome unknown. Reference ${error.reference}` };
+    }
+    if (error instanceof ReceivingWalletRefusal) return { kind: 'rejected', message: error.message, retryKey: confirmation.key };
+    return { kind: 'rejected', message: error.message };
   }
   try {
     if (finalStatuses.has(result.status)) clearConfirmation(confirmation, 'finished');

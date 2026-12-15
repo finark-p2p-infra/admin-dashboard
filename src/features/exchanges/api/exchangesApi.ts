@@ -1,3 +1,4 @@
+import { parseErrorBody, safeMessage, safeReference, uniqueFields } from '../../../shared/http/apiErrors';
 import { matchAmountUnits } from '../../../shared/utils/matchAmount';
 import { parseLosslessJson } from '../../fees/api/feesApi';
 import { isDecimal, isObject, uuid, validExchangeOutcome, validRecovery, type ExchangeOutcome, type RecoveryOutcome } from './exchangeOutcome';
@@ -30,7 +31,12 @@ export class ExchangeApiError extends Error {
 }
 
 /** Matching explicitly declined this attempt before accepting an exchange. */
-export class ReceivingWalletRefusal extends ExchangeApiError {}
+export class ReceivingWalletRefusal extends ExchangeApiError {
+  /** Keep the trace separate so that a refused replay never implies the original request failed. */
+  constructor(reason: string, status: number, code: string, public reference: string) {
+    super(`${reason} Matching declined this request. Reference ${reference}`, status, code);
+  }
+}
 
 /** Matching checked the original key and confirmed the expired quote was never accepted. */
 export class UnusedQuoteExpiry extends ExchangeApiError {
@@ -40,33 +46,38 @@ export class UnusedQuoteExpiry extends ExchangeApiError {
   }
 }
 
-/** Reject mismatched metadata, batch evidence and alternate codes without relying on the message or the clock. */
+/** Reject alternate codes, batch evidence and malformed metadata before trusting a Matching refusal. */
+function matchesRefusal(status: number, body: Record<string, unknown>, context: string[]): boolean {
+  const fields = ['timestamp', 'error', 'message', 'errorCode', ...context];
+  return body.status === status && Object.entries(body).every(([field, value]) =>
+    field === 'status' || (fields.includes(field) && (typeof value === 'string' || (field === 'offerId' && value === null))));
+}
+
+/** Only an explicit unused expiry for this quote can resolve a previously uncertain confirmation. */
 function isUnusedExpiry(status: number, body: Record<string, unknown>, quoteId: string): boolean {
-  const fields = ['timestamp', 'status', 'error', 'errorCode', 'message', 'quoteId'];
-  return status === 409 && body.status === '409' && body.errorCode === 'QUOTE_EXPIRED_UNUSED'
-    && typeof body.quoteId === 'string' && body.quoteId.toLowerCase() === quoteId.toLowerCase()
-    && Object.entries(body).every(([field, value]) => fields.includes(field) && typeof value === 'string');
+  return status === 409 && body.errorCode === 'QUOTE_EXPIRED_UNUSED' && matchesRefusal(status, body, ['quoteId'])
+    && typeof body.quoteId === 'string' && body.quoteId.toLowerCase() === quoteId.toLowerCase();
 }
 
 /** Only Matching's complete, consistent refusal can rule out acceptance. Never display provider details. */
-function receivingWalletError(status: number, body: Record<string, unknown>, reference: string): ExchangeApiError {
+function receivingWalletError(status: number, body: Record<string, unknown>, reference: string, retryKey?: string): ExchangeApiError {
   const { currency, offerId, errorCode } = body;
   const ineligible = status === 422 && errorCode === 'RECEIVING_WALLET_INELIGIBLE';
   const unverified = status === 503 && errorCode === 'RECEIVING_WALLET_UNVERIFIED';
-  if ((!ineligible && !unverified) || body.status !== String(status)
+  if ((!ineligible && !unverified) || !matchesRefusal(status, body, ['currency', 'offerId'])
       || typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)
-      || (offerId != null && (typeof offerId !== 'string' || !uuid.test(offerId)))) {
+      || (offerId != null && (typeof offerId !== 'string' || !uuid.test(offerId) || offerId.toLowerCase() === retryKey?.toLowerCase()))) {
     return new ExchangeApiError(`Matching returned an invalid wallet check. Reference ${reference}`);
   }
   const receiver = offerId ? `Offer ${offerId}` : 'The selected customer';
   const reason = ineligible
     ? `${receiver} needs an active ${currency} receiving wallet.`
     : `Matching could not verify the ${currency} receiving wallet for ${receiver.toLowerCase()}.`;
-  return new ReceivingWalletRefusal(`${reason} Matching declined this request. Reference ${reference}`, status, errorCode);
+  return new ReceivingWalletRefusal(reason, status, errorCode, reference);
 }
 
 /** Give each attempt a trace and preserve exact decimals. Only a confirmation can prove its quote expired unused. */
-async function request(path: string, init: RequestInit, confirmationQuoteId?: string) {
+async function request(path: string, init: RequestInit, confirmation?: { quoteId: string; key: string }) {
   const requestId = crypto.randomUUID();
   const header = 'X-Correlation-ID';
   let response: Response;
@@ -75,32 +86,38 @@ async function request(path: string, init: RequestInit, confirmationQuoteId?: st
     console.warn('Matching request did not return a response', { correlationId: requestId });
     throw new ExchangeApiError(`The Matching service could not be reached. Reference ${requestId}`);
   }
-  const returnedId = response.headers.get(header);
-  const reference = returnedId && uuid.test(returnedId) ? returnedId : requestId;
+  // Matching uses UUID traces. Preserve the request UUID if another service supplied a different format.
+  const trace = safeReference(response, requestId, confirmation?.key);
+  const reference = uuid.test(trace) ? trace : requestId;
   let body: unknown;
-  try { body = parseLosslessJson(await response.text()); }
+  try {
+    const raw = await response.text();
+    body = response.ok ? parseLosslessJson(raw) : parseErrorBody(raw);
+    if (response.ok && confirmation && !uniqueFields(raw)) throw new Error('Duplicate confirmation field');
+  }
   catch { throw new ExchangeApiError(`Matching returned an unreadable response. Reference ${reference}`); }
   if (!response.ok) {
     const error = isObject(body) ? body : {};
-    const code = typeof error.errorCode === 'string' ? error.errorCode : typeof error.code === 'string' ? error.code : undefined;
-    if (confirmationQuoteId && (response.status === 409 || code === 'QUOTE_EXPIRED_UNUSED')) {
-      if (isUnusedExpiry(response.status, error, confirmationQuoteId)) throw new UnusedQuoteExpiry(reference);
-      throw new ExchangeApiError(`Matching could not confirm the outcome. Reference ${reference}`,
-        response.status === 409 ? 409 : undefined, code);
+    if (confirmation && isUnusedExpiry(response.status, error, confirmation.quoteId)) {
+      throw new UnusedQuoteExpiry(reference);
     }
-    if (init.method === 'POST' && (response.status === 422 || code?.startsWith('RECEIVING_WALLET_'))) {
-      throw receivingWalletError(response.status, error, reference);
+    if (init.method === 'POST' && typeof error.errorCode === 'string' && error.errorCode.startsWith('RECEIVING_WALLET_')) {
+      throw receivingWalletError(response.status, error, reference, confirmation?.key);
     }
-    const message = response.status < 500 && typeof error.message === 'string'
-      ? error.message : `Matching service request failed (${response.status}).`;
-    throw new ExchangeApiError(`${message} Reference ${reference}`, response.status, code);
+    const message = confirmation ? `The request returned HTTP ${response.status}.`
+      : safeMessage(body, response.status, 'The Matching service could not complete the request.');
+    throw new ExchangeApiError(`${message} Reference ${reference}`, response.status);
+  }
+  // A pending acknowledgement cannot prove final settlement, even if the body contains a terminal status.
+  const expected = confirmation ? (isObject(body) && body.status === 'PENDING' ? 202 : 201) : 200;
+  if (response.status !== expected) {
+    throw new ExchangeApiError(`Matching returned an unexpected status. Reference ${reference}`);
   }
   return { body, reference };
 }
-/** A confirmation should be replayed with its original key when its outcome is uncertain. */
+/** HTTP status alone never proves a confirmation was refused. Retain its key for explicit replay. */
 export function uncertainExchangeOutcome(error: unknown): boolean {
-  if (error instanceof ReceivingWalletRefusal || error instanceof UnusedQuoteExpiry) return false;
-  return !(error instanceof ExchangeApiError) || error.status === undefined || error.status >= 500 || [408, 409, 429].includes(error.status);
+  return !(error instanceof ReceivingWalletRefusal || error instanceof UnusedQuoteExpiry);
 }
 /** Validate the user header before a request is sent. */
 function validUser(userId: string): void {
@@ -155,12 +172,12 @@ function parseResult({ body: value, reference }: { body: unknown; reference: str
   }
   return value as unknown as ExchangeResult;
 }
-/** Confirm a quote. Retry uncertain outcomes with the same key, user and quote ID. */
-export async function confirmExchange(userId: string, key: string, quoteId: string): Promise<ExchangeResult> {
+/** Confirm a quote once. Use its original key for an explicit replay and validate any batch already recorded for this key. */
+export async function confirmExchange(userId: string, key: string, quoteId: string, batchId?: string): Promise<ExchangeResult> {
   validUser(userId);
   if (!key.trim() || !uuid.test(quoteId)) throw new ExchangeApiError('A valid quote and idempotency key are required.', 400, 'INVALID_CONFIRMATION');
   return parseResult(await request('/api/v1/exchanges', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-ID': userId,
-    'Idempotency-Key': key }, body: JSON.stringify({ quoteId }) }, quoteId));
+    'Idempotency-Key': key }, body: JSON.stringify({ quoteId }) }, { quoteId, key }), batchId);
 }
 /** Retrieve an exchange using the same customer identity that confirmed it. */
 export async function getExchange(userId: string, exchangeId: string): Promise<ExchangeResult> {

@@ -1,14 +1,8 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import ts from 'typescript';
+import { loadApi } from './load-api.mjs';
 
-/** Transpile the client and its shared lossless JSON parser for Node. */
-const compile = (source) => ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-const fees = await readFile(new URL('../src/features/fees/api/feesApi.ts', import.meta.url), 'utf8');
-const feeModule = `data:text/javascript;base64,${Buffer.from(compile(fees)).toString('base64')}`;
-const source = (await readFile(new URL('../src/features/transfers/api/transfersApi.ts', import.meta.url), 'utf8')).replace('../../fees/api/feesApi', feeModule);
-const api = await import(`data:text/javascript;base64,${Buffer.from(compile(source)).toString('base64')}`);
+const api = await loadApi('transfers/api/transfersApi');
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 const id = '00000000-0000-4000-8000-000000000001';
@@ -56,4 +50,37 @@ test('writes require a reason, never retry automatically, and report uncertain r
   assert.deepEqual(JSON.parse(sent.init.body), { reason: 'Investigation complete' });
   globalThis.fetch = async () => new Response(null, { status: 204 });
   await api.actOnTransfer(id, 'refund', 'Refund approved');
+});
+
+test('ProblemDetail uses approved transfer guidance and hides arbitrary diagnostics', async () => {
+  const denial = 'Latest payout failure is not retryable.';
+  for (const [detail, expected] of [[denial, true], ['provider-response-private', false]]) {
+    let sent = 0;
+    globalThis.fetch = async () => {
+      sent++;
+      return Response.json({ type: 'about:blank', title: 'Conflict', detail, status: 409 },
+        { status: 409, headers: { 'Content-Type': 'application/problem+json', 'X-Correlation-ID': 'transfer-trace' } });
+    };
+    await assert.rejects(api.actOnTransfer(id, 'retry', 'reviewed'), error => {
+      assert.equal(error.message.includes(denial), expected);
+      assert.match(error.message, /Reference transfer-trace$/);
+      assert.doesNotMatch(error.message, /provider-response-private/);
+      return true;
+    });
+    assert.equal(sent, 1);
+  }
+});
+
+test('wrong action receipts and route failures require manual reconciliation', async () => {
+  for (const [action, reply] of [
+    ['retry', new Response(null, { status: 204 })],
+    ['retry', Response.json({ transferId: 'another', status: 'COMPLETED' })],
+    ['refund', Response.json({}, { status: 202 })],
+    ['refund', Response.json({ status: 404 }, { status: 404 })],
+  ]) {
+    let calls = 0;
+    globalThis.fetch = async () => { calls++; return reply; };
+    await assert.rejects(api.actOnTransfer(id, action, 'checked'), /Refresh the transfer.*Reference /);
+    assert.equal(calls, 1);
+  }
 });

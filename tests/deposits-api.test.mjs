@@ -1,17 +1,9 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import ts from 'typescript';
+import { assertSameCommand, loadApi } from './load-api.mjs';
 
-/** Compile the API client with its shared lossless JSON parser for Node. */
-const compile = source => ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022}}).outputText;
-const fee = await readFile(new URL('../src/features/fees/api/feesApi.ts', import.meta.url), 'utf8');
-const moduleUrl = `data:text/javascript;base64,${Buffer.from(compile(fee)).toString('base64')}`;
-const source = (await readFile(new URL('../src/features/deposits/api/depositsApi.ts', import.meta.url), 'utf8')).replace('../../fees/api/feesApi', moduleUrl);
-const api = await import(`data:text/javascript;base64,${Buffer.from(compile(source)).toString('base64')}`);
-const depositModuleUrl = `data:text/javascript;base64,${Buffer.from(compile(source)).toString('base64')}`;
-const createSource = (await readFile(new URL('../src/features/deposits/api/createDepositApi.ts', import.meta.url), 'utf8')).replace('../../fees/api/feesApi', moduleUrl).replace('./depositsApi', depositModuleUrl);
-const createApi = await import(`data:text/javascript;base64,${Buffer.from(compile(createSource)).toString('base64')}`);
+const api = await loadApi('deposits/api/depositsApi');
+const createApi = await loadApi('deposits/api/createDepositApi');
 const original = globalThis.fetch;
 afterEach(() => {globalThis.fetch = original;});
 const id = '00000000-0000-4000-8000-000000000001';
@@ -23,7 +15,7 @@ test('deposit creation preserves the selected user, exact amount and retry key',
   const attempt = {userId:id, userLabel:'Test User', key:'same-key', currency:'CAD', amount:'12345678901234.1234'};
   await assert.rejects(createApi.createDeposit(attempt));
   assert.equal((await createApi.createDeposit(attempt)).depositId, id);
-  assert.deepEqual(calls[0], calls[1]);
+  assertSameCommand(calls[0], calls[1]);
   assert.equal(calls[0].init.headers['X-User-ID'], id);
   assert.equal(JSON.parse(calls[0].init.body).amount, attempt.amount);
 });
@@ -39,7 +31,7 @@ test('approval retry uses identical action identity and payload', async () => {
   globalThis.fetch = async (url, init) => {calls.push({url, init}); if (calls.length === 1) throw new Error('lost'); return new Response(`{"depositId":"${id}","status":"CREDIT_PENDING"}`);};
   const attempt = {depositId:id, action:'approve', key:'same-key', body:{confirmedAmount:'100.0000', adminNote:'checked'}};
   await assert.rejects(api.actOnDeposit(attempt)); assert.equal(await api.actOnDeposit(attempt), 'CREDIT_PENDING');
-  assert.deepEqual(calls[0], calls[1]); assert.equal(calls[0].init.headers['Idempotency-Key'], 'same-key');
+  assertSameCommand(calls[0], calls[1]); assert.equal(calls[0].init.headers['Idempotency-Key'], 'same-key');
 });
 test('manual checks use only the admin evidence route without submitting another approval or payment', async () => {
   const calls = [];
@@ -50,11 +42,11 @@ test('manual checks use only the admin evidence route without submitting another
     return Response.json({depositId: id, status: statuses[calls.length - 2]});
   };
   const check = {depositId: id, action: 'check-credit'};
-  await assert.rejects(api.actOnDeposit(check), /lost reply/);
+  await assert.rejects(api.actOnDeposit(check), /Unable to reach Deposit.*Reference [a-f0-9-]{36}/);
   assert.equal(calls.length, 1);
   for (const status of statuses) assert.equal(await api.actOnDeposit(check), status);
   for (const call of calls) assert.deepEqual(call, {
-    url: `/api/v1/admin/deposits/${id}/wallet-credit/retry`, init: {method: 'POST'},
+    url: `/api/v1/admin/deposits/${id}/wallet-credit/retry`, init: {method: 'POST', headers: { 'X-Correlation-ID': call.init.headers['X-Correlation-ID'] }},
   });
 });
 test('foreign or unexpected status responses cannot confirm the selected credit', async () => {
@@ -66,7 +58,8 @@ test('foreign or unexpected status responses cannot confirm the selected credit'
 });
 test('ambiguous failures preserve recovery even after a later rejection', () => {
   const mismatch = new api.DepositApiError('Confirmed amount does not match deposit amount', 409);
-  assert.equal(api.isDefinitiveFirstRejection(mismatch, false), true);
+  // Display text alone does not carry the original Deposit evidence.
+  assert.equal(api.isDefinitiveFirstRejection(mismatch, false), false);
   assert.equal(api.isDefinitiveFirstRejection(mismatch, true), false);
   assert.equal(api.isDefinitiveFirstRejection(new api.DepositApiError('conflict', 409), false), false);
   for (const code of [408, 429, 500]) assert.equal(api.isDefinitiveFirstRejection(new api.DepositApiError('failure', code), false), false);
@@ -145,4 +138,30 @@ test('receipt checks cover late original credits after a declined recovery only 
   assert.equal(api.canCheckCredit({ ...declined, recovery }), true);
   assert.equal(api.canCheckCredit({ ...declined, recovery: { ...recovery, action: 'NONE' } }), false);
   assert.equal(api.canCheckCredit({ ...declined, recovery, status: 'COMPLETED' }), false);
+});
+
+test('only a validated first amount mismatch clears a review attempt, independent of the displayed trace', async () => {
+  const command = { depositId: id, action: 'approve', key: 'private-key', body: { confirmedAmount: '100' } };
+  const mismatch = 'Confirmed amount does not match deposit amount';
+  for (const [status, body, definitive] of [
+    [409, { status: 409, message: mismatch }, true],
+    [409, { status: 400, message: mismatch }, false], [409, { status: 409, detail: mismatch }, false],
+    [409, { errorCode: 'CONFLICT', message: mismatch }, false],
+    [404, { status: 404, message: 'private-key' }, false],
+    [500, { message: 'private-key' }, false],
+    [400, null, false],
+  ]) {
+    let reference;
+    globalThis.fetch = async (_, init) => {
+      reference = init.headers['X-Correlation-ID'];
+      return Response.json(body, { status, headers: { 'X-Correlation-ID': 'private-key' } });
+    };
+    await assert.rejects(api.actOnDeposit(command), error => {
+      assert.equal(api.isDefinitiveFirstRejection(error, false), definitive);
+      assert.equal(api.isDefinitiveFirstRejection(error, true), false);
+      assert.ok(error.message.endsWith('Reference ' + reference));
+      assert.doesNotMatch(error.message, /private-key/);
+      return true;
+    });
+  }
 });

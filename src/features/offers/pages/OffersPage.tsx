@@ -10,7 +10,7 @@ import {
   TableContainer, TableHead, TableRow, TextField, Typography,
 } from '@mui/material';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import { cancelOffer, isPositiveDecimal, listOffers, uncertainOutcome } from '../api/offersApi';
+import { OfferApiError, cancelOffer, isPositiveDecimal, listOffers, uncertainOutcome } from '../api/offersApi';
 import type { Offer, OfferStatus } from '../api/offersApi';
 import OfferCapacitySummary from '../components/OfferCapacitySummary';
 import OfferMatchHistoryDialog from '../components/OfferMatchHistoryDialog';
@@ -130,9 +130,7 @@ export default function OffersPage() {
       // Any uncertain response retains the exact original request; never create a fresh retry key.
       if (wasPending || uncertainOutcome(error)) {
         setStorage({ pending: request, unavailable: false });
-        setMessage(wasPending && error instanceof Error
-          ? `The original cancellation remains unresolved. The retry returned: ${error.message}`
-          : 'The cancellation result is uncertain. Check the offer before taking further action.');
+        setMessage(error instanceof OfferApiError ? error.message : 'Check the current offer status before taking further action.');
       } else {
         try { sessionStorage.removeItem(pendingKey); setStorage({ pending: null, unavailable: false }); }
         catch { setStorage({ pending: request, unavailable: false }); }
@@ -194,10 +192,11 @@ export default function OffersPage() {
     </Stack>
     {navigation?.createdOfferId && <Alert severity="success" sx={{ mb: 2.5 }}>Offer created. Its current status may have changed since creation.</Alert>}
     {success && <Alert severity="success" sx={{ mb: 2.5 }} onClose={() => setSuccess('')}>{success}</Alert>}
-    {message && <Alert severity="error" sx={{ mb: 2.5 }} onClose={() => setMessage('')}>{message}</Alert>}
+    {message && !pending && <Alert severity="error" sx={{ mb: 2.5 }} onClose={() => setMessage('')}>{message}</Alert>}
     {storage.unavailable && <Alert severity="error" sx={{ mb: 2.5 }}>Cancellation is unavailable because the recovery record could not be read or saved. Check session storage before proceeding.</Alert>}
     {pending && <Alert severity="warning" sx={{ mb: 2.5 }}>
       <Typography fontWeight={700}>Cancellation needs review</Typography>
+      {message && <Typography sx={{ overflowWrap: 'anywhere' }}>{message}</Typography>}
       <Typography variant="body2" sx={{ mt: 0.5, overflowWrap: 'anywhere' }}>The result of cancelling offer {pending.offerId} is unknown. The original reason and request ID are retained in this tab. Check the current status before another cancellation.</Typography>
       <Typography variant="body2" sx={{ mt: 0.5, overflowWrap: 'anywhere' }}>Reason: {pending.reason}</Typography>
       <Button size="small" onClick={() => void checkCancellation()} disabled={checking || busy} startIcon={checking ? <CircularProgress size={16} /> : undefined} sx={{ mt: 1 }}>{checking ? 'Checking…' : 'Check offer status'}</Button>

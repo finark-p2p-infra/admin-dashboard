@@ -1,3 +1,4 @@
+import { apiRequest } from '../../../shared/http/apiErrors';
 import { parseLosslessJson } from '../../fees/api/feesApi';
 import { isDecimal as decimal, isObject as object, recoveryOutcomes, uuid, validExchangeOutcome, validRecovery,
   type ExchangeOutcome, type RecoveryOutcome } from './exchangeOutcome';
@@ -56,18 +57,8 @@ function exchange(value: unknown, detail: boolean): value is AdminExchange {
 }
 /** Read exchange history with exact monetary values and without advancing a settlement. */
 async function request(path: string): Promise<unknown> {
-  let response: Response;
-  try { response = await fetch(path, {method: 'GET'}); }
-  catch { throw new Error('Unable to reach the Matching service.'); }
-  let value: unknown;
-  try { value = parseLosslessJson(await response.text()); }
-  catch { throw new Error('The Matching service returned an unreadable response.'); }
-  if (!response.ok) {
-    const description = object(value) && typeof value.message === 'string' ? value.message
-      : `Matching service request failed (${response.status}).`;
-    throw new Error(description);
-  }
-  return value;
+  const result = await apiRequest(path, { service: 'Matching', init: { method: 'GET' }, parse: parseLosslessJson });
+  return result.body;
 }
 /** Search durable exchanges using optional filters and bounded server pagination. */
 export async function searchAdminExchanges(filters: ExchangeFilters = {}): Promise<ExchangePage> {

@@ -1,3 +1,4 @@
+import { apiRequest, DashboardApiError } from '../../../shared/http/apiErrors';
 export type FeeType = 'Transaction' | 'Transfer' | 'Withdrawal' | 'FX spread';
 export type FeeMethod = 'Percentage' | 'Flat';
 export type FeeStatus = 'Draft' | 'Active' | 'Inactive';
@@ -30,10 +31,7 @@ export interface FeeCalculation {
   payerUserId: string | null; participantRole: string | null;
 }
 
-export class FeeApiError extends Error {
-  /** Preserve service error details so callers can distinguish a rejected write from an unknown outcome. */
-  constructor(message: string, public status?: number, public code?: string) { super(message); }
-}
+export class FeeApiError extends DashboardApiError {}
 
 const types: Record<FeeType, string> = { Transaction: 'TRANSACTION_FEE', Transfer: 'TRANSFER_FEE', Withdrawal: 'WITHDRAWAL_FEE', 'FX spread': 'FX_SPREAD' };
 const methods: Record<FeeMethod, string> = { Percentage: 'PERCENTAGE', Flat: 'FLAT' };
@@ -71,34 +69,32 @@ export function parseLosslessJson(raw: string): unknown {
   return JSON.parse(output) as unknown;
 }
 
-/** Send a Fee request and retain exact numeric tokens and service error codes. */
+/** Keep decimal parsing local and use safe, traceable errors for both reads and writes. */
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  let response: Response;
-  try { response = await fetch(url, init); }
-  catch { throw new FeeApiError('The Fee service could not be reached. The request outcome may be unknown.'); }
-  let body: unknown;
-  try { body = parseLosslessJson(await response.text()); }
-  catch {
-    if (!response.ok) throw new FeeApiError(`Fee service request failed (${response.status}).`, response.status);
-    throw new FeeApiError('The Fee service returned an unreadable response. The request outcome may be unknown.');
+  const result = await apiRequest(url, { service: 'Fee', init, error: FeeApiError, parse: parseLosslessJson,
+    expectedStatus: init?.method === 'POST' ? 201 : 200 });
+  if (init?.method === 'POST' || init?.method === 'PATCH') {
+    const config = result.body as Partial<ApiFeeConfiguration> | null;
+    const activation = init.method === 'PATCH';
+    if (!config || typeof config.id !== 'string' || !config.id
+        || config.status !== (activation ? 'ACTIVE' : 'DRAFT')
+        || (activation && !url.endsWith('/' + encodeURIComponent(config.id) + '/activate'))) {
+      throw new FeeApiError('Check fee configurations before continuing.', undefined, undefined, undefined, result.correlationId, true);
+    }
   }
-  if (!response.ok) {
-    const error = body as { message?: string; code?: string };
-    throw new FeeApiError(error?.message || `Fee service request failed (${response.status}).`, response.status, error?.code);
-  }
-  return body as T;
+  return result.body as T;
 }
 
 /** Identify write failures where the service may have committed the request. */
 export function uncertainFeeWrite(error: unknown): boolean {
-  if (error instanceof FeeApiError && error.code === 'ADMIN_IDENTITY_NOT_CONFIGURED') return false;
-  return !(error instanceof FeeApiError) || error.status === undefined || error.status >= 500 || error.status === 408 || error.status === 429;
+  if (error instanceof FeeApiError && error.status === 503 && !error.ambiguous && error.code === 'ADMIN_IDENTITY_NOT_CONFIGURED') return false;
+  return !(error instanceof FeeApiError) || error.ambiguous || error.status === 404 || error.status === undefined || error.status >= 500 || error.status === 408 || error.status === 429;
 }
 
 /** Convert a known API enum into its dashboard label, failing explicitly for unknown values. */
 function fromEnum<T extends string>(mapping: Record<T, string>, value: string): T {
   const match = (Object.keys(mapping) as T[]).find((key) => mapping[key] === value);
-  if (!match) throw new FeeApiError(`Unsupported Fee service value: ${value}`);
+  if (!match) throw new FeeApiError('Fee returned an unsupported configuration value.');
   return match;
 }
 

@@ -6,7 +6,7 @@ import {
 import { Link as RouterLink, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import { ApiError, getAvailability, getUser, mapWallets } from '../api/usersApi';
+import { ApiError, getAvailability, getUser, mapWallets, withReference } from '../api/usersApi';
 import UpdateProfileDialog from '../components/UpdateProfileDialog';
 import WalletActions from '../components/WalletActions';
 import CreateWallets from '../components/CreateWallets';
@@ -24,7 +24,7 @@ function formatJoinedDate(createdAt: string | undefined, fallback: string): stri
   }).format(date);
 }
 
-/** Load the selected profile and wallet balances, with independent error states. */
+/** Distinguish a confirmed missing profile from a route failure and show wallet recovery separately. */
 export default function UserDetailsPage() {
   const { userId } = useParams<{ userId: string }>();
   const location = useLocation();
@@ -47,10 +47,13 @@ export default function UserDetailsPage() {
 
   if (profile.isFetching && !profile.data) return <Box>{backLink}<LoadingStatus label="Loading user…" /></Box>;
   if (!user) {
+    const missing = profile.error instanceof ApiError && profile.error.status === 404 && profile.error.code === 'USER_NOT_FOUND';
     return (
       <Box>
         {backLink}
-        <Typography variant="h4" component="h1" sx={{ mb: 1 }}>{profile.error instanceof ApiError && profile.error.status === 404 ? 'User not found' : 'Unable to load user'}</Typography>
+        <Typography variant="h4" component="h1" sx={{ mb: 1 }}>{missing ? 'User not found' : 'Unable to load user'}</Typography>
+        {profile.error instanceof ApiError && profile.error.correlationId &&
+          <Typography role="alert" sx={{ overflowWrap: 'anywhere' }}>Reference {profile.error.correlationId}</Typography>}
         <Button onClick={() => void profile.refetch()}>Retry</Button>
       </Box>
     );
@@ -73,8 +76,7 @@ export default function UserDetailsPage() {
             : user.status === 'Active' ? '#e5f6ee' : '#fff2e6' })} />
       </Stack>
 
-      {location.state?.created && <Alert severity="success" sx={{ mb: 3 }}>User created successfully.</Alert>}
-      {location.state?.walletError && <Alert severity="warning" sx={{ mb: 3 }}>The user was created, but wallet creation needs attention: {location.state.walletError}</Alert>}
+      {location.state?.created && !location.state.walletError && <Alert severity="success" sx={{ mb: 3 }}>User created successfully.</Alert>}
 
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) minmax(0, 1fr)' }, gap: 2.5 }}>
         <Card variant="outlined" component="section" aria-labelledby="profile-heading" sx={{ p: { xs: 2.5, md: 3 } }}>
@@ -109,7 +111,7 @@ export default function UserDetailsPage() {
         </Card>
 
         <Card variant="outlined" component="section" aria-labelledby="wallets-heading" sx={{ p: { xs: 2.5, md: 3 } }}>
-          <CreateWallets key={user.id} user={user} headingId="wallets-heading" onSuccess={() => {
+          <CreateWallets key={user.id} user={user} headingId="wallets-heading" initialError={location.state?.walletError} onSuccess={() => {
             // A successful retry resolves the wallet warning from the creation redirect.
             if (location.state?.walletError) navigate(
               { pathname: location.pathname, search: location.search, hash: location.hash },
@@ -117,7 +119,7 @@ export default function UserDetailsPage() {
             );
           }} />
           {availability.isFetching ? <LoadingStatus label="Loading wallets…" /> : availability.isError ? (
-            <Alert severity="error">Unable to load wallets. <Button size="small" onClick={() => void availability.refetch()}>Retry</Button></Alert>
+            <Alert severity="error" sx={{ overflowWrap: 'anywhere' }}>{withReference('Unable to load wallets.', availability.error)} <Button size="small" onClick={() => void availability.refetch()}>Retry</Button></Alert>
           ) : wallets.length === 0 ? (
             <Typography variant="body2" color="text.secondary">No wallets for this user.</Typography>
           ) : (

@@ -1,14 +1,8 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import ts from 'typescript';
+import { loadApi } from './load-api.mjs';
 
-/** Transpile the TypeScript client and its parser for execution in Node tests. */
-const compile = (source) => ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-const feeSource = await readFile(new URL('../src/features/fees/api/feesApi.ts', import.meta.url), 'utf8');
-const feeModule = `data:text/javascript;base64,${Buffer.from(compile(feeSource)).toString('base64')}`;
-const source = (await readFile(new URL('../src/features/transactions/api/transactionsApi.ts', import.meta.url), 'utf8')).replace('../../fees/api/feesApi', feeModule);
-const api = await import(`data:text/javascript;base64,${Buffer.from(compile(source)).toString('base64')}`);
+const api = await loadApi('transactions/api/transactionsApi');
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 const id = '00000000-0000-4000-8000-000000000001';

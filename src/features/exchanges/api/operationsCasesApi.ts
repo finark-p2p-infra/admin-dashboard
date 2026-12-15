@@ -383,7 +383,7 @@ async function readCase<T>(path: string, signal: AbortSignal | undefined,
   const status = response.status;
   if (status !== 200) {
     const message = status === 401 || status === 403 ? 'Access to exchange cases was denied.'
-      : status === 404 && path.startsWith(casesPath + '/') ? 'No exchange case was found for that match ID.'
+      : status === 404 && path.startsWith(casesPath + '/') ? 'The exchange case or its route was not found. Check the match ID and case reader configuration.'
       : status === 404 || status === 503 ? 'Exchange cases are unavailable. Check the case reader configuration.'
       : `Unable to load exchange cases (HTTP ${status}).`;
     throw new OperationsCaseError(message, correlationId);

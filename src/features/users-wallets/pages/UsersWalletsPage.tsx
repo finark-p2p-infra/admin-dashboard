@@ -11,7 +11,7 @@ import {
   InputLabel, MenuItem, Select, Stack, Table, TableBody, TableCell, TableContainer,
   TableHead, TableRow, TextField, Typography,
 } from '@mui/material';
-import { getAvailability, listUsers, mapWallets } from '../api/usersApi';
+import { getAvailability, listUsers, mapWallets, withReference } from '../api/usersApi';
 import WalletActions from '../components/WalletActions';
 import CreateWallets from '../components/CreateWallets';
 import type { UserActivity, UserRecord, UserStatus } from '../types';
@@ -55,7 +55,7 @@ function ActivityIcon({ kind }: { kind: UserActivity['kind'] }) {
   );
 }
 
-/** Show a selected user's profile summary and independently loaded wallets. */
+/** Show the selected profile and an independent, traceable wallet availability result. */
 function UserDetails({ user }: { user: UserRecord }) {
   const availability = useQuery({ queryKey: ['wallet-availability', user.id], queryFn: () => getAvailability(user.id), retry: false });
   const wallets = availability.data ? mapWallets(availability.data) : [];
@@ -87,7 +87,9 @@ function UserDetails({ user }: { user: UserRecord }) {
       <Box sx={{ mt: 2.5 }}><CreateWallets key={user.id} user={user} compact /></Box>
       <Stack spacing={1.25}>
         {availability.isFetching && <LoadingStatus label="Loading wallets…" />}
-        {availability.isError && !availability.isFetching && <Alert severity="error">Unable to load wallets. <Button size="small" onClick={() => void availability.refetch()}>Retry</Button></Alert>}
+        {availability.isError && !availability.isFetching && <Alert severity="error" sx={{ overflowWrap: 'anywhere' }}>
+          {withReference('Unable to load wallets.', availability.error)} <Button size="small" onClick={() => void availability.refetch()}>Retry</Button>
+        </Alert>}
         {availability.isSuccess && !availability.isFetching && wallets.length === 0 && (
           <Typography variant="body2" color="text.secondary">No wallets for this user.</Typography>
         )}
@@ -132,7 +134,7 @@ function UserDetails({ user }: { user: UserRecord }) {
   );
 }
 
-/** Browse users with debounced server-side search and stable results while a page loads. */
+/** Keep results stable while searching and display the reference for a failed user lookup. */
 export default function UsersWalletsPage() {
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<UserFilters>({ search: '', status: 'All', page: 0 });
@@ -196,7 +198,7 @@ export default function UsersWalletsPage() {
             </FormControl>
           </Stack>
           <Box sx={{ px: { xs: 2, md: 2.5 }, pb: 1, minHeight: 32 }} aria-live="polite">
-            {showError ? <Alert severity="error">Unable to load users. <Button onClick={() => void result.refetch()}>Retry</Button></Alert>
+            {showError ? <Alert severity="error">{withReference('Unable to load users.', result.error)} <Button onClick={() => void result.refetch()}>Retry</Button></Alert>
               : updating ? <LoadingStatus label={result.data ? 'Updating results; showing previous users…' : 'Loading users…'} /> : null}
           </Box>
 

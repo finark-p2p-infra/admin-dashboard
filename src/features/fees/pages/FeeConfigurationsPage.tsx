@@ -10,7 +10,7 @@ import {
   Stack, Tab, Tabs, TextField, Typography,
 } from '@mui/material';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import { activateFeeConfig, listFeeConfigs, uncertainFeeWrite } from '../api/feesApi';
+import { activateFeeConfig, FeeApiError, listFeeConfigs, uncertainFeeWrite } from '../api/feesApi';
 import type { FeeConfiguration, FeeStatus, FeeType } from '../api/feesApi';
 
 const feeTypes: FeeType[] = ['Transaction', 'Transfer', 'Withdrawal', 'FX spread'];
@@ -141,6 +141,7 @@ export default function FeeConfigurationsPage() {
     } catch (error) {
       setConfirmation(null);
       if (uncertainFeeWrite(error)) {
+        setMessage(error instanceof FeeApiError ? error.message : '');
         // Do not retry: a later activation could already have changed the active configuration.
         setPending(marker);
         setReview(null);
@@ -208,9 +209,10 @@ export default function FeeConfigurationsPage() {
     </Stack>
     {navigation?.createdFeeId && <Alert severity="success" sx={{ mb: 2.5 }}>Fee draft created.</Alert>}
     {success && <Alert severity="success" sx={{ mb: 2.5 }} onClose={() => setSuccess('')}>{success}</Alert>}
-    {message && <Alert severity="error" sx={{ mb: 2.5 }} onClose={() => setMessage('')}>{message}</Alert>}
+    {message && !pending && <Alert severity="error" sx={{ mb: 2.5 }} onClose={() => setMessage('')}>{message}</Alert>}
     {pending && <Alert severity="warning" sx={{ mb: 2.5 }}>
       <Typography fontWeight={700}>Activation needs review</Typography>
+      {message && <Typography sx={{ overflowWrap: 'anywhere' }}>{message}</Typography>}
       <Typography variant="body2" sx={{ mt: 0.5, overflowWrap: 'anywhere' }}>
         The result of activating {pending.id} is unknown. Another rule may have changed since the request.
         Check the current configurations before attempting another activation.
@@ -249,7 +251,7 @@ export default function FeeConfigurationsPage() {
           </FormControl>
         </Stack>
         {result.isError && !result.isFetching && <Alert severity="error" sx={{ mb: 2 }}>
-          Unable to load fee configurations. <Button size="small" onClick={() => void result.refetch()}>Retry</Button>
+          {result.error.message} <Button size="small" onClick={() => void result.refetch()}>Retry</Button>
         </Alert>}
         {updating && <Box sx={{ mb: 2 }}><LoadingStatus label={result.data ? 'Updating configurations…' : 'Loading configurations…'} /></Box>}
         <Stack spacing={1.5} aria-busy={updating}>

@@ -2,27 +2,28 @@ import { useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from '@mui/material';
 import AccountBalanceWalletOutlinedIcon from '@mui/icons-material/AccountBalanceWalletOutlined';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, clearPendingWallet, createWallets, getAvailability, getPendingWallet, savePendingWallet, uncertainOutcome } from '../api/usersApi';
+import { ApiError, apiMessage, clearPendingWallet, createWallets, getAvailability, getPendingWallet, savePendingWallet, uncertainOutcome, withReference } from '../api/usersApi';
 import type { PendingWallet } from '../api/usersApi';
 import type { UserRecord } from '../types';
 import CreateWalletDialog from './CreateWalletDialog';
 
-/** Render the wallet header and recoverable creation actions for a user. */
-export default function CreateWallets({ user, onSuccess, headingId, compact = false }: {
+/** Present a wallet creation issue once, alongside its recovery action or in the active dialog. */
+export default function CreateWallets({ user, onSuccess, headingId, compact = false, initialError = '' }: {
   user: UserRecord;
   onSuccess?: () => void;
   headingId?: string;
   compact?: boolean;
+  initialError?: string;
 }) {
   const queryClient = useQueryClient();
   const availability = useQuery({ queryKey: ['wallet-availability', user.id], queryFn: () => getAvailability(user.id), retry: false });
   const [open, setOpen] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(initialError);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [pending, setPending] = useState<PendingWallet | null>(() => getPendingWallet(user.id));
 
-  /** Submit or replay a wallet attempt, preserving its key when the outcome is uncertain. */
+  /** Keep the original key until completion or verified prior failure followed by an availability refresh. */
   async function sendAttempt(attempt: PendingWallet) {
     // Block simultaneous submissions and prevent replacing an unresolved request's key.
     if (busyRef.current || (pending && pending.key !== attempt.key)) return;
@@ -40,18 +41,18 @@ export default function CreateWallets({ user, onSuccess, headingId, compact = fa
       onSuccess?.();
       await queryClient.invalidateQueries({ queryKey: ['wallet-availability', user.id] });
     } catch (cause) {
-      if (cause instanceof ApiError && cause.code === 'IDEMPOTENCY_CONFLICT' && cause.message.includes('previously failed')) {
+      if (cause instanceof ApiError && cause.confirmedRefusal) {
         // The service confirmed that this key failed. Refresh availability before allowing a new attempt.
         try {
           await queryClient.fetchQuery({ queryKey: ['wallet-availability', user.id], queryFn: () => getAvailability(user.id), staleTime: 0 });
           clearPendingWallet(attempt.userId);
           setPending(null);
-          setError('The earlier wallet request failed. Availability was refreshed; you can select the missing wallets and try again.');
+          setError(withReference('The earlier wallet request failed. Availability was refreshed. Select the missing wallets and try again.', cause));
           setOpen(true);
           return;
         } catch {
           setOpen(false);
-          setError('The earlier request failed, but wallet availability could not be refreshed. Retry to reconcile before starting another request.');
+          setError(withReference('The earlier request failed. Wallet availability could not be refreshed. Retry to reconcile before starting another request.', cause));
           return;
         }
       }
@@ -60,7 +61,7 @@ export default function CreateWallets({ user, onSuccess, headingId, compact = fa
         clearPendingWallet(attempt.userId);
         setPending(null);
       }
-      setError(cause instanceof Error ? cause.message : 'Wallet creation could not be completed.');
+      setError(apiMessage(cause, 'Wallet creation could not be completed.'));
     } finally { busyRef.current = false; setBusy(false); }
   }
 
@@ -74,7 +75,8 @@ export default function CreateWallets({ user, onSuccess, headingId, compact = fa
         Create wallet
       </Button>
     </Box>
-    {pending && <Alert severity="warning" sx={{ mt: 1.5, '& .MuiAlert-message': { minWidth: 0, overflowWrap: 'anywhere' } }}>
+    {!open && !pending && error && <Alert severity="warning" sx={{ mt: 1.5, overflowWrap: 'anywhere' }}>{error}</Alert>}
+    {!open && pending && <Alert severity="warning" sx={{ mt: 1.5, '& .MuiAlert-message': { minWidth: 0, overflowWrap: 'anywhere' } }}>
       <Typography variant="body2">The result of creating {pending.currencies.join(', ')} wallets needs confirmation. Retry the same request to recover its result.</Typography>
       <Button size="small" disabled={busy} onClick={() => void sendAttempt(pending)}
         sx={busy ? { '&.Mui-disabled': { color: 'text.primary' } } : undefined}

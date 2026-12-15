@@ -2,6 +2,8 @@ import { useId, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Box, Button, Card, Stack, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tabs, Typography } from '@mui/material';
 import { parseLosslessJson } from '../../fees/api/feesApi';
+import { apiRequest } from '../../../shared/http/apiErrors';
+import { ApiError, withReference } from '../api/usersApi';
 
 const balanceLabels = { AVAILABLE: 'Available Balance', RESERVED: 'Reserved Balance' };
 const balanceDecimal = /^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
@@ -12,23 +14,23 @@ interface Entry {
 }
 interface LedgerPage { content: Entry[]; page: number; size: number; totalElements: number }
 
-/** Load movements affecting the selected balance, with their direction and exact amounts from Wallet. */
+/** Preserve exact movement amounts and the support trace if the ledger response cannot be verified. */
 async function loadHistory(userId: string, balanceType: BalanceType, page: number): Promise<LedgerPage> {
   const params = new URLSearchParams({ affectedBalanceType: balanceType, page: String(page), size: '20' });
-  const response = await fetch(`/internal/wallets/users/${encodeURIComponent(userId)}/ledger?${params}`);
-  if (!response.ok) throw new Error(`Wallet history unavailable (${response.status}).`);
-  const value = parseLosslessJson(await response.text()) as { content?: Entry[]; page?: string; size?: string; totalElements?: string };
+  const { body, correlationId } = await apiRequest(`/internal/wallets/users/${encodeURIComponent(userId)}/ledger?${params}`,
+    { service: 'Wallet', parse: parseLosslessJson, error: ApiError, expectedStatus: 200 });
+  const value = body as { content?: Entry[]; page?: string; size?: string; totalElements?: string };
   if (!Array.isArray(value?.content) || !value.content.every(entry => entry && entry.balanceType === balanceType &&
       typeof entry.ledgerEntryId === 'string' && typeof entry.amount === 'string' && typeof entry.createdAt === 'string' &&
       (entry.direction === 'IN' || entry.direction === 'OUT') &&
       (entry.balanceAfter == null || (typeof entry.balanceAfter === 'string' && balanceDecimal.test(entry.balanceAfter)))) ||
       ![value.page, value.size, value.totalElements].every(n => typeof n === 'string' && /^\d+$/.test(n))) {
-    throw new Error('Invalid wallet history response.');
+    throw new ApiError('Invalid wallet history response.', undefined, undefined, undefined, correlationId);
   }
   return { content: value.content, page: Number(value.page), size: Number(value.size), totalElements: Number(value.totalElements) };
 }
 
-/** Show all movements into and out of each balance with the balance immediately after each movement. */
+/** Show movements and balances, keeping failed history reads traceable and manually retryable. */
 export default function WalletHistory({ userId }: { userId: string }) {
   const tabId = useId();
   const [{ balanceType, page }, setSelection] = useState<{ balanceType: BalanceType; page: number }>({ balanceType: 'AVAILABLE', page: 0 });
@@ -56,7 +58,7 @@ export default function WalletHistory({ userId }: { userId: string }) {
         {query.isLoading && <Typography sx={{ p: 3 }}>Loading wallet history…</Typography>}
         {query.isError && <Alert severity="error" sx={{ m: 3 }}
           action={<Button color="inherit" onClick={() => void query.refetch()}>Retry</Button>}>
-          Unable to load wallet history.
+          {withReference('Unable to load wallet history.', query.error)}
         </Alert>}
         {data && (data.content.length === 0 ? <Typography color="text.secondary" sx={{ p: 3 }}>No entries for this balance.</Typography> :
           <TableContainer>

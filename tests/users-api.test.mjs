@@ -1,12 +1,8 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import ts from 'typescript';
+import { loadApi } from './load-api.mjs';
 
-// Load the production client without a browser or additional test dependencies.
-const source = await readFile(new URL('../src/features/users-wallets/api/usersApi.ts', import.meta.url), 'utf8');
-const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-const api = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
+const api = await loadApi('users-wallets/api/usersApi');
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; delete globalThis.sessionStorage; });
 
@@ -45,7 +41,9 @@ test('list forwards search, status and pagination and maps profile records', asy
 
 test('wallet retry preserves idempotency key and body; empty selection sends nothing', async () => {
   const attempts = [];
-  globalThis.fetch = async (url, init) => { attempts.push({ url, key: init.headers['Idempotency-Key'], body: init.body }); return response({ userId: '123', wallets: [] }, 201); };
+  globalThis.fetch = async (url, init) => { attempts.push({ url, key: init.headers['Idempotency-Key'], body: init.body }); return response({
+    userId: '123', wallets: ['CAD', 'NGN'].map(currency => ({ userId: '123', currency, walletId: 'wallet-' + currency })),
+  }, 201); };
   await api.createWallets('123', ['CAD', 'NGN'], 'same-key');
   await api.createWallets('123', ['CAD', 'NGN'], 'same-key');
   assert.deepEqual(attempts[0], attempts[1]);
@@ -60,7 +58,83 @@ test('uncertain results and idempotency errors remain distinguishable', async ()
   globalThis.fetch = async () => response({ errorCode: 'IDEMPOTENCY_IN_PROGRESS', message: 'Still processing' }, 409);
   await assert.rejects(api.createWallets('123', ['CAD'], 'same-key'), (e) => e.code === 'IDEMPOTENCY_IN_PROGRESS' && api.uncertainOutcome(e));
   globalThis.fetch = async () => response({ errorCode: 'IDEMPOTENCY_CONFLICT', message: 'A request with this Idempotency-Key previously failed' }, 409);
-  await assert.rejects(api.createWallets('123', ['CAD'], 'same-key'), (e) => e.code === 'IDEMPOTENCY_CONFLICT');
+  await assert.rejects(api.createWallets('123', ['CAD'], 'same-key'), (e) => e.confirmedRefusal && e.code === 'IDEMPOTENCY_CONFLICT');
+});
+
+test('only exact Wallet failure evidence permits manual reconciliation of a previous request', async () => {
+  const message = 'A request with this Idempotency-Key previously failed';
+  const errorCode = 'IDEMPOTENCY_CONFLICT';
+  for (const [status, body] of [
+    [409, { message: message + ' private', errorCode }], [409, { message, errorCode: 'IDEMPOTENCY_IN_PROGRESS' }],
+    [409, { message, errorCode, code: 'CONFLICT' }], [409, { message, errorCode, status: 400 }],
+    [500, { message, errorCode }], [404, { status: 404, error: 'Not Found' }],
+    [409, { message, code: errorCode }], [201, { userId: '123', wallets: [] }], [201, { userId: '123', wallets: [null] }],
+    [201, { userId: '123', wallets: [{ userId: '123', currency: 'NGN', walletId: 'id' }] }],
+    [201, { userId: '123', wallets: [{ userId: '456', currency: 'CAD', walletId: 'id' }] }],
+    [202, { userId: '123', wallets: [] }], [201, { userId: '456', wallets: [] }],
+  ]) {
+    let calls = 0;
+    let reference;
+    globalThis.fetch = async (_url, init) => {
+      calls++;
+      reference = init.headers['X-Correlation-ID'];
+      return Response.json(body, { status, headers: { 'X-Correlation-ID': 'same-key' } });
+    };
+    await assert.rejects(api.createWallets('123', ['CAD'], 'same-key'), error => {
+      assert.ok(api.uncertainOutcome(error));
+      assert.equal(error.confirmedRefusal, false);
+      assert.ok(error.message.includes('Reference ' + reference));
+      assert.doesNotMatch(error.message, /same-key|private|previously failed/);
+      return true;
+    });
+    assert.equal(calls, 1);
+  }
+});
+
+test('only verified codes identify a missing user and profile validation stays safe and traceable', async () => {
+  const headers = { 'X-Correlation-ID': 'profile-trace' };
+  for (const [body, missing] of [
+    [{ status: 404, error: 'Not Found' }, false],
+    [{ errorCode: 'USER_NOT_FOUND', code: 'UNRELATED' }, false],
+    [{ code: 'USER_NOT_FOUND' }, true],
+    [{ errorCode: 'USER_NOT_FOUND', code: 'USER_NOT_FOUND' }, true],
+  ]) {
+    globalThis.fetch = async () => Response.json({ ...body, message: 'private' }, { status: 404, headers });
+    await assert.rejects(api.getUser('123'), error => {
+      assert.equal(error.code === 'USER_NOT_FOUND', missing);
+      assert.equal(error.message.includes('User not found'), missing);
+      assert.match(error.message, /Reference profile-trace/);
+      assert.doesNotMatch(error.message, /private/);
+      return true;
+    });
+  }
+  globalThis.fetch = async () => Response.json({ code: 'VALIDATION_ERROR',
+    fieldErrors: [{ field: 'email', message: 'must not be blank' }, { field: 'firstName', message: 'private' }] },
+  { status: 400, headers });
+  await assert.rejects(api.createUser(sample), error => {
+    assert.equal(api.uncertainUserOutcome(error), false);
+    assert.match(error.message, /email.*must not be blank.*firstName.*Reference profile-trace/);
+    assert.doesNotMatch(error.message, /private/);
+    return true;
+  });
+});
+
+test('a route miss, lost response or malformed profile cannot confirm user creation', async () => {
+  for (const reply of [response({ status: 404, error: 'Not Found' }, 404), response({}, 201), null]) {
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls++;
+      if (!reply) throw new Error('private');
+      return reply;
+    };
+    await assert.rejects(api.createUser(sample), error => {
+      assert.ok(api.uncertainUserOutcome(error));
+      assert.match(error.message, /Reference /);
+      assert.doesNotMatch(error.message, /private/);
+      return true;
+    });
+    assert.equal(calls, 1);
+  }
 });
 
 test('pending wallet attempt survives a reload and clears after completion', () => {

@@ -4,7 +4,7 @@ import {
 } from '@mui/material';
 import type { UserRecord } from '../types';
 import { useQueryClient } from '@tanstack/react-query';
-import { updateProfile } from '../api/usersApi';
+import { apiMessage, updateProfile } from '../api/usersApi';
 
 interface UpdateProfileDialogProps {
   open: boolean;
@@ -42,14 +42,14 @@ export default function UpdateProfileDialog({ open, onClose, user }: UpdateProfi
     setFields((current) => ({ ...current, [field]: value }));
   }
 
-  /** Save editable fields; on failure retain the form for review. */
+  /** Save editable fields and retain the form with safe guidance if the update fails. */
   async function save() {
     if (!fields.firstName.trim() || !fields.lastName.trim() || (fields.phoneNumber && !/^\+[1-9]\d{7,14}$/.test(fields.phoneNumber))) {
       setError('Enter a first and last name and a valid international phone number.'); return;
     }
     setBusy(true); setError('');
     try { await updateProfile(user.id, fields); await queryClient.invalidateQueries({ queryKey: ['user', user.id] }); await queryClient.invalidateQueries({ queryKey: ['users'] }); onClose(); }
-    catch (err) { setError(err instanceof Error ? err.message : 'Unable to update profile.'); }
+    catch (err) { setError(apiMessage(err, 'Unable to update profile.')); }
     finally { setBusy(false); }
   }
 

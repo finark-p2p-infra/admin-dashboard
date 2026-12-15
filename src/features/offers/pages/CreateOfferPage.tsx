@@ -143,7 +143,7 @@ export default function CreateOfferPage() {
         try { sessionStorage.removeItem(PENDING_KEY); setPending(null); }
         catch { setPending({ ...attempt, uncertain: true }); }
         setMessage(attempt.payload.autoExpire === false && error instanceof OfferApiError && error.validationErrors?.expiresAt
-          ? 'The Offer service requires an expiry date. Select automatic expiry and choose a date and time.'
+          ? 'The Offer service requires an expiry date. Select automatic expiry and choose a date and time.' + (error.correlationId ? ' Reference ' + error.correlationId : '')
           : error instanceof Error ? error.message : 'Unable to create the offer.');
       }
     } finally { busyRef.current = false; setBusy(false); }
@@ -199,14 +199,15 @@ export default function CreateOfferPage() {
     <Button component={RouterLink} to="/offers" startIcon={<ArrowBackRoundedIcon />} sx={{ mb: 2, ml: -1 }}>Back to offers</Button>
     <Typography component="h1" variant="h4" sx={{ mb: 0.75 }}>Create offer</Typography>
     <Typography color="text.secondary" sx={{ mb: 3 }}>Prepare an offer on behalf of a user and review it before creating it.</Typography>
-    {message && <Alert severity={pending ? 'warning' : 'error'} sx={{ mb: 2 }}>{message}</Alert>}
+    {message && !pending && <Alert severity="error" sx={{ mb: 2 }}>{message}</Alert>}
     {recovery.unavailable && <Alert severity="error" sx={{ mb: 3 }}>Offer creation is unavailable because the recovery record could not be read. Check browser session storage before proceeding.</Alert>}
     {pending && <Alert severity="warning" sx={{ mb: 3 }}>
       <Typography fontWeight={700}>{busy ? 'Creating offer…' : 'Offer creation needs review'}</Typography>
+      {message && <Typography sx={{ overflowWrap: 'anywhere' }}>{message}</Typography>}
       <Typography variant="body2">{busy ? 'Waiting for the Offer service to respond.' : 'The request may have created an offer or reserved funds. Retry with this original request and key, or check the user’s offers and wallet before clearing it.'}</Typography>
       {!busy && pending.payload.expiresAt && <Typography variant="body2">After the expiry time, check the user’s offers and wallet to establish the outcome.</Typography>}
       <Typography variant="body2" sx={{ mt: 1 }}>User: {pending.userLabel || pending.userId} ({pending.userId}) · Sending: {pending.payload.amount} {pending.payload.fromCurrency} · Receiving: {pending.payload.expectedReceiveAmount} {pending.payload.toCurrency} · Expiry: {pending.payload.expiresAt ? new Date(pending.payload.expiresAt).toLocaleString() : 'No expiry'}</Typography>
-      <Typography variant="body2">Minimum: {pending.payload.minMatchAmount ?? 'None'} · Maximum: {pending.payload.maxMatchAmount ?? 'None'} · Request key: {pending.key}</Typography>
+      <Typography variant="body2">Minimum: {pending.payload.minMatchAmount ?? 'None'} · Maximum: {pending.payload.maxMatchAmount ?? 'None'}</Typography>
       <Stack direction={{ xs: 'column', sm: 'row' }} gap={1} sx={{ mt: 1.5 }}>
         <Button size="small" variant="outlined" disabled={busy} startIcon={busy ? <CircularProgress size={16} /> : undefined} onClick={() => void sendOffer({ ...pending, uncertain: true })}>{busy ? 'Creating…' : 'Retry original request'}</Button>
         <Button size="small" component={RouterLink} to="/offers" state={{ createdUserId: pending.userId }}>Check user’s offers</Button>
@@ -229,11 +230,11 @@ export default function CreateOfferPage() {
               }}
               onChange={(_, user) => { setValues((current) => ({ ...current, user, fromCurrency: '' })); setUserInput(user ? `${user.name} · ${user.email}` : ''); setErrors((current) => ({ ...current, user: undefined })); }}
               loading={searchPending || users.isFetching} disabled={Boolean(pending) || busy} noOptionsText={search.length < 2 ? 'Type at least two characters' : users.isError ? 'Unable to load users' : 'No users found'}
-              renderInput={(params) => <TextField {...params} required label="User" error={Boolean(errors.user || users.isError)} helperText={errors.user || (users.isError ? 'Unable to search users. Try again.' : 'Search by name or email; up to 20 results are shown.')} />} />
+              renderInput={(params) => <TextField {...params} required label="User" error={Boolean(errors.user || users.isError)} helperText={errors.user || (users.isError ? users.error.message : 'Search by name or email; up to 20 results are shown.')} />} />
           </Card>
           <Card variant="outlined" sx={{ p: { xs: 2.5, md: 3 } }}><Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: 2.5 }}><SwapHorizRoundedIcon color="primary" /><Box><Typography component="h2" variant="h6">Exchange details</Typography><Typography variant="body2" color="text.secondary">Each match must be at least 0.01 in both currencies before fees.</Typography></Box></Stack>
-            {availability.isError && <Alert severity="error" sx={{ mb: 2 }} action={<Button size="small" onClick={() => void availability.refetch()}>Retry</Button>}>Unable to load the user’s wallets.</Alert>}
-            {currencies.isError && <Alert severity="error" sx={{ mb: 2 }} action={<Button size="small" onClick={() => void currencies.refetch()}>Retry</Button>}>Unable to load supported currencies.</Alert>}
+            {availability.isError && <Alert severity="error" sx={{ mb: 2 }} action={<Button size="small" onClick={() => void availability.refetch()}>Retry</Button>}>{availability.error.message}</Alert>}
+            {currencies.isError && <Alert severity="error" sx={{ mb: 2 }} action={<Button size="small" onClick={() => void currencies.refetch()}>Retry</Button>}>{currencies.error.message}</Alert>}
             {values.user && availability.data && activeWallets.length < 2 && <Alert severity="info" sx={{ mb: 2 }}>The user needs active wallets for both currencies to settle an exchange. <Button size="small" component={RouterLink} to={`/users-wallets/${values.user.id}`}>View user wallets</Button></Alert>}
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1fr) 160px' }, gap: 2, mb: 2.5 }}>
               <TextField required fullWidth label="Amount to send" value={values.amount} onChange={(event) => updateField('amount', event.target.value)} error={Boolean(errors.amount)} helperText={errors.amount || 'Funds are reserved from the sending wallet.'} disabled={Boolean(pending) || busy} slotProps={{ htmlInput: { inputMode: 'decimal' } }} />

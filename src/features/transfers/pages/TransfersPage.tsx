@@ -6,7 +6,7 @@ import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { actOnTransfer, getTransfer, isTransferStatus, searchTransfers, transferStatuses, type TransferFilters } from '../api/transfersApi';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** Return a readable error without discarding service-supplied details. */
+/** Display the safe guidance selected by the Transfer client. */
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : 'Unable to load transfers.'; }
 
 /** Apply a supported status from the URL, otherwise open the unfiltered queue. */
@@ -91,7 +91,7 @@ function TransferOperations({ initialStatus }: { initialStatus: string }) {
           <Typography variant="body2">Amount: {item.amount} {item.currency} · Fee: {item.fee} {item.currency}</Typography><Typography variant="body2">Total debit: {item.totalDebitAmount} {item.currency}</Typography>
           <Typography variant="body2">Payout: {item.payoutMethod.replaceAll('_', ' ')} · {item.payoutMode}</Typography>
           {item.providerReference && <Typography variant="body2">Provider reference: {item.providerReference}</Typography>}
-          {(item.failureCode || item.failureReason) && <Alert severity="warning">{item.failureCode && `${item.failureCode}: `}{item.failureReason}</Alert>}
+          {!actionError && (item.failureCode || item.failureReason) && <Alert severity="warning">The transfer failed. Check its current status and available actions before continuing.</Alert>}
           {item.refundPending && <Alert severity="warning">A refund is being reconciled. Refresh the status before taking further action.</Alert>}
           {item.refunded && <Typography variant="body2">Refunded: {item.walletRefundReference ?? 'Yes'}</Typography>}
           {!item.retryEligible && item.retryUnavailableReason && <Typography variant="caption" color="text.secondary">Retry: {item.retryUnavailableReason}</Typography>}

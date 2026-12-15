@@ -57,7 +57,7 @@ export default function CreateDepositPage() {
       if (isDefinitiveFirstRejection(err, hadEarlierAttempt)) {
         try { sessionStorage.removeItem(storageKey); setPendingState({ attempt: null, unavailable: false }); } catch { /* Keep the recovery record if storage cannot be changed. */ }
         setError(err instanceof Error ? err.message : 'The deposit was rejected.');
-      } else setError(`${err instanceof Error ? err.message : 'The request failed.'} The result may be uncertain; retry the same request.`);
+      } else setError(`${err instanceof Error ? err.message : 'The request failed.'} Check the deposit status before retrying this request.`);
     }
     finally { setBusy(false); busyRef.current = false; }
   }
@@ -77,8 +77,9 @@ export default function CreateDepositPage() {
     <Typography color="text.secondary" sx={{ mt: 1, mb: 3 }}>Create a pending deposit for a user’s wallet.</Typography>
     <Alert severity="info" sx={{ mb: 3 }}>This creates a test record. It does not connect to a bank or verify a payment. Approve it from the Deposits queue to credit the wallet.</Alert>
     {pendingState.unavailable && <Alert severity="error" sx={{ mb: 2 }}>Recovery storage is unavailable or invalid. Resolve the saved request before creating another deposit.</Alert>}
-    {pendingState.attempt && <Alert severity="warning" sx={{ mb: 2 }}>A previous request for {pendingState.attempt.userLabel} may have created a deposit. <Button disabled={busy} onClick={() => void send(pendingState.attempt!)}>Retry same request</Button></Alert>}
-    {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+    {pendingState.attempt && <Alert severity="warning" sx={{ mb: 2, overflowWrap: 'anywhere' }}>
+      {error || <>A previous request for {pendingState.attempt.userLabel} may have created a deposit.</>} <Button disabled={busy} onClick={() => void send(pendingState.attempt!)}>Retry same request</Button></Alert>}
+    {error && !pendingState.attempt && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
     {result && <Alert severity="success" sx={{ mb: 2 }}>Deposit {result.depositReference} was created with status {result.status}. Deposit ID: {result.depositId}. <Button component={Link} to={`/deposits?depositId=${encodeURIComponent(result.depositId)}`}>Review deposit</Button></Alert>}
     <Card variant="outlined" sx={{ p: 3, maxWidth: 760 }}><Box component="form" onSubmit={submit}><Stack spacing={2.5}>
       <Autocomplete options={input.trim() !== search ? [] : users.data?.content ?? []} value={user} inputValue={input} filterOptions={options => options}
@@ -86,8 +87,8 @@ export default function CreateDepositPage() {
         onInputChange={(_, value, reason) => { setInput(value); if (reason === 'input' && user) { setUser(null); setCurrency(''); } }}
         onChange={(_, value) => { setUser(value); setCurrency(''); }} loading={users.isFetching}
         disabled={busy || Boolean(pendingState.attempt) || pendingState.unavailable}
-        renderInput={params => <TextField {...params} label="User" helperText={users.isError ? 'Unable to search users.' : 'Search active users by name or email.'} error={users.isError} />} />
-      {wallets.isError && <Alert severity="error" action={<Button onClick={() => void wallets.refetch()}>Retry</Button>}>Unable to load the user’s wallets.</Alert>}
+        renderInput={params => <TextField {...params} label="User" helperText={users.isError ? users.error.message : 'Search active users by name or email.'} error={users.isError} />} />
+      {wallets.isError && <Alert severity="error" action={<Button onClick={() => void wallets.refetch()}>Retry</Button>}>{wallets.error.message}</Alert>}
       {user && wallets.isSuccess && supported.length === 0 && <Alert severity="warning">This user needs an active CAD or NGN wallet before crediting a deposit.</Alert>}
       <TextField select label="Wallet currency" value={currency} onChange={e => setCurrency(e.target.value)} disabled={!user || wallets.isFetching || wallets.isError || busy || Boolean(pendingState.attempt)}>
         {supported.map(w => <MenuItem key={w.currency} value={w.currency}>{w.currency}</MenuItem>)}

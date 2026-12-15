@@ -1,3 +1,4 @@
+import { apiRequest } from '../../../shared/http/apiErrors';
 import { parseLosslessJson } from '../../fees/api/feesApi';
 
 export interface Transaction {
@@ -22,11 +23,8 @@ function decimal(value: unknown): value is string { return typeof value === 'str
 function timestamp(value: unknown): value is string { return typeof value === 'string' && Number.isFinite(Date.parse(value)); }
 /** Read JSON losslessly and surface service failures to the operator. */
 async function request(path: string): Promise<unknown> {
-  const response = await fetch(path);
-  let body: unknown;
-  try { body = parseLosslessJson(await response.text()); } catch { throw new Error(`Settlement service returned an unreadable response (${response.status}).`); }
-  if (!response.ok) throw new Error(object(body) && typeof body.message === 'string' ? body.message : `Settlement service request failed (${response.status}).`);
-  return body;
+  const result = await apiRequest(path, { service: 'Settlement', init: { method: 'GET' }, parse: parseLosslessJson });
+  return result.body;
 }
 /** Search the Settlement admin API with supported filters and server-side pagination. */
 export async function searchTransactions(filters: TransactionFilters): Promise<TransactionPage> {

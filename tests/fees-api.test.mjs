@@ -1,12 +1,8 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import ts from 'typescript';
+import { loadApi } from './load-api.mjs';
 
-// Exercise the production client with controlled HTTP responses and exact decimal tokens.
-const source = await readFile(new URL('../src/features/fees/api/feesApi.ts', import.meta.url), 'utf8');
-const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-const api = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
+const api = await loadApi('fees/api/feesApi');
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 
@@ -69,4 +65,35 @@ test('history uses exact reference and preserves participant and fee details', a
   assert.equal(result.content[0].participantRole, 'CREATOR');
   assert.equal(result.content[0].totalDebitAmount, '1234567890123.123457');
   assert.equal(result.content[0].feeConfigVersion, 1);
+});
+
+test('an exact fee conflict is public, route failures keep activation pending, and raw diagnostic text stays private', async () => {
+  const version = 'Fee configuration version already exists. Refresh configurations before retrying.';
+  for (const [status, payload, uncertain] of [
+    [409, { code: 'CONFLICT', message: version }, false],
+    [404, { status: 404, message: 'stacktrace' }, true],
+    [500, { code: 'CONFLICT', message: 'stacktrace' }, true],
+    [400, { message: ['stacktrace'] }, true],
+  ]) {
+    globalThis.fetch = async () => Response.json(payload, { status });
+    await assert.rejects(api.activateFeeConfig('id'), error => {
+      assert.equal(api.uncertainFeeWrite(error), uncertain);
+      assert.equal(error.message.includes(version), !uncertain);
+      assert.match(error.message, /Reference /);
+      assert.doesNotMatch(error.message, /stacktrace/);
+      return true;
+    });
+  }
+});
+
+test('activation stays unconfirmed for a draft, another configuration or a pending receipt', async () => {
+  const draft = JSON.parse(configuration);
+  const activated = { ...draft, status: 'ACTIVE' };
+  for (const [status, body] of [[200, draft], [200, { ...activated, id: 'other' }], [202, activated]]) {
+    globalThis.fetch = async () => Response.json(body, { status });
+    await assert.rejects(api.activateFeeConfig(draft.id), error =>
+      api.uncertainFeeWrite(error) && error.message.includes('Reference '));
+  }
+  globalThis.fetch = async () => Response.json(activated);
+  assert.equal((await api.activateFeeConfig(draft.id)).status, 'Active');
 });

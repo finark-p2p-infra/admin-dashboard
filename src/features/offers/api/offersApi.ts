@@ -1,3 +1,5 @@
+import { parseLosslessJson } from '../../fees/api/feesApi';
+import { apiRequest, DashboardApiError, isSafeReference } from '../../../shared/http/apiErrors';
 import { matchAmountUnits } from '../../../shared/utils/matchAmount';
 
 export type OfferStatus = 'OPEN' | 'PARTIALLY_FILLED' | 'FULLY_FILLED' | 'EXPIRED' | 'CANCELLED';
@@ -78,85 +80,19 @@ type RecoveryOffer = Pick<Offer, 'offerId' | 'userId' | 'fromCurrency'>;
 type OfferHttpResponse = { body: unknown; status: number; correlationId?: string };
 const correlationHeader = 'X-Correlation-Id';
 
-export class OfferApiError extends Error {
-  /** Preserve error details and a validated trace reference for diagnosis and reconciliation. */
-  constructor(message: string, public status?: number, public code?: string,
-              public validationErrors?: Record<string, string>, public correlationId?: string) {
-    super(message);
-  }
-}
+export class OfferApiError extends DashboardApiError {}
 
-/** Accept only IDs that can safely be copied from the UI into a log search. */
-function isCorrelationId(value: unknown): value is string {
-  return typeof value === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(value);
-}
-
-/** Quote JSON number tokens outside strings, preserving arbitrary-precision service amounts. */
-function parseLosslessJson(raw: string): unknown {
-  let output = '';
-  let inString = false;
-  let escaped = false;
-  for (let i = 0; i < raw.length;) {
-    const char = raw[i];
-    if (inString) {
-      output += char;
-      if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
-      else if (char === '"') inString = false;
-      i++;
-    } else if (char === '"') {
-      inString = true;
-      output += char;
-      i++;
-    } else if (char === '-' || (char >= '0' && char <= '9')) {
-      const token = raw.slice(i).match(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/);
-      if (!token) throw new Error('Invalid JSON number');
-      output += `"${token[0]}"`;
-      i += token[0].length;
-    } else { output += char; i++; }
-  }
-  return JSON.parse(output) as unknown;
-}
-
-/** Send an Offer request while retaining exact decimals and backend error information. */
+/** Keep exact financial tokens and trace every response without displaying untrusted diagnostics. */
 async function request(url: string, init?: RequestInit): Promise<unknown> {
-  return (await requestWithStatus(url, init)).body;
-}
-
-/** Retain HTTP status and resolve the reference for a traced request even if its response is unreadable. */
-async function requestWithStatus(url: string, init?: RequestInit, requestId?: string): Promise<OfferHttpResponse> {
-  let response: Response;
-  try { response = await fetch(url, init); }
-  catch {
-    if (requestId) console.warn('Offer recovery transport failure', { correlationId: requestId });
-    throw new OfferApiError('The Offer service could not be reached. The request outcome may be unknown.',
-      undefined, undefined, undefined, requestId);
-  }
-  const responseId = requestId ? response.headers.get(correlationHeader) : null;
-  const correlationId = isCorrelationId(responseId) ? responseId : requestId;
-  let body: unknown;
-  try { body = parseLosslessJson(await response.text()); }
-  catch {
-    if (!response.ok) {
-      throw new OfferApiError(`Offer service request failed (${response.status}).`, response.status,
-        undefined, undefined, correlationId);
-    }
-    throw new OfferApiError('The Offer service returned an unreadable response. The request outcome may be unknown.',
-      undefined, undefined, undefined, correlationId);
-  }
-  if (!response.ok) {
-    const error = body as { message?: string; code?: string; errorCode?: string; validationErrors?: Record<string, string> } | null;
-    throw new OfferApiError(error?.message || `Offer service request failed (${response.status}).`, response.status,
-      error?.errorCode || error?.code, error?.validationErrors, correlationId);
-  }
-  return { body, status: response.status, correlationId };
+  return (await apiRequest(url, { service: 'Offer', init, error: OfferApiError, parse: parseLosslessJson, expectedStatus: 200 })).body;
 }
 
 /** Classify a write response that may require reconciliation before any new request. */
 export function uncertainOutcome(error: unknown): boolean {
-  if (error instanceof OfferApiError && (error.code === 'ADMIN_IDENTITY_NOT_CONFIGURED' || error.code === 'USER_IDENTITY_NOT_CONFIGURED')) return false;
+  if (error instanceof OfferApiError && !error.ambiguous && ((error.status === 503 && error.code === 'ADMIN_IDENTITY_NOT_CONFIGURED')
+      || (error.status === 400 && error.code === 'USER_IDENTITY_NOT_CONFIGURED'))) return false;
   // A cancellation replay may return 409 even though the first request succeeded.
-  return !(error instanceof OfferApiError) || error.status === undefined || error.status >= 500
+  return !(error instanceof OfferApiError) || error.ambiguous || error.status === 404 || error.status === undefined || error.status >= 500
     || error.status === 408 || error.status === 409 || error.status === 429;
 }
 
@@ -302,21 +238,11 @@ function mapOfferMatch(value: unknown, offerId: string): OfferMatch {
 async function readOfferMatchingData(offerId: string, pageQuery?: URLSearchParams): Promise<unknown> {
   if (!uuidPattern.test(offerId)) throw new OfferApiError('Select a valid offer.');
   const resource = pageQuery ? `matches?${pageQuery}` : 'capacity';
-  const label = pageQuery ? 'match history' : 'capacity';
-  let response: Response;
-  try {
-    response = await fetch(`/internal/admin/exchanges/offers/${offerId}/${resource}`, {
-      method: 'GET', credentials: 'same-origin', redirect: 'error', cache: 'no-store', headers: { Accept: 'application/json' },
-    });
-  } catch {
-    throw new OfferApiError(`Could not reach Matching to load the offer ${label}.`);
-  }
-  if (response.status !== 200) throw new OfferApiError(`Could not load the offer ${label} from Matching.`, response.status);
-  try {
-    return parseLosslessJson(await response.text());
-  } catch {
-    throw new OfferApiError(`Matching returned an unreadable ${label} response.`);
-  }
+  const result = await apiRequest(`/internal/admin/exchanges/offers/${offerId}/${resource}`, {
+    service: 'Matching', error: OfferApiError, expectedStatus: 200, parse: parseLosslessJson,
+    init: { method: 'GET', credentials: 'same-origin', redirect: 'error', cache: 'no-store', headers: { Accept: 'application/json' } },
+  });
+  return result.body;
 }
 
 /** Compare exact offer amounts across services even when one omits trailing fractional zeros. */
@@ -382,20 +308,28 @@ export async function createOffer(userId: string, key: string, payload: CreateOf
     amount: payload.amount, expectedReceiveAmount: payload.expectedReceiveAmount,
     minMatchAmount: payload.minMatchAmount, maxMatchAmount: payload.maxMatchAmount,
     expiresAt: payload.expiresAt, autoExpire: payload.autoExpire };
-  return mapOffer(await request('/api/v2/offers', { method: 'POST',
+  const receipt = await apiRequest('/api/v2/offers', { service: 'Offer', error: OfferApiError,
+    parse: parseLosslessJson, expectedStatus: 201, init: {
+    method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-User-ID': userId, 'Idempotency-Key': key },
-    body: JSON.stringify(body) }));
+    body: JSON.stringify(body) } });
+  try {
+    const offer = mapOffer(receipt.body);
+    if (offer.userId === userId && offer.fromCurrency === payload.fromCurrency && offer.toCurrency === payload.toCurrency) return offer;
+  } catch { /* An unverified receipt must preserve the original request. */ }
+  throw new OfferApiError('Check the offer and wallet before proceeding.', undefined, undefined, undefined, receipt.correlationId, true);
 }
 
 /** Cancel an offer; a lost response must be reconciled because successful replays are not stored. */
 export async function cancelOffer(offerId: string, key: string, reason: string): Promise<CancelOfferResponse> {
-  const value = await request(`/api/v1/admin/offers/${encodeURIComponent(offerId)}/cancel`, { method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify({ reason }) });
+  const { body: value, correlationId } = await apiRequest(`/api/v1/admin/offers/${encodeURIComponent(offerId)}/cancel`, {
+    service: 'Offer', error: OfferApiError, parse: parseLosslessJson, expectedStatus: 200, init: { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify({ reason }) } });
   const result = value as Record<string, unknown> | null;
   if (!result || result.offerId !== offerId || result.status !== 'CANCELLED'
       || typeof result.adminId !== 'string' || typeof result.reason !== 'string' || typeof result.cancelledAt !== 'string'
       || !isNonnegativeDecimal(result.releasedAmount)) {
-    throw new OfferApiError('The Offer service returned an invalid cancellation response.');
+    throw new OfferApiError('The Offer service returned an invalid cancellation response.', undefined, undefined, undefined, correlationId, true);
   }
   return result as unknown as CancelOfferResponse;
 }
@@ -419,7 +353,8 @@ function recoveryRequest(url: string, init?: RequestInit): Promise<OfferHttpResp
   const requestId = crypto.randomUUID();
   const headers = new Headers(init?.headers);
   headers.set(correlationHeader, requestId);
-  return requestWithStatus(url, { credentials: 'same-origin', ...init, headers }, requestId);
+  return apiRequest(url, { service: 'Offer', init: { credentials: 'same-origin', ...init, headers },
+    error: OfferApiError, parse: parseLosslessJson });
 }
 
 /** Read authoritative offer accounting through the same-origin operator gateway. */
@@ -441,7 +376,7 @@ export async function getInactiveOfferFunds(offer: RecoveryOffer): Promise<Inact
 
 /** Retain the exact amount and distinguish a terminal backend result from an unresolved write. */
 function mapRecovery(response: OfferHttpResponse, offer: RecoveryOffer,
-                    method: 'GET' | 'POST', expectedId?: string): OfferFundRecovery {
+                    method: 'GET' | 'POST', expectedId?: string, retryKey?: string): OfferFundRecovery {
   const result = response.body as Record<string, unknown> | null;
   const failed = result?.status === 'FAILED';
   if (!result || result.offerId !== offer.offerId || result.currency !== offer.fromCurrency
@@ -451,7 +386,7 @@ function mapRecovery(response: OfferHttpResponse, offer: RecoveryOffer,
       || (!failed && result.status !== 'PENDING' && result.status !== 'CONFIRMED' && result.status !== 'NO_FUNDS')
       || (result.status === 'NO_FUNDS' ? isPositiveDecimal(result.amount) : !isPositiveDecimal(result.amount))
       || (result.status === 'CONFIRMED' ? !isOffsetTimestamp(result.confirmedAt) : result.confirmedAt !== null)
-      || (failed ? !isCorrelationId(result.failureReference) : result.failureReference != null)
+      || (failed ? !isSafeReference(result.failureReference, retryKey) : result.failureReference != null)
       || response.status !== (method === 'POST' && result.status === 'PENDING' ? 202 : 200)) {
     throw new OfferApiError('The Offer service returned an invalid recovery result.',
       undefined, undefined, undefined, response.correlationId);
@@ -468,7 +403,7 @@ export async function startOfferRecovery(offer: RecoveryOffer, key: string): Pro
   if (!uuidPattern.test(key)) throw new OfferApiError('The recovery request ID is invalid.', 400);
   const value = await recoveryRequest(`${offerRecoveryBase(offer)}/recoveries`, { method: 'POST',
     headers: { 'Idempotency-Key': key } });
-  return mapRecovery(value, offer, 'POST');
+  return mapRecovery(value, offer, 'POST', undefined, key);
 }
 
 /** Reads one existing operation without starting or retrying Wallet work. */

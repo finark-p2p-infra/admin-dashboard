@@ -2,11 +2,11 @@ import { useRef, useState } from 'react';
 import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import { Button, Link, Stack } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
-import { clearPendingWallet, createUser, createWallets, getCurrencies, savePendingWallet, uncertainOutcome, uncertainUserOutcome } from '../api/usersApi';
+import { ApiError, apiMessage, clearPendingWallet, createUser, createWallets, getCurrencies, savePendingWallet, uncertainOutcome, uncertainUserOutcome, withReference } from '../api/usersApi';
 import CreateUserPage from './CreateUserPage';
 import type { CreateUserFormValues } from './CreateUserPage';
 
-/** Coordinate user creation, optional wallet provisioning, and recovery after uncertain results. */
+/** Coordinate user and wallet creation with one traceable warning for each unresolved operation. */
 export default function CreateUserContainer() {
   const navigate = useNavigate();
   const currencies = useQuery({ queryKey: ['wallet-currencies'], queryFn: getCurrencies, retry: false });
@@ -17,7 +17,7 @@ export default function CreateUserContainer() {
     try { return sessionStorage.getItem('p2p-admin.pending-user') || ''; } catch { return ''; }
   });
 
-  /** Create the user once, then provision wallets as a separately recoverable operation. */
+  /** Save reconciliation details before submitting and surface only reviewed failure messages. */
   async function handleSubmit(values: CreateUserFormValues) {
     // A ref prevents duplicate requests before React has rendered the disabled state.
     if (submittingRef.current || uncertainUser) return;
@@ -37,7 +37,8 @@ export default function CreateUserContainer() {
     catch (cause) {
       if (uncertainUserOutcome(cause)) {
         setUncertainUser(values.email);
-      } else { sessionStorage.removeItem('p2p-admin.pending-user'); setError(cause instanceof Error ? cause.message : 'User creation failed.'); }
+        if (cause instanceof ApiError && cause.correlationId) setError(<span>Reference {cause.correlationId}</span>);
+      } else { sessionStorage.removeItem('p2p-admin.pending-user'); setError(apiMessage(cause, 'User creation failed.')); }
       setSubmitting(false);
       return;
     }
@@ -51,7 +52,8 @@ export default function CreateUserContainer() {
         clearPendingWallet(user.id);
       } catch (cause) {
         if (!uncertainOutcome(cause)) clearPendingWallet(user.id);
-        navigate(`/users-wallets/${encodeURIComponent(user.id)}`, { state: { created: true, walletError: cause instanceof Error ? cause.message : 'Wallet creation could not be completed.' } });
+        const walletError = 'User created. ' + apiMessage(cause, 'Wallet creation could not be completed.');
+        navigate(`/users-wallets/${encodeURIComponent(user.id)}`, { state: { created: true, walletError } });
         return;
       }
     }
@@ -61,8 +63,10 @@ export default function CreateUserContainer() {
 
   return <CreateUserPage onSubmit={handleSubmit} isSubmitting={submitting} isBlocked={Boolean(uncertainUser)} error={uncertainUser ? <Stack spacing={1}>
       <span>The creation result for {uncertainUser} is unknown. Check the <Link component={RouterLink} to="/users-wallets">users list</Link> before creating another user.</span>
-      <Button color="inherit" size="small" onClick={() => { sessionStorage.removeItem('p2p-admin.pending-user'); setUncertainUser(''); }}>I checked the users list</Button>
+      {error}
+      <Button color="inherit" size="small" onClick={() => { sessionStorage.removeItem('p2p-admin.pending-user'); setUncertainUser(''); setError(''); }}>I checked the users list</Button>
     </Stack> : error}
-    availableCurrencies={currencies.data ?? []} currencyError={currencies.isError ? 'Unable to load wallet currencies. You can still create a user without wallets.' : undefined}
+    availableCurrencies={currencies.data ?? []} currencyError={currencies.isError
+      ? withReference('Unable to load wallet currencies. You can still create a user without wallets.', currencies.error) : undefined}
     currenciesLoading={currencies.isLoading} />;
 }

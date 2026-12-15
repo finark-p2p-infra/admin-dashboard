@@ -7,6 +7,7 @@ const loader = await createServer({
 });
 after(() => loader.close());
 const api = await loader.ssrLoadModule('/src/features/exchanges/api/exchangesApi.ts');
+const confirmations = await loader.ssrLoadModule('/src/features/exchanges/api/exchangeConfirmations.ts');
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 const user = '00000000-0000-4000-8000-000000000010';
@@ -70,6 +71,89 @@ test('only an unused expiry for the submitted quote on the confirmation endpoint
   }
   globalThis.fetch = async () => Response.json(expired, { status: 409 });
   await assert.rejects(api.quoteExchange(user, input), api.uncertainExchangeOutcome);
+});
+
+/** Keep replay evidence isolated from the real browser and verify the exact serialized identity. */
+function confirmationStorage(t) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const entries = new Map();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => entries.get(key) ?? null,
+    setItem: (key, value) => entries.set(key, value),
+    removeItem: key => entries.delete(key),
+  } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  });
+  return entries;
+}
+
+test('unproven first and replay outcomes retain the same identity until an explicit verified expiry', async t => {
+  const storage = confirmationStorage(t);
+  const slot = 'p2p-exchange-confirmation-v2:' + id;
+  const key = 'aabbccdd-aabb-4000-8000-000000000000';
+  const saved = { userId: user, quoteId: id, key };
+  const expiry = { status: 409, errorCode: 'QUOTE_EXPIRED_UNUSED', quoteId: id };
+  const refused = { status: 422, errorCode: 'RECEIVING_WALLET_INELIGIBLE', currency: 'CAD' };
+  const calls = [];
+  t.mock.method(console, 'warn', () => {});
+  for (const [status, body] of [
+    [404, ''], [404, { status: 404, error: 'Not Found', path: '/api/v1/exchanges' }],
+    [400, {}], [401, {}], [403, {}], [408, {}], [429, {}], [500, {}],
+    ...['409.00000000000001', '409.0', '4.09e2'].map(token => [409, JSON.stringify(expiry).replace('409', token)]),
+    [409, '{'], [409, { ...expiry, status: '409' }], [409, { ...expiry, quoteId: offer }],
+    [409, { ...expiry, code: expiry.errorCode }], [409, { ...expiry, batchId: offer }],
+    [409, '{"quote\\u0049d":"' + offer + '",' + JSON.stringify(expiry).slice(1)],
+    [409, '{"status":400,' + JSON.stringify(expiry).slice(1)],
+    [422, '{"errorCode":"UNKNOWN",' + JSON.stringify(refused).slice(1)],
+    [422, { ...refused, code: 'OTHER' }], [422, { ...refused, batchId: id }], [422, { ...refused, offerId: key }],
+    [null, new TypeError('private-provider-failure')], [null, new DOMException('private-timeout', 'TimeoutError')],
+  ]) {
+    storage.clear();
+    calls.length = 0;
+    globalThis.fetch = async (_path, init) => {
+      calls.push(init);
+      if (body instanceof Error) throw body;
+      const text = typeof body === 'string' ? body : JSON.stringify({ ...body, message: 'private-' + key });
+      return new Response(text, { status, headers: { 'X-Correlation-ID': key } });
+    };
+    const first = await confirmations.submitExchangeConfirmation(user, id, key);
+    assert.equal(calls.length, 1);
+    assert.equal(storage.get(slot), JSON.stringify(saved));
+    const replay = await confirmations.resumeExchangeConfirmation(saved);
+    assert.equal(calls.length, 2);
+    assert.equal(storage.get(slot), JSON.stringify(saved));
+    for (const [index, outcome] of [first, replay].entries()) {
+      assert.equal(outcome.kind, 'uncertain');
+      assert.match(outcome.message, /outcome unknown/);
+      assert.ok(outcome.message.includes('Reference ' + calls[index].headers['X-Correlation-ID']));
+      assert.doesNotMatch(outcome.message, /private|declined|expired|aabbccdd/i);
+      assert.equal(calls[index].headers['Idempotency-Key'], key);
+      assert.equal(calls[index].body, JSON.stringify({ quoteId: id }));
+    }
+  }
+  globalThis.fetch = async () => Response.json(refused, { status: 422, headers: { 'X-Correlation-ID': user } });
+  const uncertain = await confirmations.resumeExchangeConfirmation(saved);
+  assert.equal(uncertain.kind, 'uncertain');
+  assert.doesNotMatch(uncertain.message, /declined/);
+  assert.ok(uncertain.message.includes('Reference ' + user));
+  assert.equal(storage.get(slot), JSON.stringify(saved));
+  globalThis.fetch = async () => Response.json(expiry, { status: 409 });
+  assert.equal((await confirmations.resumeExchangeConfirmation(saved)).kind, 'rejected');
+  assert.equal(storage.has(slot), false);
+});
+
+test('quote and status errors exclude private service details and keep the support reference', async () => {
+  globalThis.fetch = async () => Response.json({ status: 400, message: 'private-provider-failure' },
+    { status: 400, headers: { 'X-Correlation-ID': id } });
+  for (const send of [() => api.quoteExchange(user, input), () => api.getExchange(user, id)]) {
+    await assert.rejects(send, error => {
+      assert.doesNotMatch(error.message, /private-provider-failure/);
+      assert.ok(error.message.includes('Reference ' + id));
+      return true;
+    });
+  }
 });
 
 test('quote refusals identify the customer currency or affected offer without disclosing provider messages', async () => {
@@ -161,5 +245,21 @@ test('a malformed enhanced confirmation stays uncertain and cannot be presented 
     globalThis.fetch = async () => Response.json({ ...recovered, ...change });
     await assert.rejects(api.confirmExchange(user, 'stable-key', id), api.uncertainExchangeOutcome);
     await assert.rejects(api.getExchange(user, id), /invalid exchange/);
+  }
+});
+
+test('a mismatched receipt or batch never replaces an accepted confirmation', async t => {
+  const storage = confirmationStorage(t);
+  const slot = 'p2p-exchange-confirmation-v2:' + id;
+  const saved = { userId: user, quoteId: id, batchId: id, key: 'original-key' };
+  storage.set(slot, JSON.stringify(saved));
+  const final = result.replace('PENDING', 'SETTLED');
+  for (const [status, body] of [[202, final], [201, result], [201, final.replace(id, offer)],
+    [201, '{"status":"PENDING",' + final.slice(1)]]) {
+    globalThis.fetch = async () => new Response(body, { status });
+    const outcome = await confirmations.resumeExchangeConfirmation(saved);
+    assert.equal(outcome.kind, 'uncertain');
+    assert.match(outcome.message, /Reference /);
+    assert.equal(storage.get(slot), JSON.stringify(saved));
   }
 });

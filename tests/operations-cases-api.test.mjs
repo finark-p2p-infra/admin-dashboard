@@ -1,17 +1,8 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import ts from 'typescript';
+import { loadApi } from './load-api.mjs';
 
-/** Load the real case API and the shared lossless parser without changing bundler configuration. */
-function moduleUrl(source) {
-  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-  return `data:text/javascript;base64,${Buffer.from(js).toString('base64')}`;
-}
-
-const fees = await readFile(new URL('../src/features/fees/api/feesApi.ts', import.meta.url), 'utf8');
-const source = await readFile(new URL('../src/features/exchanges/api/operationsCasesApi.ts', import.meta.url), 'utf8');
-const api = await import(moduleUrl(source.replace('../../fees/api/feesApi', moduleUrl(fees))));
+const api = await loadApi('exchanges/api/operationsCasesApi');
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 
@@ -130,7 +121,7 @@ test('inconsistent eligibility, history, and pending release amounts fail closed
 });
 
 test('read errors are actionable and omit the raw upstream response', async () => {
-  for (const [status, expected] of [[403, /access .* denied/i], [404, /no exchange case/i], [503, /case reader configuration/i]]) {
+  for (const [status, expected] of [[403, /access .* denied/i], [404, /case or its route/i], [503, /case reader configuration/i]]) {
     globalThis.fetch = async () => new Response('private upstream details', { status });
     await assert.rejects(api.getOperationsExchangeCase(id), error => {
       assert.doesNotMatch(error.message, /private upstream details/);
