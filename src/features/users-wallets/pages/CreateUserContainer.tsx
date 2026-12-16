@@ -2,14 +2,14 @@ import { useRef, useState } from 'react';
 import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import { Button, Link, Stack } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
-import { ApiError, apiMessage, clearPendingWallet, createUser, createWallets, getCurrencies, savePendingWallet, uncertainOutcome, uncertainUserOutcome, withReference } from '../api/usersApi';
+import { ApiError, apiMessage, clearPendingWallet, createUser, createWallets, currencyMetadataQuery, savePendingWallet, uncertainOutcome, uncertainUserOutcome, withReference } from '../api/usersApi';
 import CreateUserPage from './CreateUserPage';
 import type { CreateUserFormValues } from './CreateUserPage';
 
 /** Coordinate user and wallet creation with one traceable warning for each unresolved operation. */
 export default function CreateUserContainer() {
   const navigate = useNavigate();
-  const currencies = useQuery({ queryKey: ['wallet-currencies'], queryFn: getCurrencies, retry: false });
+  const currencies = useQuery(currencyMetadataQuery);
   const [error, setError] = useState<React.ReactNode>('');
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
@@ -66,7 +66,7 @@ export default function CreateUserContainer() {
       {error}
       <Button color="inherit" size="small" onClick={() => { sessionStorage.removeItem('p2p-admin.pending-user'); setUncertainUser(''); setError(''); }}>I checked the users list</Button>
     </Stack> : error}
-    availableCurrencies={currencies.data ?? []} currencyError={currencies.isError
+    availableCurrencies={currencies.data?.currencies ?? []} currencyError={currencies.isError
       ? withReference('Unable to load wallet currencies. You can still create a user without wallets.', currencies.error) : undefined}
     currenciesLoading={currencies.isLoading} />;
 }

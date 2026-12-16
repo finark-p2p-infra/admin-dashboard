@@ -63,11 +63,11 @@ function result(status) {
   };
 }
 
-/** Render the actual quote control, checking that exchange status and retry stayed off the form. */
-function reviewQuoteIsDisabled(userId = customer, offerIds = [offer]) {
+/** Render the quote control with Wallet metadata, keeping status and retry actions off the form. */
+function reviewQuoteIsDisabled(userId = customer, offerIds = [offer], minorUnits = { CAD: 2, NGN: 2 }, sendAmount = '5') {
   const html = renderToStaticMarkup(createElement(ExchangePanel, {
-    search: userId && { userId, sourceCurrency: 'CAD', targetCurrency: 'NGN', sendAmount: '5' },
-    offerIds,
+    search: userId && { userId, sourceCurrency: 'CAD', targetCurrency: 'NGN', sendAmount },
+    offerIds, minorUnits,
     onLockChange: () => {},
   }));
   assert.doesNotMatch(html, /Exchange status|Resume settlement|Retry confirmation/);
@@ -97,6 +97,14 @@ test('saved outcomes never disable quoting for a valid selection, including the 
   }
   assert.equal(reviewQuoteIsDisabled(customer, []), true);
   assert.equal(reviewQuoteIsDisabled(null), true);
+});
+
+test('new quotes require both active currencies and an exact sending budget', () => {
+  assert.equal(reviewQuoteIsDisabled(customer, [offer], {}), true);
+  assert.equal(reviewQuoteIsDisabled(customer, [offer], { CAD: 2 }), true);
+  assert.equal(reviewQuoteIsDisabled(customer, [offer], { NGN: 2 }), true);
+  assert.equal(reviewQuoteIsDisabled(customer, [offer], { CAD: 2, NGN: 2 }, '1.011'), true);
+  assert.equal(reviewQuoteIsDisabled(customer, [offer], { CAD: 2, NGN: 2 }, '1.01000'), false);
 });
 
 test('an unknown and a pending confirmation for the same customer retain independent replay identities', async (t) => {
@@ -470,6 +478,19 @@ test('history separates quoted but unsettled principal from source never quoted 
   assert.match(history, /Quoted but unsettled.*20000\.0000 NGN.*Total unfulfilled.*70000\.0000 NGN/s);
   assert.match(history, /Target outstanding.*20\.0000 CAD/s);
   assert.doesNotMatch(history, /Returned to available balance|provisional/);
+});
+
+test('a four-place residual from historical liquidity remains visible in history and the confirmation notice', (t) => {
+  browserStorage(t);
+  const amounts = { ...partiallyCovered.amounts, requestedSourceAmount: '100000.0000',
+    quotedSourceAmount: '99999.9999', settledSourceAmount: '99999.9999', unquotedSourceAmount: '0.0001',
+    unfulfilledSourceAmount: '0.0001' };
+  const row = { ...partiallyCovered, amounts };
+  const history = renderReview(`/transactions/review?view=history&batchId=${batchId}`, row);
+  assert.match(history, /Outside the quote.*0\.0001 NGN/s);
+  const notice = exchangeSubmissionNotice({ kind: 'reported', result: row }, '0');
+  assert.equal(notice.severity, 'warning');
+  assert.match(notice.message, /0\.0001 NGN was outside the quote/);
 });
 
 test('unconfirmed dispatch, open review and recovery are provisional until Matching records a definitive decision', (t) => {

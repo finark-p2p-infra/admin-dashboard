@@ -130,9 +130,10 @@ class AdminUserWalletContracts(unittest.TestCase):
         self.request(409, USER, "POST", "/api/v1/users", body)
 
     def test_selected_wallets_discovery_and_idempotent_replay(self):
-        """Verify currency availability, selected wallets, and idempotent replay."""
+        """Verify active currency precision, selected wallets, and idempotent replay."""
         currencies = self.request(200, WALLET, "GET", "/internal/wallets/currencies")
         self.assertCountEqual(["CAD", "NGN"], currencies["currencies"])
+        self.assertEqual({"CAD": 2, "NGN": 2}, currencies["minorUnits"])
         user, _ = self.create_user()
         user_id = user["userId"]
         path = f"/internal/wallets/users/{user_id}"

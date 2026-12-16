@@ -1,3 +1,5 @@
+import { currencyMetadataQuery } from '../../users-wallets/api/usersApi';
+import { displayAmount } from '../../../shared/utils/matchAmount';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
@@ -41,8 +43,9 @@ export default function DepositsPage() {
   return <DepositReview key={`${initialStatus}:${initialDeposit}`} initialStatus={initialStatus} initialDeposit={initialDeposit} />;
 }
 
-/** Manage review decisions, explicit credit checks and confirmed recovery across the queue and selected deposit. */
+/** Show exact recorded amounts during review, credit checks and recovery even without current currency metadata. */
 function DepositReview({ initialStatus, initialDeposit }: { initialStatus: string; initialDeposit: string }) {
+  const units = useQuery(currencyMetadataQuery).data?.minorUnits;
   const client = useQueryClient();
   const [status, setStatus] = useState(initialStatus);
   const [page, setPage] = useState(0);
@@ -190,12 +193,12 @@ function DepositReview({ initialStatus, initialDeposit }: { initialStatus: strin
       <Box component="form" onSubmit={find} sx={{mt:2}}><Stack direction={{xs:'column', md:'row'}} spacing={2}><TextField fullWidth label="Deposit ID" value={reference} onChange={e=>setReference(e.target.value)} /><Button type="submit" disabled={busy || !reference.trim()}>Find deposit</Button></Stack></Box>
     </Card>
     <Card variant="outlined" sx={{mb:3}}>{list.isLoading && <Typography sx={{p:3}}>Loading deposits…</Typography>}{list.isError && <Alert severity="error">{message(list.error)} <Button onClick={() => void list.refetch()}>Retry</Button></Alert>}
-      {list.data && <><TableContainer><Table aria-label="Deposits"><TableHead><TableRow><TableCell>Reference</TableCell><TableCell>User</TableCell><TableCell>Amount</TableCell><TableCell>Status</TableCell><TableCell>Created</TableCell><TableCell>Action</TableCell></TableRow></TableHead><TableBody>{list.data.content.map(row => <TableRow key={row.depositId} selected={selected === row.depositId}><TableCell>{row.depositReference}</TableCell><TableCell sx={{overflowWrap:'anywhere'}}>{row.userId}</TableCell><TableCell>{row.amount} {row.currency}</TableCell><TableCell>{row.status.replaceAll('_',' ')}</TableCell><TableCell>{new Date(row.createdAt).toLocaleString()}</TableCell><TableCell><Button disabled={busy} onClick={() => openDeposit(row.depositId)} aria-label={`View deposit ${row.depositReference}`}>View</Button></TableCell></TableRow>)}</TableBody></Table></TableContainer>
+      {list.data && <><TableContainer><Table aria-label="Deposits"><TableHead><TableRow><TableCell>Reference</TableCell><TableCell>User</TableCell><TableCell>Amount</TableCell><TableCell>Status</TableCell><TableCell>Created</TableCell><TableCell>Action</TableCell></TableRow></TableHead><TableBody>{list.data.content.map(row => <TableRow key={row.depositId} selected={selected === row.depositId}><TableCell>{row.depositReference}</TableCell><TableCell sx={{overflowWrap:'anywhere'}}>{row.userId}</TableCell><TableCell>{displayAmount(row.amount, units?.[row.currency])} {row.currency}</TableCell><TableCell>{row.status.replaceAll('_',' ')}</TableCell><TableCell>{new Date(row.createdAt).toLocaleString()}</TableCell><TableCell><Button disabled={busy} onClick={() => openDeposit(row.depositId)} aria-label={`View deposit ${row.depositReference}`}>View</Button></TableCell></TableRow>)}</TableBody></Table></TableContainer>
         {!list.data.content.length && <Typography sx={{p:3}}>No deposits in this queue.</Typography>}
         <Stack direction="row" alignItems="center" spacing={2} sx={{p:2}}><Button disabled={page===0 || list.isFetching} onClick={()=>setPage(page-1)}>Previous</Button><Typography>Page {page+1} · {list.data.totalElements} deposits</Typography><Button disabled={(page+1)*list.data.size >= list.data.totalElements || list.isFetching} onClick={()=>setPage(page+1)}>Next</Button></Stack></>}
     </Card>
     {selected && <Box ref={detailsRef} sx={{ scrollMarginTop: { xs: 80, md: 88 } }}>
-      <DepositDetails deposit={item} loading={detail.isLoading} refreshing={detail.isFetching}
+      <DepositDetails deposit={item} scale={item && units?.[item.currency]} loading={detail.isLoading} refreshing={detail.isFetching}
         error={detail.isError ? message(detail.error) : undefined} actionFeedback={actionFeedback || null} actionsDisabled={actionsDisabled}
         onRefresh={() => void detail.refetch()} onAction={act} onRecover={recover} />
     </Box>}

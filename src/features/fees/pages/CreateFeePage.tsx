@@ -1,4 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { currencyMetadataQuery } from '../../users-wallets/api/usersApi';
+import { validateFeeAmounts } from '../feeAmounts';
+import type { MinorUnits } from '../../../shared/utils/matchAmount';
 import type { FormEvent } from 'react';
 import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
@@ -31,34 +35,19 @@ interface FormValues {
   effectiveTo: string;
 }
 
-type FormErrors = Partial<Record<'value' | 'minFee' | 'maxFee' | 'effectiveFrom' | 'effectiveTo', string>>;
+type FormErrors = Partial<Record<'currency' | 'value' | 'minFee' | 'maxFee' | 'effectiveFrom' | 'effectiveTo', string>>;
 
 const steps = ['Fee details', 'Collection', 'Review'];
 const pendingFeeKey = 'p2p-admin.pending-fee-config.v1';
 const initialValues: FormValues = {
-  type: 'Transaction', currency: 'CAD', method: 'Percentage', value: '', minFee: '', maxFee: '',
-  collection: 'Send amount', feeCurrency: 'Sending currency', effectiveFrom: '', effectiveTo: '',
+  type: 'Transaction', currency: '', method: 'Percentage', value: '', minFee: '', maxFee: '',
+  collection: 'Receive amount', feeCurrency: 'Receiving currency', effectiveFrom: '', effectiveTo: '',
 };
 const collections: { value: Collection; description: string; icon: typeof ArrowOutwardRoundedIcon }[] = [
   { value: 'Send amount', description: 'Add the fee to the amount the participant sends.', icon: ArrowOutwardRoundedIcon },
   { value: 'Receive amount', description: 'Deduct the fee from the amount the participant receives.', icon: SouthWestRoundedIcon },
   { value: 'Available wallet balance', description: 'Collect the fee from the participant’s available wallet balance.', icon: AccountBalanceWalletOutlinedIcon },
 ];
-
-/** Check decimals against the Fee service's NUMERIC(19,6) range. */
-function isDecimal(value: string): boolean {
-  const match = /^(\d+)(?:\.\d{1,6})?$/.exec(value.trim());
-  return Boolean(match && (match[1].replace(/^0+/, '') || '0').length <= 13);
-}
-
-/** Compare validated decimal strings exactly, without rounding large values in JavaScript. */
-function decimalGreaterThan(left: string, right: string): boolean {
-  const toUnits = (value: string) => {
-    const [whole, fraction = ''] = value.trim().split('.');
-    return BigInt(whole) * 1000000n + BigInt(fraction.padEnd(6, '0'));
-  };
-  return toUnits(left) > toUnits(right);
-}
 
 /** Summarize the saved command so an operator can find it after a reload. */
 function describePending(raw: string): string {
@@ -78,16 +67,9 @@ function describePending(raw: string): string {
   return 'The saved request details are unavailable; check the configuration list carefully.';
 }
 
-/** Validate fee amounts, bounds, and the effective period before advancing or saving. */
-function validate(values: FormValues): FormErrors {
-  const errors: FormErrors = {};
-  if (!isDecimal(values.value)) errors.value = 'Enter up to 13 whole digits and six decimal places.';
-  else if (values.method === 'Percentage' && decimalGreaterThan(values.value, '100')) errors.value = 'Percentage must not exceed 100.';
-  if (values.minFee && !isDecimal(values.minFee)) errors.minFee = 'Enter up to 13 whole digits and six decimal places.';
-  if (values.maxFee && !isDecimal(values.maxFee)) errors.maxFee = 'Enter up to 13 whole digits and six decimal places.';
-  if (values.minFee && values.maxFee && !errors.minFee && !errors.maxFee && decimalGreaterThan(values.minFee, values.maxFee)) {
-    errors.maxFee = 'Maximum fee must be at least the minimum fee.';
-  }
+/** Validate exact fee terms and the effective period before advancing or saving. */
+function validate(values: FormValues, units: MinorUnits): FormErrors {
+  const errors: FormErrors = validateFeeAmounts(values, units);
   const from = new Date(values.effectiveFrom).getTime();
   const to = new Date(values.effectiveTo).getTime();
   if (!values.effectiveFrom || Number.isNaN(from)) errors.effectiveFrom = 'Select an effective date and time.';
@@ -98,9 +80,11 @@ function validate(values: FormValues): FormErrors {
   return errors;
 }
 
-/** Create a draft fee rule, protecting against duplicate writes after an unknown result. */
+/** Create a draft using active currencies and keep unresolved submissions available for reconciliation. */
 export default function CreateFeePage() {
   const navigate = useNavigate();
+  const catalogue = useQuery(currencyMetadataQuery);
+  const metadata = catalogue.isError ? undefined : catalogue.data;
   const [step, setStep] = useState(0);
   const [values, setValues] = useState<FormValues>(initialValues);
   const [errors, setErrors] = useState<FormErrors>({});
@@ -125,22 +109,22 @@ export default function CreateFeePage() {
     setErrors((current) => ({ ...current, [field]: undefined }));
   }
 
-  /** Advance only when the fee details are valid and no write needs reconciliation. */
+  /** Advance only with current currency metadata, valid fee terms and no uncertain write. */
   function handleContinue(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (savingRef.current || pending) return;
+    if (savingRef.current || pending || !metadata) return;
     if (step === 0) {
-      const next = validate(values);
+      const next = validate(values, metadata.minorUnits);
       setErrors(next);
       if (Object.keys(next).length) return;
     }
     setStep((current) => Math.min(current + 1, steps.length - 1));
   }
 
-  /** Persist a draft once; an uncertain result blocks repeat writes until manually checked. */
+  /** Recheck current precision and persist once. Reconcile uncertain writes manually. */
   async function saveDraft() {
-    if (savingRef.current || pending) return;
-    const next = validate(values);
+    if (savingRef.current || pending || !metadata) return;
+    const next = validate(values, metadata.minorUnits);
     if (Object.keys(next).length) { setErrors(next); setStep(0); return; }
     savingRef.current = true;
     setSaving(true);
@@ -217,6 +201,9 @@ export default function CreateFeePage() {
       <Button component={RouterLink} to="/fees" startIcon={<ArrowBackRoundedIcon />} sx={{ mb: 2, ml: -1 }}>Back to fee configurations</Button>
       <Typography component="h1" variant="h4" sx={{ mb: 0.75 }}>Create fee configuration</Typography>
       <Typography color="text.secondary" sx={{ mb: 2 }}>Set up a fee rule and review it before saving a draft.</Typography>
+      {catalogue.isPending && <Typography role="status">Loading currencies…</Typography>}
+      {catalogue.isError && <Alert severity="error" sx={{ mb: 2 }}
+        action={<Button onClick={() => void catalogue.refetch()}>Retry</Button>}>{catalogue.error.message}</Alert>}
       {pending && <Alert severity="warning" sx={{ mb: 3 }}>
         {saveError || 'The previous fee creation result is unknown.'} Check the fee configurations for the intended rule before creating another.
         <Typography variant="body2" sx={{ mt: 0.5, overflowWrap: 'anywhere' }}>{describePending(pending)}</Typography>
@@ -232,7 +219,7 @@ export default function CreateFeePage() {
       </Stepper>
 
       <Box component="form" noValidate onSubmit={handleContinue}>
-        <Box component="fieldset" disabled={saving || Boolean(pending)} sx={{ border: 0, p: 0, m: 0, minWidth: 0 }}>
+        <Box component="fieldset" disabled={saving || Boolean(pending) || !metadata} sx={{ border: 0, p: 0, m: 0, minWidth: 0 }}>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1.6fr) minmax(300px, 1fr)' }, gap: 2.5, alignItems: 'start' }}>
           <Card variant="outlined" sx={{ p: { xs: 2.5, md: 3 }, minWidth: 0 }}>
             {step === 0 && <>
@@ -243,9 +230,10 @@ export default function CreateFeePage() {
                   {(['Transaction', 'Transfer', 'Withdrawal', 'FX spread'] as const).map((type) => <MenuItem key={type} value={type}>{type}</MenuItem>)}
                 </TextField>
                 <TextField select label={values.type === 'Transaction' ? 'Participant’s sending currency' : 'Rule currency'} value={values.currency}
-                  helperText={values.type === 'Transaction' ? 'Used to select this rule; the fee currency is chosen in the next step.' : undefined}
+                  error={Boolean(errors.currency)}
+                  helperText={errors.currency || (values.type === 'Transaction' ? 'Flat fees and limits must fit every receiving currency.' : undefined)}
                   onChange={(event) => updateField('currency', event.target.value)} fullWidth>
-                  {['CAD', 'NGN'].map((currency) => <MenuItem key={currency} value={currency}>{currency}</MenuItem>)}
+                  {metadata?.currencies.map((currency) => <MenuItem key={currency} value={currency}>{currency}</MenuItem>)}
                 </TextField>
                 <TextField select label="Calculation method" value={values.method} onChange={(event) => updateField('method', event.target.value as FeeMethod)} fullWidth>
                   {(['Percentage', 'Flat'] as const).map((method) => <MenuItem key={method} value={method}>{method}</MenuItem>)}
@@ -296,7 +284,7 @@ export default function CreateFeePage() {
                   The receiving currency depends on the participant’s exchange.
                 </Typography>}
                 <RadioGroup value={values.feeCurrency} onChange={(event) => updateField('feeCurrency', event.target.value as CurrencySide)}>
-                  <FormControlLabel value="Sending currency" control={<Radio />} label="Sending currency (default)" />
+                  <FormControlLabel value="Sending currency" control={<Radio />} label="Sending currency" />
                   <FormControlLabel value="Receiving currency" control={<Radio />} label="Receiving currency" />
                 </RadioGroup>
               </FormControl>}

@@ -10,10 +10,10 @@ import {
   MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField,
   Tooltip, Typography,
 } from '@mui/material';
-import { matchAmountUnits } from '../../../shared/utils/matchAmount';
+import { amountHint, matchAmountUnits } from '../../../shared/utils/matchAmount';
 import ExchangePanel from '../../exchanges/components/ExchangePanel';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import { getCurrencies, listUsers } from '../../users-wallets/api/usersApi';
+import { currencyMetadataQuery, listUsers } from '../../users-wallets/api/usersApi';
 import type { UserRecord } from '../../users-wallets/types';
 import { searchMarketplaceOffers } from '../api/offersApi';
 import type { MarketplaceCursor, MarketplaceOffer } from '../api/offersApi';
@@ -32,7 +32,7 @@ function displayExpiry(value: string | null): string {
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
 }
 
-/** Discover live marketplace offers for one user and retain their selection order locally. */
+/** Discover marketplace offers for an exact customer budget and keep the selected order for Matching. */
 export default function DiscoverOffersPage({ exchangeMode = false }: { exchangeMode?: boolean }) {
   const [exchangeLocked, setExchangeLocked] = useState(false);
   const [user, setUser] = useState<UserRecord | null>(null);
@@ -54,12 +54,15 @@ export default function DiscoverOffersPage({ exchangeMode = false }: { exchangeM
   }, [userInput]);
   const users = useQuery({ queryKey: ['offer-user-search', userSearch], queryFn: () => listUsers(userSearch, 'Active', 0),
     enabled: userSearch.length >= 2 && !user, retry: false });
-  const currencies = useQuery({ queryKey: ['wallet-currencies'], queryFn: getCurrencies, retry: false });
+  const currencies = useQuery(currencyMetadataQuery);
+  const supported = currencies.data?.currencies ?? [];
+  const minorUnits = currencies.isSuccess ? currencies.data.minorUnits : {};
+  const sendHint = amountHint(sourceCurrency, minorUnits[sourceCurrency]);
   const searchPending = !user && userInput.trim() !== userSearch;
   const results = useQuery({
     queryKey: ['marketplace-offers', search, cursor, generation],
-    queryFn: () => searchMarketplaceOffers({ ...search!, allowPartial: true, size: 20, cursor: cursor ?? undefined }),
-    enabled: Boolean(search), retry: false,
+    queryFn: () => searchMarketplaceOffers({ ...search!, allowPartial: true, size: 20, cursor: cursor ?? undefined }, minorUnits),
+    enabled: Boolean(search) && currencies.isSuccess, retry: false,
   });
   const offers = results.data?.content ?? [];
 
@@ -72,13 +75,13 @@ export default function DiscoverOffersPage({ exchangeMode = false }: { exchangeM
     setFieldError('');
   }
 
-  /** Search only when the customer can fund at least one minimum match. */
+  /** Validate the customer's sending currency and budget before querying the inverse maker pair. */
   function searchOffers(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!user) { setFieldError('Select the user whose exchange you are searching for.'); return; }
     if (!sourceCurrency || !targetCurrency || sourceCurrency === targetCurrency) { setFieldError('Choose two different currencies.'); return; }
-    if (!currencies.data?.includes(sourceCurrency) || !currencies.data?.includes(targetCurrency)) { setFieldError('Choose supported currencies.'); return; }
-    if (matchAmountUnits(sendAmount) === null) { setFieldError('Enter at least 0.01 with up to 15 whole digits and four decimal places.'); return; }
+    if (!supported.includes(sourceCurrency) || !supported.includes(targetCurrency)) { setFieldError('Choose supported currencies.'); return; }
+    if (matchAmountUnits(sendAmount, minorUnits[sourceCurrency]) === null) { setFieldError(sendHint); return; }
     setFieldError('');
     setSelected([]);
     setCursor(null);
@@ -150,13 +153,14 @@ export default function DiscoverOffersPage({ exchangeMode = false }: { exchangeM
             noOptionsText={userSearch.length < 2 ? 'Type at least two characters' : users.isError ? 'Unable to load users' : 'No users found'}
             renderInput={(params) => <TextField {...params} required label="User" error={users.isError} helperText={users.isError ? users.error.message : 'Search active users by name or email.'} />} />
           <TextField required label="Amount to send" value={sendAmount} onChange={(event) => { setSendAmount(event.target.value); invalidateSearch(); }}
-            helperText="Minimum send amount is 0.01." slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
+            helperText={sourceCurrency ? sendHint : 'Select the sending currency to see its limits.'}
+            error={fieldError === sendHint} slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 2 }}>
             <TextField select required label="Send currency" value={sourceCurrency} onChange={(event) => { setSourceCurrency(event.target.value); invalidateSearch(); }} disabled={currencies.isFetching || currencies.isError}>
-              {(currencies.data ?? []).map((currency) => <MenuItem key={currency} value={currency}>{currency}</MenuItem>)}
+              {supported.map((currency) => <MenuItem key={currency} value={currency}>{currency}</MenuItem>)}
             </TextField>
             <TextField select required label="Receive currency" value={targetCurrency} onChange={(event) => { setTargetCurrency(event.target.value); invalidateSearch(); }} disabled={currencies.isFetching || currencies.isError}>
-              {(currencies.data ?? []).map((currency) => <MenuItem key={currency} value={currency}>{currency}</MenuItem>)}
+              {supported.map((currency) => <MenuItem key={currency} value={currency}>{currency}</MenuItem>)}
             </TextField>
           </Box>
         </Box>
@@ -228,6 +232,6 @@ export default function DiscoverOffersPage({ exchangeMode = false }: { exchangeM
         {results.isFetching && <Stack direction="row" alignItems="center" spacing={1} sx={{ mt: 1.5 }}><CircularProgress size={14} /><Typography variant="caption" color="text.secondary">Updating availability</Typography></Stack>}
       </Card>
     </Box></Box>
-    {exchangeMode && <ExchangePanel search={search} offerIds={selected.map((offer) => offer.offerId)} onLockChange={setExchangeLocked} />}
+    {exchangeMode && <ExchangePanel search={search} offerIds={selected.map((offer) => offer.offerId)} minorUnits={minorUnits} onLockChange={setExchangeLocked} />}
   </Box>;
 }

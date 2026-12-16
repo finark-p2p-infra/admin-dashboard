@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, Card, Divider, Link, Snackbar, Stack, Typography } from '@mui/material';
 import { Link as RouterLink } from 'react-router-dom';
+import { isCurrencyScale, matchAmountUnits, type MinorUnits } from '../../../shared/utils/matchAmount';
 import { submitExchangeConfirmation } from '../api/exchangeConfirmations';
 import { quoteExchange, type ExchangeQuote } from '../api/exchangesApi';
 import { exchangeSubmissionNotice } from '../casePresentation';
 
 interface Terms { userId: string; sourceCurrency: string; targetCurrency: string; sendAmount: string }
 interface QuoteDraft { selectionKey: string; quote: ExchangeQuote; retryKey?: string }
-interface Props { search: Terms | null; offerIds: string[]; onLockChange: (locked: boolean) => void }
+interface Props { search: Terms | null; offerIds: string[]; minorUnits: MinorUnits; onLockChange: (locked: boolean) => void }
 
-/** Quote and submit the current offer selection, then show the submission notification. */
-export default function ExchangePanel({ search, offerIds, onLockChange }: Props) {
+/** Apply active currency scales to new budgets only. Keep locked quotes available for confirmation. */
+export default function ExchangePanel({ search, offerIds, minorUnits, onLockChange }: Props) {
   const [draft, setDraft] = useState<QuoteDraft | null>(null);
   const [busy, setBusy] = useState(false);
   const [draftError, setDraftError] = useState('');
@@ -18,8 +19,9 @@ export default function ExchangePanel({ search, offerIds, onLockChange }: Props)
   const [clock, setClock] = useState(Date.now);
   const requestInProgress = useRef(false);
   const selectionKey = `${search?.userId ?? ''}|${search?.sourceCurrency ?? ''}|${search?.targetCurrency ?? ''}|${search?.sendAmount ?? ''}|${offerIds.join(',')}`;
-  const canQuote = search !== null && offerIds.length > 0;
-  const quote = canQuote && draft?.selectionKey === selectionKey ? draft.quote : null;
+  const canQuote = search !== null && offerIds.length > 0 && isCurrencyScale(minorUnits[search.targetCurrency])
+    && matchAmountUnits(search.sendAmount, minorUnits[search.sourceCurrency]) !== null;
+  const quote = draft?.selectionKey === selectionKey ? draft.quote : null;
   const expired = quote !== null && Date.parse(quote.expiresAt) <= clock;
 
   useEffect(() => { setDraft(null); setDraftError(''); }, [selectionKey]);
@@ -30,7 +32,7 @@ export default function ExchangePanel({ search, offerIds, onLockChange }: Props)
     return () => window.clearInterval(timer);
   }, [quote]);
 
-  /** Request a new quote for the selected user and ordered offers. */
+  /** Request a new quote using the original budget text and current currency metadata. */
   async function makeQuote() {
     if (!canQuote || requestInProgress.current) return;
     requestInProgress.current = true;
@@ -40,7 +42,7 @@ export default function ExchangePanel({ search, offerIds, onLockChange }: Props)
     try {
       const response = await quoteExchange(search.userId, {
         offerIds, sourceCurrency: search.sourceCurrency, targetCurrency: search.targetCurrency, sourceAmount: search.sendAmount,
-      });
+      }, minorUnits);
       setClock(Date.now());
       setDraft({ selectionKey, quote: response });
     } catch (error) {
@@ -77,7 +79,7 @@ export default function ExchangePanel({ search, offerIds, onLockChange }: Props)
           <Typography variant="body2">User ID: {search?.userId}</Typography>
           <Typography>Requested: {quote.requestedSourceAmount} {quote.sourceCurrency}</Typography>
           <Typography>Covered: {quote.sourceAmount} {quote.sourceCurrency}</Typography>
-          <Typography>Unmatched: {quote.unallocatedSourceAmount} {quote.sourceCurrency}</Typography>
+          <Typography>Unmatched: {quote.unallocatedSourceAmount} {quote.sourceCurrency} · Any unused funds stay in the sending wallet.</Typography>
           <Typography>Gross received: {quote.targetAmount} {quote.targetCurrency}</Typography>
           <Typography>Expires: {new Date(quote.expiresAt).toLocaleString()}</Typography>
           {expired && <Alert severity="warning">This quote has expired. Request a new quote.</Alert>}
@@ -93,7 +95,7 @@ export default function ExchangePanel({ search, offerIds, onLockChange }: Props)
           ))}
           <Stack direction="row" gap={1} flexWrap="wrap">
             <Button variant="contained" disabled={busy || expired} onClick={() => void confirmQuote()}>Confirm exchange</Button>
-            <Button disabled={busy} onClick={() => void makeQuote()}>Refresh quote</Button>
+            <Button disabled={!canQuote || busy} onClick={() => void makeQuote()}>Refresh quote</Button>
           </Stack>
         </Stack>
       ) : (

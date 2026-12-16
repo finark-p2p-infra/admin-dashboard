@@ -1,6 +1,7 @@
 import { parseLosslessJson } from '../../fees/api/feesApi';
 import { apiRequest, DashboardApiError, isSafeReference } from '../../../shared/http/apiErrors';
-import { matchAmountUnits } from '../../../shared/utils/matchAmount';
+import { amountHint, decimalUnits, isCurrencyScale, matchAmountUnits, sameStoredAmount, type MinorUnits } from '../../../shared/utils/matchAmount';
+import { validateOfferAmounts } from '../offerAmounts';
 
 export type OfferStatus = 'OPEN' | 'PARTIALLY_FILLED' | 'FULLY_FILLED' | 'EXPIRED' | 'CANCELLED';
 
@@ -129,15 +130,18 @@ function isOfferExpiry(value: unknown): value is string | null {
   return value === null || isOffsetTimestamp(value);
 }
 
-/** Fetch one live page for a budget of at least 0.01 and retain its exact continuation cursor. */
-export async function searchMarketplaceOffers(search: MarketplaceSearch): Promise<MarketplacePage> {
+/** Check the customer's budget against Wallet's active scales and retain the service's exact cursor. */
+export async function searchMarketplaceOffers(search: MarketplaceSearch, minorUnits: MinorUnits): Promise<MarketplacePage> {
   const source = search.sourceCurrency.toUpperCase();
   const target = search.targetCurrency.toUpperCase();
   const size = search.size ?? 20;
   if (!uuidPattern.test(search.userId) || !/^[A-Z]{3}$/.test(source) || !/^[A-Z]{3}$/.test(target) || source === target
-      || matchAmountUnits(search.sendAmount) === null || !Number.isInteger(size) || size < 1 || size > 100
+      || !isCurrencyScale(minorUnits?.[target]) || !Number.isInteger(size) || size < 1 || size > 100
       || (search.allowPartial !== undefined && typeof search.allowPartial !== 'boolean')) {
-    throw new OfferApiError('Choose a user, different currencies, and a send amount of at least 0.01 with up to four decimal places.', 400, 'INVALID_MARKETPLACE_SEARCH');
+    throw new OfferApiError('Choose a user and two different supported currencies.', 400, 'INVALID_MARKETPLACE_SEARCH');
+  }
+  if (matchAmountUnits(search.sendAmount, minorUnits[source]) === null) {
+    throw new OfferApiError(amountHint(source, minorUnits[source]), 400, 'INVALID_MARKETPLACE_SEARCH');
   }
   const cursor = search.cursor;
   if (cursor && (!isPositiveDecimal(cursor.rate) || !isOffsetTimestamp(cursor.createdAt)
@@ -289,14 +293,23 @@ export async function listOfferMatches(offerId: string, page = 0): Promise<Offer
     totalElements, totalPages, first: result.first, last: result.last };
 }
 
-/** Create an offer on behalf of the selected user, retaining the same key and payload for recovery. */
-export async function createOffer(userId: string, key: string, payload: CreateOfferPayload): Promise<Offer> {
-  // Reject values that the Offer and Wallet NUMERIC(19,4) columns cannot represent exactly.
+/** Verify new V2 terms against the active currency scales without rewriting the reviewed payload. */
+export async function createOffer(userId: string, key: string, payload: CreateOfferPayload, minorUnits: MinorUnits): Promise<Offer> {
+  const errors = validateOfferAmounts({
+    fromCurrency: payload.fromCurrency, toCurrency: payload.toCurrency, amount: payload.amount,
+    receiveAmount: payload.expectedReceiveAmount, minimum: payload.minMatchAmount ?? '', maximum: payload.maxMatchAmount ?? '',
+  }, minorUnits);
+  const message = Object.values(errors)[0];
+  if (message) throw new OfferApiError(message, 400, 'INVALID_OFFER_AMOUNT');
+  return submitSavedOffer(userId, key, payload);
+}
+
+/** Submit the saved key and terms unchanged. A contradictory receipt must leave recovery available. */
+export async function submitSavedOffer(userId: string, key: string, payload: CreateOfferPayload): Promise<Offer> {
   const amounts = [payload.amount, payload.expectedReceiveAmount, payload.minMatchAmount, payload.maxMatchAmount];
   if (typeof payload.amount !== 'string' || typeof payload.expectedReceiveAmount !== 'string'
-      || !amounts.every((value) => value === null || (typeof value === 'string' && /^\d+(?:\.\d{1,4})?$/.test(value)
-      && value.split('.')[0].replace(/^0+/, '').length <= 15))) {
-    throw new OfferApiError('Offer amounts must have no more than 15 whole digits and four decimal places.', 400, 'INVALID_OFFER_AMOUNT');
+      || !amounts.every((value) => value === null || decimalUnits(value, 4, 15) !== null)) {
+    throw new OfferApiError('An offer amount cannot be stored exactly.', 400, 'INVALID_OFFER_AMOUNT');
   }
   if ((payload.autoExpire !== undefined && typeof payload.autoExpire !== 'boolean')
       || (payload.expiresAt != null && !isOffsetTimestamp(payload.expiresAt))
@@ -315,7 +328,11 @@ export async function createOffer(userId: string, key: string, payload: CreateOf
     body: JSON.stringify(body) } });
   try {
     const offer = mapOffer(receipt.body);
-    if (offer.userId === userId && offer.fromCurrency === payload.fromCurrency && offer.toCurrency === payload.toCurrency) return offer;
+    if (offer.userId === userId && offer.fromCurrency === payload.fromCurrency && offer.toCurrency === payload.toCurrency
+        && sameStoredAmount(payload.amount, offer.totalAmount)
+        && sameStoredAmount(payload.expectedReceiveAmount, offer.expectedReceiveAmount)
+        && (payload.minMatchAmount === null ? offer.minMatchAmount === null : sameStoredAmount(payload.minMatchAmount, offer.minMatchAmount))
+        && (payload.maxMatchAmount === null ? offer.maxMatchAmount === null : sameStoredAmount(payload.maxMatchAmount, offer.maxMatchAmount))) return offer;
   } catch { /* An unverified receipt must preserve the original request. */ }
   throw new OfferApiError('Check the offer and wallet before proceeding.', undefined, undefined, undefined, receipt.correlationId, true);
 }

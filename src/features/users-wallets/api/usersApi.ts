@@ -1,4 +1,5 @@
-import { apiRequest, DashboardApiError } from '../../../shared/http/apiErrors';
+import { apiRequest, DashboardApiError, uniqueFields } from '../../../shared/http/apiErrors';
+import { displayAmount, isCurrencyScale, type MinorUnits } from '../../../shared/utils/matchAmount';
 import type { CreateUserFormValues } from '../pages/CreateUserPage';
 import type { UserRecord, WalletSummary } from '../types';
 
@@ -56,9 +57,13 @@ function mapUser(user: ApiUser): UserRecord {
     countryOfResidence: user.countryOfResidence ?? undefined, nationality: user.nationality ?? undefined,
     kycStatus: user.kycStatus ?? undefined, wallets: [], activity: [] };
 }
-/** Map discovered wallets without converting decimal balance strings to floating point. */
-export function mapWallets(data: WalletAvailability): WalletSummary[] {
-  return data.wallets.map((wallet) => ({ currency: wallet.currency, available: String(wallet.availableBalance), reserved: String(wallet.reservedBalance) }));
+/** Format balance labels only. Missing metadata leaves the original Wallet amounts intact. */
+export function mapWallets(data: WalletAvailability, units?: MinorUnits): WalletSummary[] {
+  return data.wallets.map(wallet => ({
+    currency: wallet.currency,
+    available: displayAmount(wallet.availableBalance, units?.[wallet.currency]),
+    reserved: displayAmount(wallet.reservedBalance, units?.[wallet.currency]),
+  }));
 }
 /** Search a zero-based page of users and reject malformed results before rendering profiles. */
 export async function listUsers(query: string, status: string, page: number): Promise<UserPage> {
@@ -89,11 +94,28 @@ export async function createUser(values: CreateUserFormValues): Promise<UserReco
     body: JSON.stringify({ firstName, lastName, email, phoneNumber: phoneNumber || null,
       countryOfResidence: countryOfResidence || null, nationality: nationality || null }) }));
 }
-/** Fetch the Wallet currency choices, rejecting a missing or malformed list. */
-export async function getCurrencies(): Promise<string[]> {
-  return (await request<{ currencies: string[] }>('/internal/wallets/currencies',
-    value => Array.isArray(value.currencies) && value.currencies.every(currency => typeof currency === 'string'))).currencies;
+export interface CurrencyMetadata { currencies: string[]; minorUnits: MinorUnits }
+
+/** Require one valid minor-unit count for each active currency. Never infer activation from a map key. */
+export async function getCurrencyMetadata(): Promise<CurrencyMetadata> {
+  const { body, correlationId } = await apiRequest('/internal/wallets/currencies', {
+    service: 'Wallet', expectedStatus: 200, error: ApiError,
+    // Reject fractional or exponential scale tokens before JSON.parse can round them to an integer.
+    parse: raw => uniqueFields(raw) && !/:\s*-?\d+[.eE]/.test(raw) ? JSON.parse(raw) : null,
+  });
+  const { currencies, minorUnits } = (body ?? {}) as Partial<CurrencyMetadata>;
+  if (!Array.isArray(currencies) || !currencies.length || new Set(currencies).size !== currencies.length
+      || !minorUnits || typeof minorUnits !== 'object' || Array.isArray(minorUnits)
+      || Object.keys(minorUnits).length !== currencies.length
+      || !currencies.every(code => typeof code === 'string' && /^[A-Z]{3}$/.test(code)
+        && Object.hasOwn(minorUnits, code) && isCurrencyScale(minorUnits[code]))) {
+    throw new ApiError('Wallet currency precision is unavailable.', undefined, undefined, undefined, correlationId);
+  }
+  return { currencies, minorUnits };
 }
+
+/** Share Wallet's versioned currency catalogue across forms and balance views. */
+export const currencyMetadataQuery = { queryKey: ['wallet-currencies'], queryFn: getCurrencyMetadata, retry: false };
 /** Verify the requested owner and exact balance strings before using availability for reconciliation. */
 export function getAvailability(userId: string): Promise<WalletAvailability> {
   return request<WalletAvailability>(`/internal/wallets/users/${encodeURIComponent(userId)}/availability`,

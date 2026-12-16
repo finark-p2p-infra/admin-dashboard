@@ -1,3 +1,5 @@
+import { currencyMetadataQuery } from '../../users-wallets/api/usersApi';
+import { displayAmount } from '../../../shared/utils/matchAmount';
 import { useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
@@ -17,8 +19,9 @@ export default function TransfersPage() {
   return <TransferOperations key={initialStatus} initialStatus={initialStatus} />;
 }
 
-/** Search by service-supported status and use service-determined action eligibility. */
+/** Review recorded payout and refund amounts and use service-determined action eligibility. */
 function TransferOperations({ initialStatus }: { initialStatus: string }) {
+  const units = useQuery(currencyMetadataQuery).data?.minorUnits;
   const [userId, setUserId] = useState('');
   const [reference, setReference] = useState('');
   const [status, setStatus] = useState(initialStatus);
@@ -76,7 +79,7 @@ function TransferOperations({ initialStatus }: { initialStatus: string }) {
         {list.isSuccess && <Typography variant="body2" color="text.secondary">{list.data.totalElements} operations found</Typography>}</Box>
         {list.isSuccess && <>{list.data.content.length === 0 ? <Typography sx={{ px: 2.5, pb: 2.5 }} color="text.secondary">No operations match these filters.</Typography> :
           <TableContainer><Table aria-label="Transfer operations" sx={{ minWidth: 750 }}><TableHead><TableRow><TableCell>Reference</TableCell><TableCell>Type</TableCell><TableCell>Amount</TableCell><TableCell>Status</TableCell><TableCell>Created</TableCell><TableCell align="right">Action</TableCell></TableRow></TableHead>
-            <TableBody>{list.data.content.map(row => <TableRow key={row.transferId} selected={selected === row.transferId}><TableCell>{row.transferReference}</TableCell><TableCell>{row.transferType.replaceAll('_', ' ')}</TableCell><TableCell>{row.amount} {row.currency}</TableCell><TableCell><Chip size="small" variant="outlined" label={row.status} /></TableCell><TableCell>{new Date(row.createdAt).toLocaleString()}</TableCell><TableCell align="right"><Button onClick={() => { setSelected(row.transferId); setActionError(''); }}>View</Button></TableCell></TableRow>)}</TableBody>
+            <TableBody>{list.data.content.map(row => <TableRow key={row.transferId} selected={selected === row.transferId}><TableCell>{row.transferReference}</TableCell><TableCell>{row.transferType.replaceAll('_', ' ')}</TableCell><TableCell>{displayAmount(row.amount, units?.[row.currency])} {row.currency}</TableCell><TableCell><Chip size="small" variant="outlined" label={row.status} /></TableCell><TableCell>{new Date(row.createdAt).toLocaleString()}</TableCell><TableCell align="right"><Button onClick={() => { setSelected(row.transferId); setActionError(''); }}>View</Button></TableCell></TableRow>)}</TableBody>
           </Table></TableContainer>}
           <Stack direction="row" alignItems="center" spacing={1} sx={{ p: 2 }}><Button disabled={list.data.first || list.isFetching} onClick={() => { setSelected(''); setFilters({ ...filters, page: filters.page - 1 }); }}>Previous</Button><Typography variant="body2">Page {list.data.page + 1} of {Math.max(list.data.totalPages, 1)}</Typography><Button disabled={list.data.last || list.isFetching} onClick={() => { setSelected(''); setFilters({ ...filters, page: filters.page + 1 }); }}>Next</Button></Stack></>}
       </Card>
@@ -88,7 +91,7 @@ function TransferOperations({ initialStatus }: { initialStatus: string }) {
         {item && <Stack spacing={1} sx={{ mt: 1, overflowWrap: 'anywhere' }}>
           <Typography fontWeight={700}>{item.transferReference}</Typography><Typography variant="body2">ID: {item.transferId}</Typography><Typography variant="body2">User: {item.userId}</Typography>
           <Typography variant="body2">Type: {item.transferType.replaceAll('_', ' ')} · Status: {item.status}</Typography>
-          <Typography variant="body2">Amount: {item.amount} {item.currency} · Fee: {item.fee} {item.currency}</Typography><Typography variant="body2">Total debit: {item.totalDebitAmount} {item.currency}</Typography>
+          <Typography variant="body2">Amount: {displayAmount(item.amount, units?.[item.currency])} {item.currency} · Fee: {displayAmount(item.fee, units?.[item.currency])} {item.currency}</Typography><Typography variant="body2">Total debit: {displayAmount(item.totalDebitAmount, units?.[item.currency])} {item.currency}</Typography>
           <Typography variant="body2">Payout: {item.payoutMethod.replaceAll('_', ' ')} · {item.payoutMode}</Typography>
           {item.providerReference && <Typography variant="body2">Provider reference: {item.providerReference}</Typography>}
           {!actionError && (item.failureCode || item.failureReason) && <Alert severity="warning">The transfer failed. Check its current status and available actions before continuing.</Alert>}
@@ -105,6 +108,10 @@ function TransferOperations({ initialStatus }: { initialStatus: string }) {
     </Box>
     <Dialog open={action !== null} onClose={() => { if (!busy) setAction(null); }} fullWidth maxWidth="sm"><DialogTitle>{action === 'retry' ? 'Retry payout' : 'Refund transfer'}</DialogTitle><DialogContent>
       <Typography variant="body2" sx={{ mb: 2 }}>Confirm this action for {item?.transferReference}. Eligibility is checked again by the service.</Typography>
+      {item && <Typography sx={{ mb: 2 }}>
+        {action === 'retry' ? 'Payout amount' : 'Refund including fees'}{' '}
+        {displayAmount(action === 'retry' ? item.amount : item.totalDebitAmount, units?.[item.currency])} {item.currency}
+      </Typography>}
       {action === 'retry' && <Alert severity="info" sx={{ mb: 2 }}>Payout processing is simulated in this environment.</Alert>}
       <TextField autoFocus fullWidth multiline minRows={2} label="Reason" value={reason} onChange={e => setReason(e.target.value)} helperText={`${reason.length}/500`} slotProps={{ htmlInput: { maxLength: 500 } }} />
       <Typography variant="caption" color="text.secondary">Reasons are not yet retained as a durable audit record.</Typography>

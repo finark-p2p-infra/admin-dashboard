@@ -5,6 +5,7 @@ import ReceiptLongRounded from '@mui/icons-material/ReceiptLongRounded';
 import RefreshRounded from '@mui/icons-material/RefreshRounded';
 import { alpha, Alert, Box, Button, Card, Chip, Divider, Stack, TextField, Typography } from '@mui/material';
 import DepositRecovery from './DepositRecovery';
+import { displayAmount, sameStoredAmount } from '../../../shared/utils/matchAmount';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { canCheckCredit, type Deposit, type DepositAction, type DepositAttempt } from '../api/depositsApi';
 
@@ -24,6 +25,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'long', timeS
 type SubmitAction = (action: DepositAction, body: DepositAttempt['body']) => void;
 
 interface DepositDetailsProps {
+  scale?: number;
   deposit?: Deposit;
   loading: boolean;
   refreshing: boolean;
@@ -35,16 +37,15 @@ interface DepositDetailsProps {
   onRecover: (reason: string, confirmed: boolean) => void;
 }
 
-/** Group whole digits and display at least two decimals without changing the recorded amount. */
-function formatAmount(amount: string): string {
-  const parts = /^(\d+)(?:\.(\d+))?$/.exec(amount);
+/** Group the whole digits while retaining the original value whenever it exceeds the currency scale. */
+function formatAmount(amount: string, scale: number | undefined): string {
+  const parts = /^(\d+)(\.\d+)?$/.exec(displayAmount(amount, scale));
   if (!parts) return amount;
-  const decimals = (parts[2] ?? '').replace(/0+$/, '').padEnd(2, '0');
-  return `${amountFormat.format(BigInt(parts[1]))}.${decimals}`;
+  return amountFormat.format(BigInt(parts[1])) + (parts[2] ?? '');
 }
 
 /** Present the selected deposit and reset any open recovery confirmation when its reviewed terms change. */
-export default function DepositDetails({ deposit, loading, refreshing, error, actionFeedback, actionsDisabled, onRefresh, onAction, onRecover }: DepositDetailsProps) {
+export default function DepositDetails({ deposit, scale, loading, refreshing, error, actionFeedback, actionsDisabled, onRefresh, onAction, onRecover }: DepositDetailsProps) {
   const state = deposit && Object.hasOwn(states, deposit.status)
     ? states[deposit.status as keyof typeof states]
     : undefined;
@@ -79,7 +80,7 @@ export default function DepositDetails({ deposit, loading, refreshing, error, ac
             <Box>
               <Typography variant="body2" color="text.secondary">Deposit amount</Typography>
               <Typography variant="h4" component="p" sx={{ fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' }}>
-                {formatAmount(deposit.amount)} <Typography component="span" variant="body1" color="text.secondary" fontWeight={650}>{deposit.currency}</Typography>
+                {formatAmount(deposit.amount, scale)} <Typography component="span" variant="body1" color="text.secondary" fontWeight={650}>{deposit.currency}</Typography>
               </Typography>
             </Box>
             {state && <Box>
@@ -125,13 +126,14 @@ function DepositActions({ deposit, disabled, onAction }: { deposit: Deposit; dis
   const [note, setNote] = useState('');
   const [reason, setReason] = useState('');
   const confirmedAmount = amount ?? deposit.amount;
+  const matchesDeposit = sameStoredAmount(deposit.amount, confirmedAmount.trim());
   const canApprove = deposit.status === 'PENDING' || deposit.status === 'VERIFIED';
   const canReject = deposit.status === 'PENDING';
 
-  /** Send the editable amount string at its original precision with the optional review note. */
+  /** Require the original deposit value even when that historical amount exceeds today's minor units. */
   function approve(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!disabled && confirmedAmount.trim()) onAction('approve', { confirmedAmount, adminNote: note });
+    if (!disabled && matchesDeposit) onAction('approve', { confirmedAmount: confirmedAmount.trim(), adminNote: note });
   }
 
   /** Require a nonblank rejection reason before sending the review decision. */
@@ -153,9 +155,9 @@ function DepositActions({ deposit, disabled, onAction }: { deposit: Deposit; dis
         <Stack component="form" onSubmit={approve} spacing={1.5} sx={{ p: 2, border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
           <Typography fontWeight={700}>Approve deposit</Typography>
           <TextField label="Confirmed amount" value={confirmedAmount} onChange={(event) => setAmount(event.target.value)} size="small"
-            helperText={`Must match the recorded ${deposit.currency} amount.`} slotProps={{ htmlInput: { inputMode: 'decimal' } }} disabled={disabled} />
+            error={!matchesDeposit} helperText={`Must match the recorded ${deposit.amount} ${deposit.currency}.`} slotProps={{ htmlInput: { inputMode: 'decimal' } }} disabled={disabled} />
           <TextField label="Admin note" value={note} onChange={(event) => setNote(event.target.value)} size="small" placeholder="Optional" disabled={disabled} />
-          <Button type="submit" variant="contained" disabled={disabled || !confirmedAmount.trim()} sx={{ alignSelf: 'flex-start' }}>Approve and credit wallet</Button>
+          <Button type="submit" variant="contained" disabled={disabled || !matchesDeposit} sx={{ alignSelf: 'flex-start' }}>Approve and credit wallet</Button>
         </Stack>
         {canReject && <Stack component="form" onSubmit={reject} spacing={1.5} sx={{ p: 2, border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
           <Typography fontWeight={700}>Reject deposit</Typography>

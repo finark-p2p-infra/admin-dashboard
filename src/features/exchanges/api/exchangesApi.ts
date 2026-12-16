@@ -1,5 +1,5 @@
 import { parseErrorBody, safeMessage, safeReference, uniqueFields } from '../../../shared/http/apiErrors';
-import { matchAmountUnits } from '../../../shared/utils/matchAmount';
+import { amountHint, isCurrencyScale, matchAmountUnits, sameStoredAmount, type MinorUnits } from '../../../shared/utils/matchAmount';
 import { parseLosslessJson } from '../../fees/api/feesApi';
 import { isDecimal, isObject, uuid, validExchangeOutcome, validRecovery, type ExchangeOutcome, type RecoveryOutcome } from './exchangeOutcome';
 
@@ -133,20 +133,27 @@ function validFee(value: unknown, userId: string): value is CustomerFee {
     && (value.feeConfigVersion === null || (typeof value.feeConfigVersion === 'string' && /^\d+$/.test(value.feeConfigVersion)))
     && isDecimal(value.totalSendDebitAmount) && isDecimal(value.netReceiveAmount);
 }
-/** Request an expiring, non-reserving quote after validating the minimum budget and ordered selection. */
-export async function quoteExchange(userId: string, input: ExchangeQuoteInput): Promise<ExchangeQuote> {
+/**
+ * Validate the ordered selection and exact new budget against Wallet metadata. Only the original
+ * budget must match that scale. Matching may return legs and remainders from historical offers.
+ */
+export async function quoteExchange(userId: string, input: ExchangeQuoteInput, minorUnits: MinorUnits): Promise<ExchangeQuote> {
   validUser(userId);
   const source = input.sourceCurrency.toUpperCase(), target = input.targetCurrency.toUpperCase();
   if (!Array.isArray(input.offerIds) || input.offerIds.length < 1 || input.offerIds.length > 20
       || input.offerIds.some((id) => !uuid.test(id)) || new Set(input.offerIds).size !== input.offerIds.length
       || !/^[A-Z]{3}$/.test(source) || !/^[A-Z]{3}$/.test(target) || source === target
-      || matchAmountUnits(input.sourceAmount) === null) {
-    throw new ExchangeApiError('Select offers and provide at least 0.01 with a valid currency pair.', 400, 'INVALID_QUOTE');
+      || !isCurrencyScale(minorUnits?.[target])) {
+    throw new ExchangeApiError('Select offers and two different supported currencies.', 400, 'INVALID_QUOTE');
+  }
+  if (matchAmountUnits(input.sourceAmount, minorUnits[source]) === null) {
+    throw new ExchangeApiError(amountHint(source, minorUnits[source]), 400, 'INVALID_QUOTE');
   }
   const { body: value, reference } = await request('/api/v1/exchanges/quote', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-ID': userId },
     body: JSON.stringify({ ...input, sourceCurrency: source, targetCurrency: target }) });
   if (!isObject(value) || typeof value.quoteId !== 'string' || !uuid.test(value.quoteId)
       || value.sourceCurrency !== source || value.targetCurrency !== target
+      || !sameStoredAmount(input.sourceAmount, value.requestedSourceAmount)
       || !['requestedSourceAmount', 'sourceAmount', 'targetAmount', 'unallocatedSourceAmount'].every((k) => isDecimal(value[k]))
       || typeof value.expiresAt !== 'string' || !Number.isFinite(Date.parse(value.expiresAt))
       || typeof value.partialCompletionPossible !== 'boolean' || !Array.isArray(value.legs) || !value.legs.length

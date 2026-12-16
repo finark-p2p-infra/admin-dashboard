@@ -122,11 +122,22 @@ class FeeContracts(unittest.TestCase):
         saved = next(item for item in page['content'] if item['id'] == created['id'])
         self.assertEqual(Decimal(precise), Decimal(str(saved['value'])))
 
+    def test_02c_participant_amounts_and_percentage(self):
+        """Require exact receiving-currency limits without reducing percentage precision."""
+        terms = dict(deductionSource='RECEIVE', deductionSide='TARGET')
+        fee = self.create_config(**terms, value='1.123456', minFee='0.0100')
+        self.assertEqual(Decimal('1.123456'), fee['value'])
+        self.assertEqual(Decimal('0.01'), fee['minFee'])
+        for invalid in ({'calculationMethod': 'FLAT', 'value': '1.001'}, {'minFee': '0.001'}, {'maxFee': '1.001'}):
+            body = {'feeType': 'TRANSACTION_FEE', 'currency': 'CAD', 'calculationMethod': 'PERCENTAGE',
+                    'value': 1, 'effectiveFrom': future(), **terms, **invalid}
+            self.request(400, 'POST', '/api/v1/admin/fees/configs', body, {'X-Admin-User-Id': ADMIN_ID})
+
     def test_03_history_contains_both_locked_participant_fees(self):
-        """Lock separate participant fees and find them by the actual history reference contract."""
+        """Check receive-side fees, unaltered debits, net receipts and the locked history."""
         for currency in ('CAD', 'NGN'):
-            created = self.create_config(currency=currency, deductionSource='SEND', status='ACTIVE', effectiveFrom=future(3))
-            self.assertEqual('SOURCE', created['deductionSide'])
+            created = self.create_config(currency=currency, deductionSource='RECEIVE', status='ACTIVE', effectiveFrom=future(3))
+            self.assertEqual('TARGET', created['deductionSide'])
         time.sleep(4)
         transaction = str(uuid.uuid4())
         body = {'transactionId': transaction, 'matchId': str(uuid.uuid4()), 'participants': [
@@ -140,8 +151,9 @@ class FeeContracts(unittest.TestCase):
         participants = quoted['participants']
         self.assertEqual(2, len(participants))
         self.assertEqual({'CAD', 'NGN'}, {item['feeCurrency'] for item in participants})
-        self.assertEqual([Decimal('1'), Decimal('1000')], [Decimal(str(item['feeAmount'])) for item in participants])
-        self.assertEqual([Decimal('101'), Decimal('101000')], [Decimal(str(item['totalSendDebitAmount'])) for item in participants])
+        self.assertEqual([Decimal('1000'), Decimal('1')], [item['feeAmount'] for item in participants])
+        self.assertEqual([Decimal('100'), Decimal('100000')], [item['totalSendDebitAmount'] for item in participants])
+        self.assertEqual([Decimal('99000'), Decimal('99')], [item['netReceiveAmount'] for item in participants])
         history = f'/api/v1/admin/fees/calculations?referenceId={transaction}&referenceType=TRANSACTION_PARTICIPANT&page=0&size=20'
         self.request(403, 'GET', history)
         self.request(400, 'GET', '/api/v1/admin/fees/calculations?referenceType=TRANSACTION_PARTICIPANT', headers={'X-Admin-User': 'true'})

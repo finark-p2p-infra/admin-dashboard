@@ -6,7 +6,7 @@ import {
 import { Link as RouterLink, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import { ApiError, getAvailability, getUser, mapWallets, withReference } from '../api/usersApi';
+import { ApiError, currencyMetadataQuery, getAvailability, getUser, mapWallets, withReference } from '../api/usersApi';
 import UpdateProfileDialog from '../components/UpdateProfileDialog';
 import WalletActions from '../components/WalletActions';
 import CreateWallets from '../components/CreateWallets';
@@ -33,7 +33,8 @@ export default function UserDetailsPage() {
   const profile = useQuery({ queryKey: ['user', userId], queryFn: () => getUser(userId!), enabled: Boolean(userId), retry: false });
   const availability = useQuery({ queryKey: ['wallet-availability', userId], queryFn: () => getAvailability(userId!), enabled: Boolean(userId), retry: false });
   const user = profile.data;
-  const wallets = availability.data ? mapWallets(availability.data) : [];
+  const units = useQuery(currencyMetadataQuery).data?.minorUnits;
+  const wallets = availability.data ? mapWallets(availability.data, units) : [];
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -145,7 +146,7 @@ export default function UserDetailsPage() {
         </Card>
       </Box>
 
-      <WalletHistory key={user.id} userId={user.id} />
+      <WalletHistory key={user.id} userId={user.id} units={units} />
     </Box>
   );
 }

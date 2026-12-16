@@ -63,22 +63,34 @@ function validEnvelope(body: unknown, status: number): body is ObjectBody {
 const fields = new Set([
   'firstName', 'lastName', 'email', 'phoneNumber', 'countryOfResidence', 'nationality', 'dateOfBirth', 'status',
   'amount', 'confirmedAmount', 'adminNote', 'rejectionReason', 'reason', 'currency', 'currencies', 'userId', 'matchId',
-  'fromCurrency', 'toCurrency', 'fromAmount', 'toAmount', 'expectedReceiveAmount', 'sourceAmount', 'sourceCurrency', 'targetCurrency',
+  'fromCurrency', 'toCurrency', 'fromAmount', 'toAmount', 'sendAmount', 'expectedReceiveAmount', 'sourceAmount', 'sourceCurrency', 'targetCurrency',
   'minMatchAmount', 'maxMatchAmount', 'exchangeRate', 'rate', 'expiresAt', 'allowPartial', 'autoExpire',
   'feeType', 'value', 'minFee', 'maxFee', 'effectiveFrom', 'effectiveTo', 'deductionSource', 'deductionSide',
 ]);
 const guidance = new Set(['invalid', 'must not be blank', 'must not be null', 'is required',
+  'Must be at least 0.01 before fees.', 'The largest permitted match exceeds the receiving amount limit.',
+  'The calculated rate must be positive and fit 11 whole and 8 decimal places.',
+  'The rate must be positive with up to 11 whole and 8 decimal places.',
   'must be a well-formed email address', 'must be a valid E.164 phone number', 'must be greater than 0', 'must be at least 0.01', 'must be greater than zero',
   'must be greater than or equal to 0.01', 'must be a future date', 'must be in the future', 'must be a 3-letter ISO currency code']);
 
-/** Read Offer maps, User field lists and Deposit/Settlement detail strings without echoing submitted values. */
+/** Allow only documented precision guidance with a bounded scale and a three-letter currency code. */
+function precisionGuidance(text: string): boolean {
+  return /^Use up to 15 whole and [0-4] decimal places for [A-Z]{3}\.$/.test(text)
+    || /^The largest permitted match must convert to at least 0\.01 [A-Z]{3} before fees\.$/.test(text)
+    || /^(?:amount )?allows at most 15 whole digits and [0-4] fractional digits for [A-Z]{3}$/.test(text)
+    || /^(?:amount )?must be at least 0\.01 with at most 13 whole digits and [0-4] fractional digits for [A-Z]{3}$/.test(text)
+    || /^(?:Flat|Minimum|Maximum) fee must fit 13 whole digits and [0-4] decimal places for [A-Z]{3}$/.test(text);
+}
+
+/** Read known field and precision errors without echoing arbitrary submitted values. */
 function validationFields(body: ObjectBody): Fields {
   const result: Fields = {};
   /** Keep the affected field even when the server supplies a diagnostic instead of public guidance. */
   function add(field: unknown, message: unknown) {
     if (typeof field !== 'string' || !fields.has(field) || typeof message !== 'string') return;
     const text = message.startsWith(field + ' ') ? message.slice(field.length + 1) : message;
-    result[field] = guidance.has(text) ? text : 'Check this value.';
+    result[field] = guidance.has(text) || precisionGuidance(text) ? text : 'Check this value.';
   }
   if (record(body.validationErrors)) Object.entries(body.validationErrors).forEach(([name, text]) => add(name, text));
   for (const list of [body.fieldErrors, body.errors, body.details]) {
@@ -126,7 +138,7 @@ const knownCodes = new Map<string, string>([
   ['403 ACCOUNT_SUSPENDED', 'This account is suspended.'], ['403 ACCOUNT_NOT_ACTIVE', 'This account is inactive.'],
 ]);
 
-/** Choose operator guidance by HTTP status and validated contract. This never decides retry eligibility. */
+/** Choose approved field and amount guidance by status. This never decides retry eligibility. */
 export function safeMessage(body: unknown, status: number, fallback: string): string {
   if (validEnvelope(body, status)) {
     const code = body.errorCode ?? body.code;
@@ -138,7 +150,8 @@ export function safeMessage(body: unknown, status: number, fallback: string): st
       return 'This request conflicts with an earlier submission. Review the original transfer.';
     }
     const message = body.message ?? body.detail;
-    if (typeof message === 'string' && publicText.get(status)?.has(message)) return message;
+    if (typeof message === 'string' && (publicText.get(status)?.has(message)
+        || (status === 400 && precisionGuidance(message)))) return message;
     const known = knownCodes.get(status + ' ' + code);
     if (known) return known;
   }

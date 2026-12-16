@@ -53,6 +53,25 @@ this ID as a **placeholder**; it does not authenticate or authorize that actor.
 The local bridge also sets the placeholder history header. Neither header is
 production access control.
 
+### Currency precision
+
+Use a Wallet version that returns both `currencies` and `minorUnits` from
+`GET /internal/wallets/currencies`. The dashboard checks new deposits, offer
+amounts and limits, search budgets, quotes and fee drafts against this catalogue.
+When precision is unavailable, refresh the currency list before entering new
+terms. Existing records and saved requests retain their original amounts.
+
+For a currency with two minor digits, `10.2300` is valid and `10.231` needs
+correction. The dashboard sends the entered decimal string. A historical hold
+of `0.0001` stays visible. Transfer review shows the payout principal for retry
+and the recorded total debit for refund.
+
+Offer previews use eight decimal places for rates. Transaction fee percentages
+allow six places. Flat participant fees and limits must fit every active
+receiving currency for the selected sending currency. New transaction drafts
+default to deduction from the receipt. Matching and Fee supply the actual
+quote, fees and net amounts.
+
 ### Deposits and transfers
 
 Start Deposit and Transfer with their required databases, Wallet and Fee services.

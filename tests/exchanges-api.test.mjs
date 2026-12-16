@@ -16,24 +16,62 @@ const id = '00000000-0000-4000-8000-000000000012';
 const quote = `{"quoteId":"${id}","sourceCurrency":"CAD","targetCurrency":"NGN","requestedSourceAmount":100.0000,"sourceAmount":70.0000,"targetAmount":12345678901234.1234,"unallocatedSourceAmount":30.0000,"expiresAt":"2035-01-01T12:00:00Z","partialCompletionPossible":false,"legs":[{"offerId":"${offer}","rate":0.00000001,"sourceAmount":70.0000,"targetAmount":12345678901234.1234,"customerFee":{"role":"TAKER","userId":"${user}","feeAmount":0.1234,"feeCurrency":"CAD","deductionSource":"SEND_AMOUNT","feeCalculationId":null,"feeConfigId":null,"feeConfigVersion":1,"totalSendDebitAmount":70.1234,"netReceiveAmount":12345678901234.1234}}]}`;
 const result = `{"batchId":"${id}","status":"PENDING","sourceCurrency":"CAD","targetCurrency":"NGN","requestedAmount":100.0000,"allocatedAmount":0.0000,"remainingAmount":100.0000,"legs":[{"matchId":"${id}","offerId":"${offer}","creatorUserId":"${user}","matchedAmount":70.0000,"counterAmount":10.0000,"rate":1.00000000,"status":"QUEUED","transactionId":null}]}`;
 const input = {offerIds:[offer], sourceCurrency:'CAD', targetCurrency:'NGN', sourceAmount:'100.0000'};
+const units = { CAD: 2, NGN: 2, JPY: 0, KWD: 3 };
 
-test('a budget below 0.01 is rejected before requesting a quote', async () => {
-  let calls = 0;
-  globalThis.fetch = async () => { calls++; return new Response(quote); };
-  await assert.rejects(api.quoteExchange(user, { ...input, sourceAmount: '0.0099' }), { code: 'INVALID_QUOTE' });
-  assert.equal(calls, 0);
+test('quote budgets require active scales, exact minor units and storage fit before sending', async () => {
+  const sent = [];
+  globalThis.fetch = async (_, init) => {
+    const terms = JSON.parse(init.body);
+    sent.push(terms);
+    return new Response(quote.replaceAll('CAD', terms.sourceCurrency).replace('100.0000', terms.sourceAmount));
+  };
+  await assert.rejects(api.quoteExchange(user, input), { code: 'INVALID_QUOTE' });
+  for (const invalid of [{ sourceCurrency: 'ZZZ' }, { targetCurrency: 'ZZZ' }, { sourceAmount: '1000000000000000' },
+    { sourceAmount: '0.0099' }, { sourceCurrency: 'KWD', sourceAmount: '0.009' }, { sourceAmount: 1 }]) {
+    await assert.rejects(api.quoteExchange(user, { ...input, ...invalid }, units), { code: 'INVALID_QUOTE' });
+  }
+  for (const [sourceCurrency, sourceAmount, excess] of [
+    ['JPY', '100.00000', '100.1'], ['CAD', '100.12000', '100.121'], ['KWD', '100.12300', '100.1231'],
+  ]) {
+    await assert.rejects(api.quoteExchange(user, { ...input, sourceCurrency, sourceAmount: excess }, units), { code: 'INVALID_QUOTE' });
+    await api.quoteExchange(user, { ...input, sourceCurrency, sourceAmount }, units);
+  }
+  assert.deepEqual(sent.map(({ sourceAmount }) => sourceAmount), ['100.00000', '100.12000', '100.12300']);
 });
 
 test('partial quote retains exact decimals and uses selected user and ordered offers', async () => {
   let sent;
   globalThis.fetch = async (url, init) => { sent = { url, init }; return new Response(quote); };
-  const value = await api.quoteExchange(user, input);
+  const value = await api.quoteExchange(user, input, units);
   assert.equal(sent.url, '/api/v1/exchanges/quote');
   assert.equal(sent.init.headers['X-User-ID'], user);
   assert.deepEqual(JSON.parse(sent.init.body), input);
   assert.equal(value.unallocatedSourceAmount, '30.0000');
   assert.equal(value.targetAmount, '12345678901234.1234');
   assert.equal(value.legs[0].customerFee.feeAmount, '0.1234');
+});
+
+test('quote keeps Matching’s original principal, unused change, rate, locked fee and net receipt', async () => {
+  const terms = { ...input, sourceCurrency: 'NGN', targetCurrency: 'CAD', sourceAmount: '20000.000000' };
+  const receipt = `{"quoteId":"${id}","sourceCurrency":"NGN","targetCurrency":"CAD","requestedSourceAmount":20000.0000,
+    "sourceAmount":19994.3800,"targetAmount":18.9700,"unallocatedSourceAmount":5.6200,
+    "expiresAt":"2035-01-01T12:00:00Z","partialCompletionPossible":false,
+    "legs":[{"offerId":"${offer}","rate":1054.00000000,"sourceAmount":19994.38,"targetAmount":18.97,
+    "customerFee":{"role":"MATCHER","userId":"${user}","feeAmount":0.38,"feeCurrency":"CAD","deductionSource":"RECEIVE",
+    "feeCalculationId":null,"feeConfigId":null,"feeConfigVersion":1,"totalSendDebitAmount":19994.3800,"netReceiveAmount":18.59}}]}`;
+  globalThis.fetch = async () => new Response(receipt);
+  const value = await api.quoteExchange(user, terms, units);
+  assert.equal(value.requestedSourceAmount, '20000.0000');
+  assert.equal(value.sourceAmount, '19994.3800');
+  assert.equal(value.targetAmount, '18.9700');
+  assert.equal(value.unallocatedSourceAmount, '5.6200');
+  assert.equal(value.legs[0].rate, '1054.00000000');
+  assert.equal(value.legs[0].customerFee.totalSendDebitAmount, '19994.3800');
+  assert.equal(value.legs[0].customerFee.netReceiveAmount, '18.59');
+  globalThis.fetch = async () => new Response(receipt.replace('0.38,', '0.00,').replace('18.59', '18.97'));
+  assert.equal((await api.quoteExchange(user, terms, units)).legs[0].customerFee.feeAmount, '0.00');
+  globalThis.fetch = async () => new Response(receipt.replace('20000.0000', '20000.0001'));
+  await assert.rejects(api.quoteExchange(user, terms, units), /invalid quote/);
 });
 
 test('confirmation replays identical payload and key after uncertain response', async () => {
@@ -70,7 +108,7 @@ test('only an unused expiry for the submitted quote on the confirmation endpoint
     });
   }
   globalThis.fetch = async () => Response.json(expired, { status: 409 });
-  await assert.rejects(api.quoteExchange(user, input), api.uncertainExchangeOutcome);
+  await assert.rejects(api.quoteExchange(user, input, units), api.uncertainExchangeOutcome);
 });
 
 /** Keep replay evidence isolated from the real browser and verify the exact serialized identity. */
@@ -147,7 +185,7 @@ test('unproven first and replay outcomes retain the same identity until an expli
 test('quote and status errors exclude private service details and keep the support reference', async () => {
   globalThis.fetch = async () => Response.json({ status: 400, message: 'private-provider-failure' },
     { status: 400, headers: { 'X-Correlation-ID': id } });
-  for (const send of [() => api.quoteExchange(user, input), () => api.getExchange(user, id)]) {
+  for (const send of [() => api.quoteExchange(user, input, units), () => api.getExchange(user, id)]) {
     await assert.rejects(send, error => {
       assert.doesNotMatch(error.message, /private-provider-failure/);
       assert.ok(error.message.includes('Reference ' + id));
@@ -163,7 +201,7 @@ test('quote refusals identify the customer currency or affected offer without di
   ]) {
     globalThis.fetch = async () => Response.json({ ...refusal, message: 'Private maker details' },
       { status: refusal.status, headers: { 'X-Correlation-ID': id } });
-    await assert.rejects(api.quoteExchange(user, input), (error) => {
+    await assert.rejects(api.quoteExchange(user, input, units), (error) => {
       assert.equal(api.uncertainExchangeOutcome(error), false);
       assert.equal(error.code, refusal.errorCode);
       assert.match(error.message, refusal.offerId ? /could not verify the CAD receiving wallet/ : /needs an active NGN receiving wallet/);
@@ -205,8 +243,8 @@ test('status lookup retains identity and rejects mismatched exchange IDs', async
 
 test('malformed quotes and invalid user input cannot look successful', async () => {
   globalThis.fetch = async () => new Response(quote.replace(`"userId":"${user}"`, `"userId":"${offer}"`));
-  await assert.rejects(api.quoteExchange(user, input), /invalid quote/);
-  await assert.rejects(api.quoteExchange(user, {...input, offerIds:[offer,offer]}), (e) => e.status === 400);
+  await assert.rejects(api.quoteExchange(user, input, units), /invalid quote/);
+  await assert.rejects(api.quoteExchange(user, {...input, offerIds:[offer,offer]}, units), (e) => e.status === 400);
 });
 
 const recovered = {

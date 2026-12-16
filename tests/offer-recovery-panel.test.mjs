@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router-dom';
 import { createServer } from 'vite';
 
 const offer = {
@@ -15,6 +16,7 @@ const recoveryId = '00000000-0000-4000-8000-000000000003';
 const fundsKey = ['offer-recovery', offer.offerId, 'funds'];
 let loader;
 let OfferRecoveryPanel;
+let CreateOfferPage;
 
 before(async () => {
   loader = await createServer({
@@ -24,6 +26,7 @@ before(async () => {
     optimizeDeps: { noDiscovery: true },
   });
   ({ default: OfferRecoveryPanel } = await loader.ssrLoadModule('/src/features/offers/components/OfferRecoveryPanel.tsx'));
+  ({ default: CreateOfferPage } = await loader.ssrLoadModule('/src/features/offers/pages/CreateOfferPage.tsx'));
 });
 
 after(async () => { await loader?.close(); });
@@ -81,4 +84,32 @@ test('the panel shows the persisted failure reference and reports release only a
 
   const confirmed = renderRecoveryPanel({ canAttemptRecovery: false }, { status: 'CONFIRMED' });
   assert.match(confirmed, /role="status"[^>]*>[\s\S]*34\.0000 CAD was released/);
+  const residual = renderRecoveryPanel({ canAttemptRecovery: false, confirmedRecoveredAmount: '0.0001' },
+    { status: 'CONFIRMED', amount: '0.0001' });
+  assert.match(residual, /0\.0001 CAD was released/);
+});
+
+test('offer creation recovery keeps four-place terms and retry accessible without current currency metadata', () => {
+  const client = new QueryClient();
+  const saved = { userId: offer.userId, userLabel: 'Test user', key: recoveryId, uncertain: true, payload: {
+    fromCurrency: 'CAD', toCurrency: 'NGN', amount: '1.2345', expectedReceiveAmount: '2.4690',
+    minMatchAmount: '0.0123', maxMatchAmount: '1.1111', autoExpire: false,
+  } };
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+    getItem: key => key === 'p2p-admin.pending-offer-creation' ? JSON.stringify(saved) : null,
+  } });
+  try {
+    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client },
+      createElement(MemoryRouter, null, createElement(CreateOfferPage))));
+    assert.match(html, /Sending: 1\.2345 CAD · Receiving: 2\.4690 NGN/);
+    assert.match(html, /Minimum: 0\.0123 · Maximum: 1\.1111/);
+    assert.match(html, /<button\b(?![^>]*disabled)[^>]*>Retry original request<\/button>/);
+    assert.match(html, /<button\b[^>]*disabled[^>]*>Review offer<\/button>/);
+    assert.doesNotMatch(html, new RegExp(saved.key));
+  } finally {
+    client.clear();
+    if (storage) Object.defineProperty(globalThis, 'sessionStorage', storage);
+    else delete globalThis.sessionStorage;
+  }
 });

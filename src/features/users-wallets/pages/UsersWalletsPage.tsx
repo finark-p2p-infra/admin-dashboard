@@ -11,7 +11,7 @@ import {
   InputLabel, MenuItem, Select, Stack, Table, TableBody, TableCell, TableContainer,
   TableHead, TableRow, TextField, Typography,
 } from '@mui/material';
-import { getAvailability, listUsers, mapWallets, withReference } from '../api/usersApi';
+import { currencyMetadataQuery, getAvailability, listUsers, mapWallets, withReference } from '../api/usersApi';
 import WalletActions from '../components/WalletActions';
 import CreateWallets from '../components/CreateWallets';
 import type { UserActivity, UserRecord, UserStatus } from '../types';
@@ -58,7 +58,8 @@ function ActivityIcon({ kind }: { kind: UserActivity['kind'] }) {
 /** Show the selected profile and an independent, traceable wallet availability result. */
 function UserDetails({ user }: { user: UserRecord }) {
   const availability = useQuery({ queryKey: ['wallet-availability', user.id], queryFn: () => getAvailability(user.id), retry: false });
-  const wallets = availability.data ? mapWallets(availability.data) : [];
+  const units = useQuery(currencyMetadataQuery).data?.minorUnits;
+  const wallets = availability.data ? mapWallets(availability.data, units) : [];
   return (
     <Card component="aside" variant="outlined" sx={{ p: { xs: 2.5, md: 3 }, height: 'fit-content' }} aria-label="Selected user details">
       <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>

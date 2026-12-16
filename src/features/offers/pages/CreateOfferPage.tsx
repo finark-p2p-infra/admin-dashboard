@@ -10,20 +10,19 @@ import {
   DialogContent, DialogTitle, Divider, FormControlLabel, InputAdornment, MenuItem, Stack, TextField, Typography,
 } from '@mui/material';
 import DateTimeField from '../../../shared/components/DateTimeField';
-import { getAvailability, getCurrencies, listUsers } from '../../users-wallets/api/usersApi';
+import { amountHint, displayAmount, type MinorUnits } from '../../../shared/utils/matchAmount';
+import { currencyMetadataQuery, getAvailability, listUsers } from '../../users-wallets/api/usersApi';
 import type { UserRecord } from '../../users-wallets/types';
-import { createOffer, OfferApiError, uncertainOutcome, type CreateOfferPayload } from '../api/offersApi';
+import { createOffer, OfferApiError, submitSavedOffer, uncertainOutcome, type CreateOfferPayload } from '../api/offersApi';
 import { indicativeRate, validateOfferAmounts, type OfferAmounts } from '../offerAmounts';
 
 interface OfferForm extends OfferAmounts {
   user: UserRecord | null;
-  fromCurrency: string;
-  toCurrency: string;
   autoExpire: boolean;
   expiresAt: string;
 }
 interface PendingOffer { userId: string; userLabel: string; key: string; payload: CreateOfferPayload; uncertain: boolean }
-type FieldErrors = Partial<Record<keyof OfferAmounts | 'user' | 'fromCurrency' | 'toCurrency' | 'expiresAt', string>>;
+type FieldErrors = Partial<Record<keyof OfferAmounts | 'user' | 'expiresAt', string>>;
 const PENDING_KEY = 'p2p-admin.pending-offer-creation';
 const emptyValues: OfferForm = { user: null, fromCurrency: '', toCurrency: '', amount: '', receiveAmount: '', minimum: '', maximum: '', autoExpire: false, expiresAt: '' };
 
@@ -52,9 +51,9 @@ function readPendingOffer(): { pending: PendingOffer | null; unavailable: boolea
   } catch { return { pending: null, unavailable: true }; }
 }
 
-/** Validate new offer terms, owner, currencies and expiry before review and confirmation. */
-function validate(values: OfferForm): FieldErrors {
-  const errors: FieldErrors = validateOfferAmounts(values);
+/** Check owner, terms at the active currency scales and expiry before review and confirmation. */
+function validate(values: OfferForm, minorUnits: MinorUnits): FieldErrors {
+  const errors: FieldErrors = validateOfferAmounts(values, minorUnits);
   if (!values.user) errors.user = 'Select a user.';
   if (!values.fromCurrency) errors.fromCurrency = 'Select a wallet currency.';
   if (!values.toCurrency || values.fromCurrency === values.toCurrency) errors.toCurrency = 'Choose a different receiving currency.';
@@ -65,7 +64,7 @@ function validate(values: OfferForm): FieldErrors {
   return errors;
 }
 
-/** Create an offer for a selected user and retain the exact request across uncertain outcomes. */
+/** Review new offers at current currency precision and preserve the original request across uncertain outcomes. */
 export default function CreateOfferPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -85,36 +84,43 @@ export default function CreateOfferPage() {
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   useEffect(() => { const timer = window.setTimeout(() => setSearch(userInput.trim()), 300); return () => window.clearTimeout(timer); }, [userInput]);
   const users = useQuery({ queryKey: ['offer-user-search', search], queryFn: () => listUsers(search, 'Active', 0), enabled: search.length >= 2 && !values.user, retry: false });
-  const currencies = useQuery({ queryKey: ['wallet-currencies'], queryFn: getCurrencies, retry: false });
+  const currencies = useQuery({ ...currencyMetadataQuery, enabled: !pending });
+  const supported = currencies.data?.currencies ?? [];
+  const minorUnits = currencies.data?.minorUnits ?? {};
   const availability = useQuery({ queryKey: ['offer-wallets', values.user?.id], queryFn: () => getAvailability(values.user!.id), enabled: Boolean(values.user), retry: false });
   const wallets = availability.data?.wallets ?? [];
-  const activeWallets = wallets.filter((wallet) => wallet.status === 'ACTIVE');
-  const rate = indicativeRate(values.amount, values.receiveAmount);
+  const activeWallets = wallets.filter((wallet) => wallet.status === 'ACTIVE' && supported.includes(wallet.currency));
+  const rate = indicativeRate(values, minorUnits);
+  const balance = activeWallets.find((wallet) => wallet.currency === values.fromCurrency)?.availableBalance;
   const searchPending = !values.user && userInput.trim() !== search;
 
-  /** Update a field and clear its validation error when the operator edits it. */
+  /** Clear stale amount and limit errors when a new currency or amount changes the valid range. */
   function updateField(field: keyof Omit<OfferForm, 'user' | 'autoExpire'>, value: string) {
     setValues((current) => ({ ...current, [field]: value }));
-    setErrors((current) => ({ ...current, [field]: undefined, ...(field === 'fromCurrency' && { toCurrency: undefined }) }));
+    setErrors((current) => ({ ...current, [field]: undefined,
+      ...(field === 'fromCurrency' && { toCurrency: undefined, amount: undefined, minimum: undefined }),
+      ...(field === 'toCurrency' && { receiveAmount: undefined }),
+      ...(field !== 'expiresAt' && { maximum: undefined }),
+    }));
   }
 
-  /** Validate available currencies and open a confirmation before reserving funds. */
+  /** Require current Wallet metadata and eligible wallets before opening the review. */
   function reviewOffer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (availability.isError || availability.isFetching || currencies.isError || currencies.isFetching) {
       setMessage('Refresh the user’s wallets and supported currencies before creating an offer.');
       return;
     }
-    const next = validate(values);
+    const next = validate(values, minorUnits);
     if (!activeWallets.some((wallet) => wallet.currency === values.fromCurrency)) next.fromCurrency = 'Choose an active sending wallet.';
-    if (!currencies.data?.includes(values.toCurrency)) next.toCurrency = 'Choose a supported receiving currency.';
+    if (!supported.includes(values.toCurrency)) next.toCurrency = 'Choose a supported receiving currency.';
     else if (!activeWallets.some((wallet) => wallet.currency === values.toCurrency)) next.toCurrency = 'An active receiving wallet is required for settlement.';
     setErrors(next);
     if (Object.keys(next).length === 0 && !pending && !recovery.unavailable) setReviewOpen(true);
   }
 
-  /** Send one saved request, preserving it whenever a prior or current result is uncertain. */
-  async function sendOffer(attempt: PendingOffer) {
+  /** Persist before sending. Only the explicit recovery action reuses the prior key without new terms. */
+  async function sendOffer(attempt: PendingOffer, precision: MinorUnits | 'replay') {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true); setMessage(''); setReviewOpen(false);
@@ -127,7 +133,9 @@ export default function CreateOfferPage() {
     }
     setPending(attempt);
     try {
-      const result = await createOffer(attempt.userId, attempt.key, attempt.payload);
+      const result = await (precision === 'replay'
+        ? submitSavedOffer(attempt.userId, attempt.key, attempt.payload)
+        : createOffer(attempt.userId, attempt.key, attempt.payload, precision));
       sessionStorage.removeItem(PENDING_KEY);
       setPending(null);
       await queryClient.invalidateQueries({ queryKey: ['offers'] });
@@ -149,11 +157,11 @@ export default function CreateOfferPage() {
     } finally { busyRef.current = false; setBusy(false); }
   }
 
-  /** Refresh wallet eligibility, then submit the reviewed terms with a new request key. */
+  /** Refresh wallet eligibility and precision, then submit the unchanged reviewed amounts with a new key. */
   async function confirmOffer() {
     if (!values.user || pending || recovery.unavailable || busyRef.current) return;
     busyRef.current = true; setBusy(true);
-    let attempt: PendingOffer | null = null;
+    let submission: { attempt: PendingOffer; precision: MinorUnits } | null = null;
     try {
       // The service remains authoritative; this refresh reduces stale wallet decisions before the write.
       const [walletResult, currencyResult] = await Promise.all([availability.refetch(), currencies.refetch()]);
@@ -162,7 +170,8 @@ export default function CreateOfferPage() {
       if (walletResult.isError || currencyResult.isError || walletResult.data?.userId !== values.user.id ||
         !currentWallets.some((wallet) => wallet.status === 'ACTIVE' && wallet.currency === values.fromCurrency) ||
         !currentWallets.some((wallet) => wallet.status === 'ACTIVE' && wallet.currency === values.toCurrency) ||
-        !currencyResult.data?.includes(values.toCurrency) || Object.keys(validate(values)).length > 0) {
+        !currencyResult.data?.currencies.includes(values.fromCurrency) || !currencyResult.data.currencies.includes(values.toCurrency) ||
+        Object.keys(validate(values, currencyResult.data.minorUnits)).length > 0) {
         setReviewOpen(false);
         setMessage('The offer details or wallet information need to be reviewed again.');
         return;
@@ -171,11 +180,12 @@ export default function CreateOfferPage() {
       const payload: CreateOfferPayload = { fromCurrency: values.fromCurrency, toCurrency: values.toCurrency,
         amount: values.amount, expectedReceiveAmount: values.receiveAmount, minMatchAmount: values.minimum || null,
         maxMatchAmount: values.maximum || null, ...expiry };
-      attempt = { userId: values.user.id, userLabel: `${values.user.name} · ${values.user.email}`, key: crypto.randomUUID(), payload, uncertain: false };
+      const attempt = { userId: values.user.id, userLabel: `${values.user.name} · ${values.user.email}`, key: crypto.randomUUID(), payload, uncertain: false };
+      submission = { attempt, precision: currencyResult.data.minorUnits };
     } catch {
       if (mountedRef.current) { setReviewOpen(false); setMessage('Unable to verify wallet information or create a request ID. No offer was sent.'); }
     } finally { busyRef.current = false; if (mountedRef.current) setBusy(false); }
-    if (attempt && mountedRef.current) void sendOffer(attempt);
+    if (submission && mountedRef.current) void sendOffer(submission.attempt, submission.precision);
   }
 
   /** Allow an operator to close recovery only after explicitly reviewing the offer and wallet. */
@@ -209,7 +219,7 @@ export default function CreateOfferPage() {
       <Typography variant="body2" sx={{ mt: 1 }}>User: {pending.userLabel || pending.userId} ({pending.userId}) · Sending: {pending.payload.amount} {pending.payload.fromCurrency} · Receiving: {pending.payload.expectedReceiveAmount} {pending.payload.toCurrency} · Expiry: {pending.payload.expiresAt ? new Date(pending.payload.expiresAt).toLocaleString() : 'No expiry'}</Typography>
       <Typography variant="body2">Minimum: {pending.payload.minMatchAmount ?? 'None'} · Maximum: {pending.payload.maxMatchAmount ?? 'None'}</Typography>
       <Stack direction={{ xs: 'column', sm: 'row' }} gap={1} sx={{ mt: 1.5 }}>
-        <Button size="small" variant="outlined" disabled={busy} startIcon={busy ? <CircularProgress size={16} /> : undefined} onClick={() => void sendOffer({ ...pending, uncertain: true })}>{busy ? 'Creating…' : 'Retry original request'}</Button>
+        <Button size="small" variant="outlined" disabled={busy} startIcon={busy ? <CircularProgress size={16} /> : undefined} onClick={() => void sendOffer({ ...pending, uncertain: true }, 'replay')}>{busy ? 'Creating…' : 'Retry original request'}</Button>
         <Button size="small" component={RouterLink} to="/offers" state={{ createdUserId: pending.userId }}>Check user’s offers</Button>
       </Stack>
       <Box component="label" sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 1.5, typography: 'body2' }}><input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />I reviewed the user’s offers and wallet and understand the outcome may still be unresolved.</Box>
@@ -235,14 +245,25 @@ export default function CreateOfferPage() {
           <Card variant="outlined" sx={{ p: { xs: 2.5, md: 3 } }}><Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: 2.5 }}><SwapHorizRoundedIcon color="primary" /><Box><Typography component="h2" variant="h6">Exchange details</Typography><Typography variant="body2" color="text.secondary">Each match must be at least 0.01 in both currencies before fees.</Typography></Box></Stack>
             {availability.isError && <Alert severity="error" sx={{ mb: 2 }} action={<Button size="small" onClick={() => void availability.refetch()}>Retry</Button>}>{availability.error.message}</Alert>}
             {currencies.isError && <Alert severity="error" sx={{ mb: 2 }} action={<Button size="small" onClick={() => void currencies.refetch()}>Retry</Button>}>{currencies.error.message}</Alert>}
-            {values.user && availability.data && activeWallets.length < 2 && <Alert severity="info" sx={{ mb: 2 }}>The user needs active wallets for both currencies to settle an exchange. <Button size="small" component={RouterLink} to={`/users-wallets/${values.user.id}`}>View user wallets</Button></Alert>}
+            {values.user && availability.data && currencies.isSuccess && activeWallets.length < 2 && <Alert severity="info" sx={{ mb: 2 }}>The user needs active wallets for both currencies to settle an exchange. <Button size="small" component={RouterLink} to={`/users-wallets/${values.user.id}`}>View user wallets</Button></Alert>}
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1fr) 160px' }, gap: 2, mb: 2.5 }}>
-              <TextField required fullWidth label="Amount to send" value={values.amount} onChange={(event) => updateField('amount', event.target.value)} error={Boolean(errors.amount)} helperText={errors.amount || 'Funds are reserved from the sending wallet.'} disabled={Boolean(pending) || busy} slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
-              <TextField select required fullWidth label="Sending currency" value={values.fromCurrency} onChange={(event) => updateField('fromCurrency', event.target.value)} error={Boolean(errors.fromCurrency)} helperText={errors.fromCurrency || (!values.user ? 'Select a user first.' : availability.isFetching ? 'Loading wallets…' : activeWallets.length ? 'Active wallets' : 'No active wallets found.')} disabled={Boolean(pending) || busy || !values.user || availability.isFetching || availability.isError}>{activeWallets.map((wallet) => <MenuItem key={wallet.currency} value={wallet.currency}>{wallet.currency}</MenuItem>)}</TextField>
-              <TextField required fullWidth label="Expected amount to receive" value={values.receiveAmount} onChange={(event) => updateField('receiveAmount', event.target.value)} error={Boolean(errors.receiveAmount)} helperText={errors.receiveAmount || 'Requested amount before fees.'} disabled={Boolean(pending) || busy} slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
-              <TextField select required fullWidth label="Receiving currency" value={values.toCurrency} onChange={(event) => updateField('toCurrency', event.target.value)} error={Boolean(errors.toCurrency)} helperText={errors.toCurrency || 'An active receiving wallet is required.'} disabled={Boolean(pending) || busy || currencies.isFetching || currencies.isError}>{(currencies.data ?? []).map((currency) => <MenuItem key={currency} value={currency}>{currency}</MenuItem>)}</TextField>
+              <TextField required fullWidth label="Amount to send" value={values.amount} onChange={(event) => updateField('amount', event.target.value)}
+                error={Boolean(errors.amount)} helperText={errors.amount || (values.fromCurrency ? amountHint(values.fromCurrency, minorUnits[values.fromCurrency]) : 'Funds are reserved from the sending wallet.')}
+                disabled={Boolean(pending) || busy} slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
+              <TextField select required fullWidth label="Sending currency" value={values.fromCurrency} onChange={(event) => updateField('fromCurrency', event.target.value)}
+                error={Boolean(errors.fromCurrency)} helperText={errors.fromCurrency || (!values.user ? 'Select a user first.' : availability.isFetching || currencies.isFetching ? 'Loading wallets…' : activeWallets.length ? 'Active wallets' : 'No active wallets found.')}
+                disabled={Boolean(pending) || busy || !values.user || availability.isFetching || availability.isError || currencies.isFetching || currencies.isError}>
+                {activeWallets.map((wallet) => <MenuItem key={wallet.currency} value={wallet.currency}>{wallet.currency}</MenuItem>)}
+              </TextField>
+              <TextField required fullWidth label="Expected amount to receive" value={values.receiveAmount} onChange={(event) => updateField('receiveAmount', event.target.value)}
+                error={Boolean(errors.receiveAmount)} helperText={errors.receiveAmount || (values.toCurrency ? amountHint(values.toCurrency, minorUnits[values.toCurrency]) : 'Requested amount before fees.')}
+                disabled={Boolean(pending) || busy} slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
+              <TextField select required fullWidth label="Receiving currency" value={values.toCurrency} onChange={(event) => updateField('toCurrency', event.target.value)}
+                error={Boolean(errors.toCurrency)} helperText={errors.toCurrency || 'An active receiving wallet is required.'} disabled={Boolean(pending) || busy || currencies.isFetching || currencies.isError}>
+                {supported.map((currency) => <MenuItem key={currency} value={currency}>{currency}</MenuItem>)}
+              </TextField>
             </Box>
-            {values.fromCurrency && <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>Available balance: {wallets.find((wallet) => wallet.currency === values.fromCurrency)?.availableBalance} {values.fromCurrency}</Typography>}
+            {balance !== undefined && <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>Available balance: {displayAmount(balance, minorUnits[values.fromCurrency])} {values.fromCurrency}</Typography>}
             <Box sx={{ p: 2, borderRadius: 2, bgcolor: 'action.hover' }}><Typography variant="body2" color="text.secondary">Indicative rate · based on entered amounts</Typography><Typography fontWeight={700} sx={{ mt: 0.5 }}>{rate === '—' ? 'Enter amounts to calculate' : `1 ${values.fromCurrency} = ${rate} ${values.toCurrency}`}</Typography></Box>
           </Card>
           <Card variant="outlined" sx={{ p: { xs: 2.5, md: 3 } }}><Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: 2.5 }}><TuneRoundedIcon color="primary" /><Box><Typography component="h2" variant="h6">Matching preferences</Typography><Typography variant="body2" color="text.secondary">Optional limits for individual matches.</Typography></Box></Stack>
