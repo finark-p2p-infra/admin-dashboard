@@ -1,7 +1,7 @@
 import { parseErrorBody, safeMessage, safeReference, uniqueFields } from '../../../shared/http/apiErrors';
-import { amountHint, isCurrencyScale, matchAmountUnits, sameStoredAmount, type MinorUnits } from '../../../shared/utils/matchAmount';
+import { amountHint, decimalUnits, isCurrencyScale, matchAmountUnits, sameStoredAmount, validIncludedAmounts, type MinorUnits } from '../../../shared/utils/matchAmount';
 import { parseLosslessJson } from '../../fees/api/feesApi';
-import { isDecimal, isObject, uuid, validExchangeOutcome, validRecovery, type ExchangeOutcome, type RecoveryOutcome } from './exchangeOutcome';
+import { isDecimal, isObject, uuid, validExchangeOutcome, validPricing, validRecovery, type ExchangeOutcome, type RecoveryOutcome } from './exchangeOutcome';
 
 /** Financial values are strings so JSON decoding does not round service decimals. */
 export interface CustomerFee {
@@ -13,16 +13,18 @@ export interface ExchangeQuote {
   quoteId: string; sourceCurrency: string; targetCurrency: string; requestedSourceAmount: string;
   sourceAmount: string; targetAmount: string; unallocatedSourceAmount: string; expiresAt: string;
   partialCompletionPossible: boolean;
-  legs: Array<{ offerId: string; rate: string; sourceAmount: string; targetAmount: string; customerFee: CustomerFee }>;
+  quotedTerms?: ExchangeOutcome['quotedTerms'];
+  legs: Array<{ offerId: string; rate: string; sourceAmount: string; targetAmount: string; customerFee: CustomerFee; instruction?: string }>;
 }
 export interface ExchangeResult extends ExchangeOutcome {
   batchId: string; status: string; sourceCurrency: string; targetCurrency: string;
   requestedAmount: string; allocatedAmount: string; remainingAmount: string;
-  legs: Array<{ matchId: string; offerId: string; creatorUserId: string; matchedAmount: string;
+  legs: Array<{ matchId: string; offerId: string; creatorUserId?: string; matchedAmount: string;
     counterAmount: string; rate: string; status: string; transactionId: string | null;
     resolution?: RecoveryOutcome | null; recoveryOutcome?: RecoveryOutcome | null }>;
 }
-export interface ExchangeQuoteInput { offerIds: string[]; sourceCurrency: string; targetCurrency: string; sourceAmount: string }
+export type Allocation = { offerId: string } & ({ sendAmount: string } | { receiveAmount: string } | { useRemainingBudget: true });
+export interface ExchangeQuoteInput { offerIds: string[]; sourceCurrency: string; targetCurrency: string; sourceAmount: string; selections?: Allocation[] }
 
 /** Carries service error details and whether the outcome of a write may be unknown. */
 export class ExchangeApiError extends Error {
@@ -93,7 +95,7 @@ async function request(path: string, init: RequestInit, confirmation?: { quoteId
   try {
     const raw = await response.text();
     body = response.ok ? parseLosslessJson(raw) : parseErrorBody(raw);
-    if (response.ok && confirmation && !uniqueFields(raw)) throw new Error('Duplicate confirmation field');
+    if (response.ok && !uniqueFields(raw)) throw new Error('Duplicate response field');
   }
   catch { throw new ExchangeApiError(`Matching returned an unreadable response. Reference ${reference}`); }
   if (!response.ok) {
@@ -133,6 +135,44 @@ function validFee(value: unknown, userId: string): value is CustomerFee {
     && (value.feeConfigVersion === null || (typeof value.feeConfigVersion === 'string' && /^\d+$/.test(value.feeConfigVersion)))
     && isDecimal(value.totalSendDebitAmount) && isDecimal(value.netReceiveAmount);
 }
+/** Editing any amount revokes rounding consent. Freeze the previous budget row at its last quoted receipt. */
+export function editAllocation(rows: Allocation[], edit: Allocation, quote?: ExchangeQuote | null): Allocation[] {
+  return rows.map(row => {
+    if (row.offerId === edit.offerId) return edit;
+    if (!('useRemainingBudget' in row)) return row;
+    return { offerId: row.offerId, receiveAmount: quote?.legs.find(leg => leg.offerId === row.offerId)?.targetAmount ?? '' };
+  });
+}
+
+/** A full-amount quote must preserve all manual instructions and reconcile to the authorized debit. */
+function matchesSelections(quote: ExchangeQuote, rows: Allocation[]): boolean {
+  const terms = quote.quotedTerms;
+  if (!isObject(terms) || terms.quoteId !== quote.quoteId || terms.sourceCurrency !== quote.sourceCurrency
+      || terms.targetCurrency !== quote.targetCurrency || typeof terms.roundingEnabled !== 'boolean'
+      || typeof terms.reason !== 'string' || !sameStoredAmount(quote.sourceAmount, terms.principal)
+      || !sameStoredAmount(quote.targetAmount, terms.netReceipt)
+      || !validIncludedAmounts(terms.totalDebit, terms.proposedCharge, terms.principal)
+      || !validIncludedAmounts(quote.requestedSourceAmount, terms.unspentSourceAmount, terms.totalDebit)
+      || !validIncludedAmounts(quote.requestedSourceAmount, quote.unallocatedSourceAmount, quote.sourceAmount)
+      || rows.length !== quote.legs.length) return false;
+  if (!sameStoredAmount('0', terms.proposedCharge) && (!terms.roundingEnabled || terms.reason !== 'ELIGIBLE'
+      || !rows.some(row => 'useRemainingBudget' in row) || !sameStoredAmount('0', terms.unspentSourceAmount))) return false;
+  for (const key of ['sourceAmount', 'targetAmount'] as const) {
+    if (quote.legs.reduce((sum, leg) => sum + (decimalUnits(leg[key], 4, 15) ?? 0n), 0n)
+        !== decimalUnits(quote[key], 4, 15)) return false;
+  }
+  return rows.every((row, index) => {
+    const leg = quote.legs[index];
+    if (row.offerId !== leg.offerId || matchAmountUnits(leg.targetAmount, 4) === null || matchAmountUnits(leg.sourceAmount, 4) === null
+        || !sameStoredAmount('0', leg.customerFee.feeAmount)
+        || !sameStoredAmount(leg.sourceAmount, leg.customerFee.totalSendDebitAmount)
+        || !sameStoredAmount(leg.targetAmount, leg.customerFee.netReceiveAmount)) return false;
+    if ('sendAmount' in row) return leg.instruction === 'SEND' && sameStoredAmount(row.sendAmount, leg.sourceAmount);
+    if ('receiveAmount' in row) return leg.instruction === 'RECEIVE' && sameStoredAmount(row.receiveAmount, leg.targetAmount);
+    return leg.instruction === 'USE_REMAINING_BUDGET';
+  });
+}
+
 /**
  * Validate the ordered selection and exact new budget against Wallet metadata. Only the original
  * budget must match that scale. Matching may return legs and remainders from historical offers.
@@ -149,8 +189,14 @@ export async function quoteExchange(userId: string, input: ExchangeQuoteInput, m
   if (matchAmountUnits(input.sourceAmount, minorUnits[source]) === null) {
     throw new ExchangeApiError(amountHint(source, minorUnits[source]), 400, 'INVALID_QUOTE');
   }
+  const { selections, offerIds } = input;
+  if (selections && (selections.length !== offerIds.length || selections.filter(s => 'useRemainingBudget' in s).length > 1
+    || selections.some((row, i) => row.offerId !== offerIds[i] || Object.keys(row).length !== 2
+      || ('sendAmount' in row ? matchAmountUnits(row.sendAmount, minorUnits[source]) === null
+        : 'receiveAmount' in row ? matchAmountUnits(row.receiveAmount, minorUnits[target]) === null
+        : row.useRemainingBudget !== true)))) throw new ExchangeApiError('Enter an amount for each offer or use the remaining budget on one row.');
   const { body: value, reference } = await request('/api/v1/exchanges/quote', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-ID': userId },
-    body: JSON.stringify({ ...input, sourceCurrency: source, targetCurrency: target }) });
+    body: JSON.stringify({ ...(selections ? { selections } : { offerIds }), sourceAmount: input.sourceAmount, sourceCurrency: source, targetCurrency: target }) });
   if (!isObject(value) || typeof value.quoteId !== 'string' || !uuid.test(value.quoteId)
       || value.sourceCurrency !== source || value.targetCurrency !== target
       || !sameStoredAmount(input.sourceAmount, value.requestedSourceAmount)
@@ -162,17 +208,23 @@ export async function quoteExchange(userId: string, input: ExchangeQuoteInput, m
         && isDecimal(leg.rate) && isDecimal(leg.sourceAmount) && isDecimal(leg.targetAmount) && validFee(leg.customerFee, userId))) {
     throw new ExchangeApiError(`The Matching service returned an invalid quote. Reference ${reference}`);
   }
-  return value as unknown as ExchangeQuote;
+  const quote = value as unknown as ExchangeQuote;
+  if (selections && !matchesSelections(quote, selections)) {
+    throw new ExchangeApiError(`Matching could not verify full-amount terms. Reference ${reference}`);
+  }
+  return quote;
 }
-/** Validate a quoted exchange and any current outcome before display or replay. A malformed reply stays uncertain. */
-function parseResult({ body: value, reference }: { body: unknown; reference: string }, expectedId?: string): ExchangeResult {
+/** Priced customer receipts omit maker IDs. Require the saved quote and matching payment evidence instead. */
+function parseResult({ body: value, reference }: { body: unknown; reference: string }, expectedId?: string, quoteId?: string): ExchangeResult {
+  const terms = isObject(value) && isObject(value.quotedTerms) ? value.quotedTerms : null;
   if (!isObject(value) || typeof value.batchId !== 'string' || !uuid.test(value.batchId) || (expectedId && expectedId !== value.batchId)
       || typeof value.status !== 'string' || typeof value.sourceCurrency !== 'string' || typeof value.targetCurrency !== 'string'
       || !['requestedAmount', 'allocatedAmount', 'remainingAmount'].every((key) => isDecimal(value[key]))
-      || !validExchangeOutcome(value, true)
+      || !validExchangeOutcome(value, true) || !validPricing(value, quoteId ?? terms?.quoteId)
       || !Array.isArray(value.legs) || !value.legs.every((leg) => isObject(leg) && validRecovery(leg)
         && typeof leg.matchId === 'string' && uuid.test(leg.matchId) && typeof leg.offerId === 'string' && uuid.test(leg.offerId)
-        && typeof leg.creatorUserId === 'string' && uuid.test(leg.creatorUserId) && typeof leg.status === 'string'
+        && (terms ? leg.creatorUserId === undefined : typeof leg.creatorUserId === 'string' && uuid.test(leg.creatorUserId))
+        && typeof leg.status === 'string'
         && (leg.transactionId === null || (typeof leg.transactionId === 'string' && uuid.test(leg.transactionId)))
         && isDecimal(leg.matchedAmount) && isDecimal(leg.counterAmount) && isDecimal(leg.rate))) {
     throw new ExchangeApiError(`The Matching service returned an invalid exchange. Reference ${reference}`);
@@ -184,7 +236,7 @@ export async function confirmExchange(userId: string, key: string, quoteId: stri
   validUser(userId);
   if (!key.trim() || !uuid.test(quoteId)) throw new ExchangeApiError('A valid quote and idempotency key are required.', 400, 'INVALID_CONFIRMATION');
   return parseResult(await request('/api/v1/exchanges', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-ID': userId,
-    'Idempotency-Key': key }, body: JSON.stringify({ quoteId }) }, { quoteId, key }), batchId);
+    'Idempotency-Key': key }, body: JSON.stringify({ quoteId }) }, { quoteId, key }), batchId, quoteId);
 }
 /** Retrieve an exchange using the same customer identity that confirmed it. */
 export async function getExchange(userId: string, exchangeId: string): Promise<ExchangeResult> {

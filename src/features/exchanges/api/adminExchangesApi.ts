@@ -1,16 +1,13 @@
 import { apiRequest } from '../../../shared/http/apiErrors';
 import { parseFinancialEvidence } from '../../fees/api/feesApi';
-import { sameStoredAmount, validIncludedAmounts } from '../../../shared/utils/matchAmount';
-import { isDecimal as decimal, isObject as object, recoveryOutcomes, uuid, validExchangeOutcome, validRecovery,
+import { sameStoredAmount } from '../../../shared/utils/matchAmount';
+import { isDecimal as decimal, isObject as object, recoveryOutcomes, uuid, validExchangeOutcome, validPricing, validRecovery,
   type ExchangeOutcome, type RecoveryOutcome } from './exchangeOutcome';
 
 const executionStatuses = ['PENDING', 'PARTIALLY_SETTLED', 'UNMATCHED', 'REQUIRES_REVIEW', 'SETTLED'] as const;
 const settlementStatuses = ['PENDING', 'UNMATCHED', 'PARTIALLY_SETTLED', 'SETTLED'] as const;
 /** Matching filters on current outcomes while retaining the original execution in status. */
 export const exchangeResolutions = [...executionStatuses, ...recoveryOutcomes, 'MIXED_RECOVERY'] as const;
-const chargeStates = ['NO_CHARGE', 'PENDING', 'WAIVED', 'COLLECTED', 'REFUND_PENDING', 'REFUNDED'] as const;
-const holdStates = ['UNCONFIRMED', 'HELD', 'RECONCILING', 'RELEASED', 'BLOCKED', 'CONSUMED'] as const;
-
 /** A leg with exact amounts and an optional recovery or settlement decision. */
 export interface AdminExchangeLeg {
   matchId: string; offerId: string; creatorUserId: string; matchedAmount: string;
@@ -22,10 +19,6 @@ export interface AdminExchangeLeg {
 }
 /** A durable exchange with target-currency totals. Older Matching responses omit resolution. */
 export interface AdminExchange extends ExchangeOutcome {
-  quotedTerms?: { principal: string; proposedCharge: string; totalDebit: string; netReceipt: string;
-    unspentSourceAmount: string; reason: string } | null;
-  payment?: { status: typeof chargeStates[number]; collectedAmount: string; refundedAmount: string;
-    waivedAmount: string; holdStatus?: typeof holdStates[number] | null } | null;
   batchId: string; userId: string; quoteId: string | null; createdAt: string; status: typeof executionStatuses[number];
   resolution?: typeof exchangeResolutions[number];
   /** Matching reports target coverage only when a manual resolution closed the queue. */
@@ -37,29 +30,6 @@ export interface AdminExchange extends ExchangeOutcome {
 export interface ExchangePage { content: AdminExchange[]; page: number; size: number; totalElements: number; totalPages: number }
 export interface ExchangeFilters { userId?: string; status?: string; page?: number; size?: number; fromDate?: string; toDate?: string }
 
-/** Bind the optional quote and charge evidence to the same exchange. A proposed amount alone proves no posting. */
-function validPricing(value: Record<string, unknown>): boolean {
-  const { quotedTerms: terms, payment, amounts } = value;
-  if (terms == null && payment == null) return true;
-  if (!object(terms) || !object(payment) || !object(amounts) || !value.quoteId || terms.quoteId !== value.quoteId
-      || terms.sourceCurrency !== value.sourceCurrency || terms.targetCurrency !== value.targetCurrency
-      || payment.sourceCurrency !== value.sourceCurrency || typeof terms.reason !== 'string'
-      || !chargeStates.some(state => state === payment.status)
-      || (payment.holdStatus != null && !holdStates.some(state => state === payment.holdStatus))
-      || !decimal(terms.principal) || !decimal(terms.proposedCharge) || !decimal(terms.netReceipt)
-      || !sameStoredAmount(terms.principal, amounts.quotedSourceAmount) || !sameStoredAmount(terms.netReceipt, amounts.quotedTargetAmount)
-      || !validIncludedAmounts(terms.totalDebit, terms.proposedCharge, terms.principal)
-      || !validIncludedAmounts(amounts.requestedSourceAmount, terms.unspentSourceAmount, terms.totalDebit)) return false;
-  const proposed = terms.proposedCharge;
-  const charged = ['COLLECTED', 'REFUND_PENDING', 'REFUNDED'].includes(String(payment.status));
-  return (sameStoredAmount(proposed, '0') === (payment.status === 'NO_CHARGE'))
-    && (payment.status === 'NO_CHARGE' || (terms.roundingEnabled === true && terms.reason === 'ELIGIBLE'))
-    && (!charged || value.currentOutcome === 'SETTLED')
-    && sameStoredAmount(charged ? proposed : '0', payment.collectedAmount)
-    && sameStoredAmount(payment.status === 'REFUNDED' ? proposed : '0', payment.refundedAmount)
-    && sameStoredAmount(payment.status === 'WAIVED' ? proposed : '0', payment.waivedAmount);
-}
-
 /** Validate execution, operational resolution and customer outcome independently, including recovery evidence on each detail leg. */
 function exchange(value: unknown, detail: boolean): value is AdminExchange {
   if (!object(value) || typeof value.batchId !== 'string' || !uuid.test(value.batchId)
@@ -70,7 +40,7 @@ function exchange(value: unknown, detail: boolean): value is AdminExchange {
       || (value.resolution !== undefined && !exchangeResolutions.some(outcome => outcome === value.resolution))
       || (value.settlementStatus !== undefined && !settlementStatuses.some(status => status === value.settlementStatus))
       || typeof value.sourceCurrency !== 'string' || typeof value.targetCurrency !== 'string'
-      || !validExchangeOutcome(value, value.quoteId !== null) || !validPricing(value)
+      || !validExchangeOutcome(value, value.quoteId !== null) || !validPricing(value, value.quoteId)
       || !['requestedAmount', 'allocatedAmount', 'remainingAmount'].every(key => decimal(value[key]))) return false;
   for (const key of ['requestedSourceAmount','quotedSourceAmount','unallocatedSourceAmount','quotedTargetAmount']) {
     if (value[key] !== null && value[key] !== undefined && !decimal(value[key])) return false;
@@ -109,4 +79,27 @@ export async function getAdminExchange(id: string): Promise<AdminExchange> {
   const { body: result, correlationId } = await request(`/internal/admin/exchanges/${id}`);
   if (!exchange(result, true) || result.batchId !== id) throw new Error('The Matching service returned invalid exchange details. Reference ' + correlationId);
   return result;
+}
+
+/** Restrict new decisions to held funds. A lost reply can resume the same reconciliation through Matching. */
+export function roundingAction(exchange: AdminExchange) {
+  if (!exchange.quotedTerms || (exchange.payment?.holdStatus !== 'HELD' && exchange.payment?.holdStatus !== 'RECONCILING')
+      || !exchange.quotedTerms.roundingEnabled
+      || exchange.quotedTerms.reason !== 'ELIGIBLE' || sameStoredAmount('0', exchange.quotedTerms.proposedCharge)) return null;
+  if (exchange.payment.status === 'PENDING' && exchange.currentOutcome === 'SETTLED') return 'COLLECT';
+  if (exchange.payment.status === 'WAIVED') return 'RELEASE';
+  return null;
+}
+
+/** Submit a single operator request. Re-read the history to establish the actual financial effect. */
+export async function resolveRounding(batchId: string, action: 'COLLECT' | 'RELEASE') {
+  if (!uuid.test(batchId) || !['COLLECT', 'RELEASE'].includes(action)) throw new Error('Invalid rounding command.');
+  const { body, status, correlationId } = await apiRequest(`/internal/matching/operations/exchanges/${batchId}/rounding/${action}`, {
+    service: 'Matching', parse: parseFinancialEvidence, init: { method: 'POST' },
+  });
+  if (!object(body) || ![200, 202].includes(status) || body.pending !== (status === 202)
+      || typeof body.reference !== 'string' || !uuid.test(body.reference) || typeof body.outcome !== 'string') {
+    throw new Error('Rounding outcome unknown. Refresh before another action. Reference ' + correlationId);
+  }
+  return { pending: body.pending, reference: body.reference };
 }

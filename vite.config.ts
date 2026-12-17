@@ -14,6 +14,10 @@ const caseCommands = 'review-interrupted-dispatch|reservation-recovery|claim-rec
 const caseCommandRoute = `^/internal/matching/(?:operations/exchange-cases/${uuidSegment}/(?:${caseCommands})`
   + `|recovery/batches/${uuidSegment}/legs/${uuidSegment}/recovery)$`;
 const caseCommandPath = new RegExp(caseCommandRoute);
+const roundingRoute = `^/internal/matching/operations/exchanges/${uuidSegment}/rounding/(?:COLLECT|RELEASE)$`;
+const roundingPath = new RegExp(roundingRoute);
+const withdrawalRoute = '^/api/v1/transfers(?:/fee-preview)?$';
+const withdrawalPath = new RegExp(withdrawalRoute);
 const offerMatchHistoryRoute = `^/internal/admin/exchanges/offers/${uuidSegment}/(?:matches|capacity)`;
 const offerMatchHistoryPath = new RegExp(offerMatchHistoryRoute + '$');
 const offerRecoveryRoute = `^/api/v1/offers/${uuidSegment}/(?:inactive-funds|recoveries(?:/${uuidSegment}(?:/resume)?)?)`;
@@ -44,10 +48,11 @@ function hasBodyFraming(headers: Record<string, string | undefined>): boolean {
  * @param offerRecoveryAdminId local operator UUID enabled for a valid loopback Offer origin
  * @param revenueReaderId server-configured fee admin for the loopback Wallet report
  * @param previewEnabled whether the Fee preview service is local
+ * @param rehearsalPort dedicated local or performance port, never set during ordinary development
  */
 function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string | undefined, offerAdminUserId: string | undefined,
   depositAdminId: string | undefined, transferAdminId: string | undefined, offerMatchHistoryEnabled: boolean, depositRecoveryEnabled: boolean,
-  caseReaderId?: string, offerRecoveryAdminId?: string, revenueReaderId?: string, previewEnabled = false) {
+  caseReaderId?: string, offerRecoveryAdminId?: string, revenueReaderId?: string, previewEnabled = false, rehearsalPort?: number) {
   middlewares.use((req, res, next) => {
     // The project does not otherwise need Node's ambient type package.
     const request = req as unknown as {
@@ -55,6 +60,35 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
     };
     const path = (request.url || '').split('?')[0];
     if (!path.startsWith('/api/') && !path.startsWith('/internal/')) return next();
+    if (rehearsalPort) {
+      const { host, origin, referer, 'sec-fetch-site': site } = request.headers;
+      if (host !== '127.0.0.1:' + rehearsalPort || !isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, site)
+          || (referer !== undefined && !referer.startsWith('http://' + host + '/'))
+          || (request.method !== 'GET' && !isAllowedLocalWriteOrigin(origin, host))) {
+        res.statusCode = 403;
+        res.end('Use the same local dashboard origin.');
+        return;
+      }
+      // Never forward browser credentials, simulated authority, method overrides or service identity.
+      const allowed = ['host', 'origin', 'accept', 'content-type', 'content-length', 'transfer-encoding',
+        'x-user-id', 'x-correlation-id', 'idempotency-key'];
+      for (const key of Object.keys(request.headers)) if (!allowed.includes(key)) delete request.headers[key];
+      if (path.startsWith('/api/v1/admin/fees/') && request.method !== 'GET') {
+        res.statusCode = 403;
+        res.end('Test pricing is read-only.');
+        return;
+      }
+      if (withdrawalPath.test(path) && request.url === path && request.method === 'POST') {
+        if (!uuidPattern.test(request.headers['x-user-id'] ?? '')
+          || (path === '/api/v1/transfers' && !uuidPattern.test(request.headers['idempotency-key'] ?? ''))
+          || request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+          res.statusCode = 400;
+          res.end('A valid test customer and JSON instruction are required.');
+          return;
+        }
+        return next();
+      }
+    }
     const report = path === '/api/v1/admin/wallets/revenue' && request.method === 'GET';
     const preview = path === '/api/v1/fees/preview' && request.method === 'POST' && request.url === path;
     if (report || preview) {
@@ -117,7 +151,8 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       request.headers.accept = 'application/json';
       return next();
     }
-    const caseCommand = caseCommandPath.test(path) && request.url === path && request.method === 'POST';
+    const caseCommand = (caseCommandPath.test(path) || (rehearsalPort && roundingPath.test(path)))
+      && request.url === path && request.method === 'POST';
     if ((caseReadPath.test(path) && request.method === 'GET') || caseCommand) {
       const { host, origin, 'sec-fetch-site': fetchSite, 'x-correlation-id': suppliedReference } = request.headers;
       const correlationId = typeof suppliedReference === 'string' && uuidPattern.test(suppliedReference)
@@ -347,8 +382,19 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
 // These routes are a local-development bridge, not an authenticated API gateway.
 // Keep the list narrow: Wallet's other internal endpoints must not be exposed.
 /** Configure the local dev and preview proxies from environment overrides and external defaults. */
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command, isPreview }) => {
+  const rehearsal = mode === 'fma-local' || mode === 'fma-performance';
+  if (rehearsal && (command !== 'serve' || isPreview)) throw new Error('Full-amount modes require the development server.');
+  const rehearsalPort = rehearsal ? (mode === 'fma-local' ? 5183 : 5184) : undefined;
   const env = loadEnv(mode, '.', ['USER_API_URL', 'WALLET_API_URL', 'FEE_API_URL', 'FEE_ADMIN_USER_ID', 'OFFER_API_URL', 'OFFER_ADMIN_USER_ID', 'MATCHING_API_URL', 'MATCHING_OPERATIONS_CASES_READER_ID', 'SETTLEMENT_API_URL', 'DEPOSIT_API_URL', 'DEPOSIT_ADMIN_USER_ID', 'TRANSFER_API_URL', 'TRANSFER_ADMIN_USER_ID']);
+  if (rehearsal) {
+    // Ignore ambient overrides to prevent a mixed stack or an accidental write to normal local data.
+    for (const key of Object.keys(proxyDefaults)) {
+      if (key.endsWith('_API_URL')) env[key] = mode === 'fma-local' ? 'http://127.0.0.1:19180' : 'http://127.0.0.1:19280';
+    }
+    for (const key of ['FEE_ADMIN_USER_ID', 'DEPOSIT_ADMIN_USER_ID', 'TRANSFER_ADMIN_USER_ID',
+      'OFFER_ADMIN_USER_ID', 'MATCHING_OPERATIONS_CASES_READER_ID']) env[key] = '11111111-1111-4111-8111-111111111111';
+  }
   const user = env.USER_API_URL || proxyDefaults.USER_API_URL;
   const wallet = env.WALLET_API_URL || proxyDefaults.WALLET_API_URL;
   const fee = env.FEE_API_URL || proxyDefaults.FEE_API_URL;
@@ -396,11 +442,23 @@ export default defineConfig(({ mode }) => {
   if (offerRecoveryTarget && offerRecoveryAdminId) {
     proxy[offerRecoveryRoute + '(?:\\?.*)?$'] = { target: offerRecoveryTarget, changeOrigin: true };
   }
+  if (rehearsal) {
+    proxy[roundingRoute] = matching;
+    proxy[withdrawalRoute] = transfer;
+    // Strip the validated dashboard Origin before forwarding to the distinct loopback service port.
+    for (const pattern of Object.keys(proxy)) {
+      proxy[pattern] = { target: user, changeOrigin: true,
+        configure(server) {
+          server.on('proxyReq', request => request.removeHeader('origin'));
+        },
+      };
+    }
+  }
   const localApiRoutes: Plugin = {
     name: 'local-api-routes',
     configureServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID,
       env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, Boolean(matchingLoopbackTarget), Boolean(depositRecoveryTarget),
-      caseReaderId, offerRecoveryAdminId, revenueReaderId, Boolean(previewTarget)),
+      caseReaderId, offerRecoveryAdminId, revenueReaderId, Boolean(previewTarget), rehearsalPort),
     configurePreviewServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID,
       env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, Boolean(matchingLoopbackTarget), Boolean(depositRecoveryTarget),
       caseReaderId, offerRecoveryAdminId, revenueReaderId, Boolean(previewTarget)),
@@ -408,7 +466,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [localApiRoutes, react()],
-    server: { host: '127.0.0.1', proxy },
+    server: { host: '127.0.0.1', proxy, ...(rehearsalPort ? { port: rehearsalPort, strictPort: true } : {}) },
     preview: { host: '127.0.0.1', proxy },
   };
 });

@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
+import { fullAmountLabel } from '../shared/fullAmount';
 import AdminLayout from '../layouts/AdminLayout';
 import OverviewPage from '../features/overview/pages/OverviewPage';
 import UsersWalletsPage from '../features/users-wallets/pages/UsersWalletsPage';
@@ -18,7 +19,7 @@ import CreateDepositPage from '../features/deposits/pages/CreateDepositPage';
 import TransfersPage from '../features/transfers/pages/TransfersPage';
 import PlaceholderPage from '../shared/components/PlaceholderPage';
 
-/** Define the dashboard routes and their shared administrative layout. */
+/** Define the dashboard routes, keeping synthetic fee policies read-only. */
 export function AppRoutes() {
   return (
     <Routes>
@@ -35,7 +36,7 @@ export function AppRoutes() {
         <Route path="offers/new" element={<CreateOfferPage />} />
         <Route path="offers/discover" element={<DiscoverOffersPage />} />
         <Route path="fees" element={<FeeConfigurationsPage />} />
-        <Route path="fees/new" element={<CreateFeePage />} />
+        <Route path="fees/new" element={fullAmountLabel ? <Navigate to="/fees" replace /> : <CreateFeePage />} />
         <Route path="fees/history" element={<FeeCalculationHistoryPage />} />
         <Route path="fees/revenue" element={<FeeRevenuePage />} />
         <Route path="users-wallets" element={<UsersWalletsPage />} />

@@ -129,7 +129,7 @@ export function exchangeSubmissionNotice(outcome: ConfirmationOutcome, unallocat
     link: 'Exchange history',
   };
 
-  const { status, batchId, currentOutcome, requestCoverage, amounts, legs } = outcome.result;
+  const { status, batchId, currentOutcome, requestCoverage, amounts, legs, payment } = outcome.result;
   const details = { path: exchangeHistoryPath(batchId), link: 'View exchange' };
   if (currentOutcome && amounts) {
     const warning = { ...details, severity: 'warning' as const };
@@ -138,7 +138,9 @@ export function exchangeSubmissionNotice(outcome: ConfirmationOutcome, unallocat
       case 'RECOVERY_PENDING': return { ...warning, message: 'Recovery is awaiting confirmation.' };
       case 'PROCESSING': return { ...warning, message: legs.some(leg => leg.status === 'DISPATCH_PENDING')
         ? 'Exchange is awaiting confirmation.' : 'Exchange is processing.' };
-      case 'SETTLED': return requestCoverage === 'SETTLED'
+      case 'SETTLED':
+        if (payment?.status === 'PENDING') return { ...warning, message: 'Trades settled. Check the rounding hold in Exchange history.' };
+        return requestCoverage === 'SETTLED' || payment?.status === 'COLLECTED'
         ? { ...details, severity: 'success' as const, message: 'Exchange settled.' }
         : { ...warning, message: `Quote settled. ${amounts.unquotedSourceAmount} ${amounts.sourceCurrency} was outside the quote.` };
       case 'PARTIALLY_SETTLED': return { ...warning, message: `Exchange partially settled. ${amounts.remainingTargetAmount} ${amounts.targetCurrency} remains unfilled.` };

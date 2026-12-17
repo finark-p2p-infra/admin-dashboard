@@ -23,7 +23,7 @@ function readPending(): { attempt: CreateDepositAttempt | null; unavailable: boo
   } catch { return { attempt: null, unavailable: true }; }
 }
 
-/** Create a pending test deposit for a user with an active wallet in the selected currency. */
+/** Create a test deposit and show the server-confirmed split before the separate admin decision. */
 export default function CreateDepositPage() {
   const [user, setUser] = useState<UserRecord | null>(null);
   const [input, setInput] = useState('');
@@ -83,7 +83,9 @@ export default function CreateDepositPage() {
     {pendingState.attempt && <Alert severity="warning" sx={{ mb: 2, overflowWrap: 'anywhere' }}>
       {error || <>A previous request for {pendingState.attempt.userLabel} may have created a deposit.</>} {pendingState.attempt.amount} {pendingState.attempt.currency} <Button disabled={busy} onClick={() => void send(pendingState.attempt!)}>Retry same request</Button></Alert>}
     {error && !pendingState.attempt && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-    {result && <Alert severity="success" sx={{ mb: 2 }}>Deposit {result.depositReference} was created with status {result.status}. Deposit ID: {result.depositId}. <Button component={Link} to={`/deposits?depositId=${encodeURIComponent(result.depositId)}`}>Review deposit</Button></Alert>}
+    {result && <Alert severity="success" sx={{ mb: 2 }}>Deposit {result.depositReference} was created with status {result.status}. Deposit ID: {result.depositId}.
+      {result.pricing && <> Gross {result.pricing.grossAmount} {result.currency} · Fee {result.pricing.feeAmount} {result.currency} · Net {result.pricing.netAmount} {result.currency}.</>}
+      <Button component={Link} to={`/deposits?depositId=${encodeURIComponent(result.depositId)}`}>Review deposit</Button></Alert>}
     <Card variant="outlined" sx={{ p: 3, maxWidth: 760 }}><Box component="form" onSubmit={submit}><Stack spacing={2.5}>
       <Autocomplete options={input.trim() !== search ? [] : users.data?.content ?? []} value={user} inputValue={input} filterOptions={options => options}
         getOptionLabel={option => `${option.name} · ${option.email}`} isOptionEqualToValue={(a,b) => a.id === b.id}

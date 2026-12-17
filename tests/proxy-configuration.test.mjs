@@ -253,3 +253,40 @@ test('deposit recovery exposes only the exact local Deposit route in dev and pre
     }
   });
 });
+
+test('full-amount modes pin one gateway, refuse cross-origin writes and prevent simulated authority injection', async () => {
+  const user = 'a0000000-0000-4000-8000-000000000001';
+  const charge = '/internal/matching/operations/exchanges/' + user + '/rounding/';
+  const create = '/api/v1/transfers';
+  for (const [mode, port, gateway] of [['fma-local', 5183, 19180], ['fma-performance', 5184, 19280]]) {
+    await withConfig(mode, { USER_API_URL: 'https://example.com', WALLET_API_URL: 'http://127.0.0.1:8080' }, {}, config => {
+      const { server } = config;
+      assert.equal(server.port, port);
+      assert.equal(server.strictPort, true);
+      for (const proxy of Object.values(server.proxy)) assert.equal(proxy.target, 'http://127.0.0.1:' + gateway);
+      const host = '127.0.0.1:' + port;
+      const origin = 'http://' + host;
+      const headers = { host, origin, referer: origin + '/', 'x-rehearsal-actor': 'operator', 'x-user-id': user, 'idempotency-key': user };
+      const post = (url, extra) => checkFeeRoute(config, 'configureServer', 'POST', url, { ...headers, ...extra });
+      for (const url of [create, create + '/fee-preview', charge + 'COLLECT', charge + 'RELEASE']) {
+        assert.equal(target(server.proxy, url).target, 'http://127.0.0.1:' + gateway);
+        for (const bad of [{ host: 'localhost:' + port }, { origin: undefined }, { origin: 'https://example.com' },
+          { referer: origin + '1/' }, { 'sec-fetch-site': 'cross-site' }]) assert.equal(post(url, bad), 403);
+        const forwarded = post(url);
+        assert.equal(typeof forwarded, 'object');
+        for (const key of ['x-rehearsal-actor', 'x-service-name', 'authorization', 'cookie', 'referer']) assert.equal(forwarded[key], undefined);
+        if (url.startsWith(charge)) {
+          assert.equal(forwarded['x-admin-user-id'], '11111111-1111-4111-8111-111111111111');
+          assert.equal(forwarded['x-user-id'], undefined);
+          assert.equal(post(url, { 'content-length': '1' }), 400);
+        } else assert.equal(forwarded['x-user-id'], user);
+      }
+      assert.equal(post(create, { 'idempotency-key': undefined }), 400);
+      assert.equal(post('/api/v1/admin/fees/configs'), 403);
+      for (const action of ['STOP_AND_RELEASE', 'REFUND']) assert.throws(() => target(server.proxy, charge + action));
+    });
+  }
+  await withConfig('development', {}, {}, config => {
+    for (const url of [create, charge + 'COLLECT']) assert.throws(() => target(config.server.proxy, url));
+  });
+});

@@ -5,6 +5,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { Alert, Box, Button, Card, Chip, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
+import { fullAmountLabel } from '../../../shared/fullAmount';
+import WithdrawalForm from './WithdrawalForm';
 import { actOnTransfer, getTransfer, isTransferStatus, searchTransfers, transferStatuses, type TransferFilters } from '../api/transfersApi';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -66,6 +68,7 @@ function TransferOperations({ initialStatus }: { initialStatus: string }) {
     <Typography variant="h4" component="h1" sx={{ mb: 0.75 }}>Transfers &amp; withdrawals</Typography>
     <Typography color="text.secondary" sx={{ mb: 2.5 }}>Review operations, payout failures and available recovery actions.</Typography>
     <Alert severity="info" sx={{ mb: 2.5 }}>Payout adapters in this environment are simulations. A completed simulation does not mean money was sent to a bank.</Alert>
+    {fullAmountLabel && <WithdrawalForm onCreated={id => { setSelected(id); setActionError(''); void list.refetch(); }} />}
     <Card variant="outlined" sx={{ p: 2.5, mb: 2.5 }}>
       <Typography variant="h6" component="h2" sx={{ mb: 1 }}>Find transfers</Typography>
       <Box component="form" onSubmit={search}><Stack direction={{ xs: 'column', lg: 'row' }} gap={1.5}>

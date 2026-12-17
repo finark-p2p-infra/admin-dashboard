@@ -1,4 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
+import { fullAmountLabel } from '../shared/fullAmount';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   AccountBalanceWalletOutlined,
@@ -128,7 +129,7 @@ function NavigationGroup({ label, icon, active, open, compact, onToggle, onNavig
   );
 }
 
-/** Render the navigation, theme controls, and currently selected dashboard page. */
+/** Identify the current environment and offer only supported controls in synthetic modes. */
 export default function AdminLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -209,7 +210,7 @@ export default function AdminLayout() {
               onToggle={() => toggleGroup('fees')} onNavigate={() => { setOpenGroup('fees'); setMenuOpen(false); }}
               items={[
                 { label: 'Fee Configurations', path: '/fees', selected: pathname === '/fees' },
-                { label: 'Create Fee', path: '/fees/new', selected: pathname === '/fees/new' },
+                ...(fullAmountLabel ? [] : [{ label: 'Create Fee', path: '/fees/new', selected: pathname === '/fees/new' }]),
                 { label: 'Calculation History', path: '/fees/history', selected: pathname === '/fees/history' },
                 { label: 'Revenue', path: '/fees/revenue', selected: pathname === '/fees/revenue' },
               ]}
@@ -294,7 +295,7 @@ export default function AdminLayout() {
               Admin dashboard
             </Typography>
             <Box sx={{ flexGrow: 1 }} />
-            <Chip label="Local services" size="small" sx={{ display: { xs: 'none', sm: 'inline-flex' },
+            <Chip label={fullAmountLabel || 'Local services'} size="small" sx={{ display: { xs: fullAmountLabel ? 'inline-flex' : 'none', sm: 'inline-flex' },
               bgcolor: mode === 'dark' ? '#29274f' : '#eeedff', color: mode === 'dark' ? '#c4c1ff' : '#4a46c7', fontWeight: 700, fontSize: 11 }} />
             <Box sx={{ display: 'flex', alignItems: 'center', ml: { xs: 0, sm: 2 } }}>
               <LightModeOutlined aria-hidden="true" sx={{ fontSize: 19, color: mode === 'light' ? 'primary.main' : 'text.secondary' }} />

@@ -1,4 +1,7 @@
 import { type FormEvent, useState } from 'react';
+import { Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material';
+import { fullAmountLabel } from '../../../shared/fullAmount';
+import { resolveRounding, roundingAction } from '../api/adminExchangesApi';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Box, Button, Card, Chip, Divider, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import CaseFields from './CaseFields';
@@ -168,7 +171,53 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, i
         {detail.error instanceof Error ? detail.error.message : 'Unable to load the exchange.'}
       </Alert>}
       {detail.isSuccess && <HistoricalExchange exchange={detail.data} onOpenCase={onOpenCase} />}
+      {fullAmountLabel && detail.isSuccess && <RoundingControl key={detail.data.batchId} exchange={detail.data} fetching={detail.isFetching} />}
     </Card>}
+  </Stack>;
+}
+
+/** Confirm a held amount separately. Refresh the affected history and revenue after any outcome. */
+function RoundingControl({ exchange, fetching }: { exchange: AdminExchange; fetching: boolean }) {
+  const client = useQueryClient();
+  const [prompt, setPrompt] = useState<AdminExchange | null>(null);
+  const { batchId, quotedTerms, sourceCurrency } = exchange;
+  const action = roundingAction(exchange);
+  const reconciling = exchange.payment?.holdStatus === 'RECONCILING';
+  const label = action === 'COLLECT' ? (reconciling ? 'Resume rounding collection' : 'Collect rounding charge')
+    : (reconciling ? 'Resume rounding release' : 'Release rounding hold');
+  const command = useMutation({
+    networkMode: 'always', retry: false,
+    mutationFn: (intent: 'COLLECT' | 'RELEASE') => resolveRounding(batchId, intent),
+    /** Refresh after a lost reply as well as a verified response. */
+    onSettled: () => Promise.all([
+      client.invalidateQueries({ queryKey: ['admin-exchange', batchId] }),
+      client.invalidateQueries({ queryKey: ['admin-exchanges'] }),
+      client.invalidateQueries({ queryKey: ['wallet-revenue'] }),
+    ]),
+  });
+  const busy = fetching || command.isPending;
+  return <Stack spacing={1} mt={1}>
+    {command.isError && <Alert severity="warning">{command.error.message}</Alert>}
+    {command.data && <Alert severity={command.data.pending ? 'warning' : 'info'}>
+      {command.data.pending ? 'Rounding is pending. Review the refreshed hold before retrying.' : 'Review the refreshed rounding decision.'}
+      {' '}Reference {command.data.reference}
+    </Alert>}
+    {action && quotedTerms && <>
+      <Button sx={{ alignSelf: 'start' }} variant="outlined" onClick={() => setPrompt(exchange)} disabled={busy}>{label}</Button>
+      <Dialog open={prompt === exchange} onClose={() => setPrompt(null)} aria-labelledby="rounding-confirm">
+        <DialogTitle id="rounding-confirm">{label}?</DialogTitle>
+        <DialogContent>
+          <Typography sx={{ overflowWrap: 'anywhere' }}>Exchange {batchId}</Typography>
+          {reconciling && <Typography>Matching will verify the original request with Wallet before completing it.</Typography>}
+          <Typography>{action === 'COLLECT' ? 'Move the held amount into fee revenue' : 'Return the hold to the customer’s available balance'}
+            {' '}· {quotedTerms.proposedCharge} {sourceCurrency}</Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setPrompt(null)}>Cancel</Button>
+          <Button variant="contained" disabled={busy} onClick={() => { setPrompt(null); command.mutate(action); }}>Confirm</Button>
+        </DialogActions>
+      </Dialog>
+    </>}
   </Stack>;
 }
 

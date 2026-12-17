@@ -32,6 +32,47 @@ and `.env`, in that order; an empty selected value uses the default. These
 settings apply to the local Vite development and preview proxies and do not
 configure deployed dashboard hosting.
 
+### Full-amount testing
+
+From the API workspace start the matching stack with
+`./integration-tests/fma-env.sh local start` or
+`./integration-tests/fma-env.sh performance start`. Then choose one
+development server from this directory. Both accept only the indicated
+loopback address for API requests. The environment chip identifies the
+active stack.
+
+| Command | Dashboard | Synthetic gateway |
+| --- | --- | --- |
+| `npm run dev:fma-local` | `http://127.0.0.1:5183` | `http://127.0.0.1:19180` |
+| `npm run dev:fma-performance` | `http://127.0.0.1:5184` | `http://127.0.0.1:19280` |
+
+These modes ignore service URLs and operator IDs in the shell and env files.
+Use synthetic customers only. Each dashboard uses its own browser storage.
+Keep the original tab for unresolved requests. Stopping Vite with Ctrl+C
+leaves the test stack and its records intact. Use `npm run dev` to return
+to ordinary development.
+
+1. Create test users with active wallets in both currencies. Create and
+   approve a test deposit for each. Enter the gross amount for verification.
+   For example, a 100 CAD deposit credits 99 CAD under the initial policy.
+2. In **Transactions → Exchanges**, choose a funded customer, enter a budget,
+   find offers and select them in execution order. Fix each row's send or
+   receive amount, or choose **Use remaining budget** for one row. Editing
+   any amount clears that choice. Review the principal, proposed rounding,
+   total debit, net receipt and unspent amount before confirming.
+3. With enough capacity at 1,054 NGN per CAD and a 20,000 NGN budget,
+   the automatic row buys 18.97 CAD and proposes 5.62 NGN in rounding.
+   A manual 18.97 CAD selection leaves 5.62 NGN unspent. In **Transactions →
+   Needs Review → Exchange history**, review the hold and separately confirm collection after full
+   settlement or release after a waiver, when available.
+4. In **Transfers**, use **Test withdrawal** with a funded wallet. Preview
+   the included fee and confirm the payout. Select **Simulate payout
+   decline** before preview to exercise a definitive failure. Only use
+   **Refund** when Transfer reports eligibility. The original 100 CAD debit
+   includes the 1 CAD fee and is fully refundable for an eligible failure.
+5. Use **Fees → Revenue** to reconcile confirmed movements by currency and
+   category. The gateway permits pricing reads and previews only.
+
 Start Offer and its PostgreSQL database with `docker compose up --build` from
 `../offer-service-api`. Its Compose configuration expects Wallet on host port
 8080; override `WALLET_SERVICE_BASE_URL` when necessary. New offers become

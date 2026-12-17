@@ -10,6 +10,7 @@ import {
   Stack, Tab, Tabs, TextField, Typography,
 } from '@mui/material';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
+import { fullAmountLabel } from '../../../shared/fullAmount';
 import { activateFeeConfig, feeTypes, FeeApiError, listFeeConfigs, uncertainFeeWrite } from '../api/feesApi';
 import FundingPreview from '../components/FundingPreview';
 import type { FeeConfiguration, FeeStatus, FeeType } from '../api/feesApi';
@@ -62,7 +63,7 @@ function DetailRow({ label, value }: { label: string; value: string | number }) 
   </Stack>;
 }
 
-/** List, inspect, and activate Fee service configurations with explicit recovery for uncertain writes. */
+/** Inspect pricing in all modes. Ordinary environments additionally support fee rule changes. */
 export default function FeeConfigurationsPage() {
   const location = useLocation();
   const navigation = location.state as { createdFeeId?: string; createdFeeType?: FeeType } | null;
@@ -205,8 +206,8 @@ export default function FeeConfigurationsPage() {
         <Typography variant="h4" component="h1" sx={{ mb: 0.75 }}>Fee configurations</Typography>
         <Typography color="text.secondary">Review the fee rules used across the platform.</Typography>
       </Box>
-      <Button component={RouterLink} to="/fees/new" variant="contained" startIcon={<AddRoundedIcon />}
-        sx={{ alignSelf: { xs: 'flex-start', sm: 'center' }, whiteSpace: 'nowrap' }}>Create fee</Button>
+      {fullAmountLabel ? <Chip label="Read-only test pricing" /> : <Button component={RouterLink} to="/fees/new" variant="contained" startIcon={<AddRoundedIcon />}
+        sx={{ alignSelf: { xs: 'flex-start', sm: 'center' }, whiteSpace: 'nowrap' }}>Create fee</Button>}
     </Stack>
     {navigation?.createdFeeId && <Alert severity="success" sx={{ mb: 2.5 }}>Fee draft created.</Alert>}
     {success && <Alert severity="success" sx={{ mb: 2.5 }} onClose={() => setSuccess('')}>{success}</Alert>}
@@ -316,7 +317,7 @@ export default function FeeConfigurationsPage() {
           <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ py: 1.2 }}>
             <Typography variant="body2" color="text.secondary">Status</Typography><FeeStatusChip status={selected.status} />
           </Stack>
-          {selected.status !== 'Active' && <Button variant="contained" fullWidth sx={{ mt: 2 }}
+          {!fullAmountLabel && selected.status !== 'Active' && <Button variant="contained" fullWidth sx={{ mt: 2 }}
             disabled={Boolean(pending) || updating || busy || invalidParticipantRule} onClick={() => setConfirmation(selected)}>Activate configuration</Button>}
           {invalidParticipantRule && <Alert severity="warning" sx={{ mt: 2 }}>
             This transaction rule does not have a valid participant collection source and currency. Create a valid configuration before activating it.
