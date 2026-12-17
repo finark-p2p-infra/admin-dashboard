@@ -121,7 +121,7 @@ test('inconsistent eligibility, history, and pending release amounts fail closed
 });
 
 test('read errors are actionable and omit the raw upstream response', async () => {
-  for (const [status, expected] of [[403, /access .* denied/i], [404, /case or its route/i], [503, /case reader configuration/i]]) {
+  for (const [status, expected] of [[403, /access .* denied/i], [404, /case or its route/i], [503, /dashboard admin ID/i]]) {
     globalThis.fetch = async () => new Response('private upstream details', { status });
     await assert.rejects(api.getOperationsExchangeCase(id), error => {
       assert.doesNotMatch(error.message, /private upstream details/);

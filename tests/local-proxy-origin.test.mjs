@@ -5,13 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { loadConfigFromFile } from 'vite';
 
 const path = fileURLToPath(new URL('../vite.config.ts', import.meta.url));
-process.env.DEPOSIT_ADMIN_USER_ID = '00000000-0000-4000-8000-000000000002';
-process.env.TRANSFER_ADMIN_USER_ID = '00000000-0000-4000-8000-000000000003';
-process.env.OFFER_ADMIN_USER_ID = '00000000-0000-4000-8000-000000000004';
+const adminId = '00000000-0000-4000-8000-000000000008';
+process.env.ADMIN_USER_ID = adminId;
 process.env.OFFER_API_URL = 'http://127.0.0.1:48083';
 process.env.MATCHING_API_URL = 'http://127.0.0.1:48084';
-const caseReaderId = '00000000-0000-4000-8000-000000000008';
-process.env.MATCHING_OPERATIONS_CASES_READER_ID = caseReaderId;
 const loaded = await loadConfigFromFile({ command: 'serve', mode: 'test' }, path);
 const plugin = loaded.config.plugins.flat().find((item) => item?.name === 'local-api-routes');
 let middleware;
@@ -69,7 +66,7 @@ test('offer match history forwards only a bodyless same-origin local GET and str
   }
 });
 
-test('case review proxies only the original GET routes with its configured reader ID', () => {
+test('case review proxies only the original GET routes with its configured admin ID', () => {
   const root = '/internal/matching/operations/exchange-cases';
   const host = '127.0.0.1:5173';
   for (const url of [`${root}?page=0&size=25`, `${root}/${id}?auditPage=0`]) {
@@ -79,7 +76,7 @@ test('case review proxies only the original GET routes with its configured reade
     assert.equal(result.next, true);
     const reference = result.responseHeaders['x-correlation-id'];
     assert.match(reference, /^[0-9a-f-]{36}$/);
-    assert.deepEqual(result.headers, { host, accept: 'application/json', 'x-admin-user-id': caseReaderId, 'x-correlation-id': reference });
+    assert.deepEqual(result.headers, { host, accept: 'application/json', 'x-admin-user-id': adminId, 'x-correlation-id': reference });
   }
   for (const url of [root, `${root}/${id}`, `${root}/${id}/investigations`,
     `/internal/admin/exchanges/${id}/resume`, `/internal/matching/recovery/batches/${id}/legs/${id}/recovery/extra`]) {
@@ -102,7 +99,7 @@ test('case review rejects non-loopback, foreign origins and cross-site browser r
   assert.equal(guard('GET', path, { host, 'x-forwarded-for': '127.0.0.1' }, '192.0.2.5').status, 403);
 });
 
-test('case reads reject request body framing before attaching the reader ID', () => {
+test('case reads reject request body framing before attaching the admin ID', () => {
   const path = '/internal/matching/operations/exchange-cases';
   const host = '127.0.0.1:5173';
   for (const headers of [{ 'content-length': '12' }, { 'transfer-encoding': 'chunked' }]) {
@@ -124,7 +121,7 @@ test('case commands only allow exact, same-origin operator writes without a body
   for (const path of paths) {
     const result = guard('POST', path, { host, origin, 'x-admin-user-id': id, 'x-user-id': id, cookie: 'untrusted' });
     assert.equal(result.next, true);
-    assert.deepEqual(result.headers, { host, accept: 'application/json', 'x-admin-user-id': caseReaderId,
+    assert.deepEqual(result.headers, { host, accept: 'application/json', 'x-admin-user-id': adminId,
       'x-correlation-id': result.responseHeaders['x-correlation-id'] });
     assert.equal(guard('POST', path, { host }).status, 403);
     assert.equal(guard('POST', path, { host, origin, 'content-length': '1' }).status, 400);
@@ -149,7 +146,7 @@ test('reservation recovery forwards only the exact same-origin bodyless POST wit
     authorization: 'Bearer browser-provided', 'x-forwarded-for': '127.0.0.1', cookie: 'unrelated=yes' });
   assert.equal(result.next, true);
   assert.equal(result.responseHeaders['x-correlation-id'], reference);
-  assert.deepEqual(result.headers, { host, accept: 'application/json', 'x-admin-user-id': caseReaderId, 'x-correlation-id': reference });
+  assert.deepEqual(result.headers, { host, accept: 'application/json', 'x-admin-user-id': adminId, 'x-correlation-id': reference });
   for (const [method, route] of [['GET', path], ['POST', `${path}?id=unexpected`], ['POST', `${path}/extra`],
     ['POST', `${root}/invalid/reservation-recovery`], ['POST', `${root}/${id}/investigations`]]) {
     assert.equal(guard(method, route, { host, origin }).status, 404);
@@ -182,7 +179,7 @@ test('Offer recovery forwards the configured operator on only the four supported
       authorization: 'Bearer browser-provided', cookie: 'unrelated=yes', 'idempotency-key': key, 'x-correlation-id': reference });
     assert.equal(result.next, true, path);
     assert.deepEqual(result.headers, { host, accept: 'application/json',
-      'x-admin-user-id': process.env.OFFER_ADMIN_USER_ID, 'x-correlation-id': reference,
+      'x-admin-user-id': adminId, 'x-correlation-id': reference,
       ...(startsRecovery ? { 'idempotency-key': key } : {}) });
     assert.equal(guard(method === 'GET' ? 'POST' : 'GET', path, { host, origin: `http://${host}` }).status, 404);
   }
@@ -220,18 +217,18 @@ test('Offer recovery requires loopback, same-origin writes, and bodyless request
   }
 });
 
-test('deposit and transfer actions require a local origin and use configured identities', () => {
-  for (const [service, action, expectedHeader, expectedId] of [
-    ['deposits', 'approve', 'x-user-id', process.env.DEPOSIT_ADMIN_USER_ID],
-    ['deposits', 'wallet-credit/retry', 'x-user-id', process.env.DEPOSIT_ADMIN_USER_ID],
-    ['transfers', 'refund', 'x-admin-id', process.env.TRANSFER_ADMIN_USER_ID],
-    ['transfers', 'retry', 'x-admin-id', process.env.TRANSFER_ADMIN_USER_ID],
+test('deposit and transfer actions require a local origin and use the same operator', () => {
+  for (const [service, action, expectedHeader] of [
+    ['deposits', 'approve', 'x-user-id'],
+    ['deposits', 'wallet-credit/retry', 'x-user-id'],
+    ['transfers', 'refund', 'x-admin-id'],
+    ['transfers', 'retry', 'x-admin-id'],
   ]) {
     const path = `/api/v1/admin/${service}/${id}/${action}`;
     assert.equal(guard('POST', path, {host: '127.0.0.1:5173', origin: 'https://attacker.example'}).status, 403);
     const allowed = guard('POST', path, {host: '127.0.0.1:5173', origin: 'http://127.0.0.1:5173', 'x-user-id': id, 'x-admin-id': id});
     assert.equal(allowed.next, true);
-    assert.equal(allowed.headers[expectedHeader], expectedId);
+    assert.equal(allowed.headers[expectedHeader], adminId);
     if (service === 'deposits') assert.equal(allowed.headers['x-user-role'], 'ADMIN');
   }
 });
@@ -277,7 +274,7 @@ test('only the exact same-origin deposit recovery POST reaches Deposit with conf
     'x-service-name': 'untrusted', cookie: 'private', authorization: 'untrusted', 'idempotency-key': 'other' });
   assert.equal(result.next, true);
   assert.deepEqual(result.headers, { host, 'content-length': '246', 'content-type': 'application/json',
-    'x-correlation-id': id, 'x-user-role': 'ADMIN', 'x-user-id': process.env.DEPOSIT_ADMIN_USER_ID });
+    'x-correlation-id': id, 'x-user-role': 'ADMIN', 'x-user-id': adminId });
   assert.equal(result.responseHeaders['x-correlation-id'], id);
   assert.equal(guard('GET', path, headers).status, 404);
   assert.equal(guard('POST', path + '?extra=1', headers).status, 404);

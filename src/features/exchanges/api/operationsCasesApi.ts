@@ -376,15 +376,15 @@ async function caseRequest(path: string, method: 'GET' | 'POST', signal?: AbortS
   return { response, correlationId: isOperationsCaseId(returnedId) ? returnedId : requestId };
 }
 
-/** Keep read failures traceable, including invalid evidence, without surfacing raw provider messages. */
+/** Report case read failures with a trace and safe troubleshooting steps for the shared dashboard operator. */
 async function readCase<T>(path: string, signal: AbortSignal | undefined,
   parse: (data: unknown, reference: string) => T): Promise<T> {
   const { response, correlationId } = await caseRequest(path, 'GET', signal);
   const status = response.status;
   if (status !== 200) {
     const message = status === 401 || status === 403 ? 'Access to exchange cases was denied.'
-      : status === 404 && path.startsWith(casesPath + '/') ? 'The exchange case or its route was not found. Check the match ID and case reader configuration.'
-      : status === 404 || status === 503 ? 'Exchange cases are unavailable. Check the case reader configuration.'
+      : status === 404 && path.startsWith(casesPath + '/') ? 'The exchange case or its route was not found. Check the match ID and Matching service URL.'
+      : status === 404 || status === 503 ? 'Exchange cases are unavailable. Check the dashboard admin ID and Matching service.'
       : `Unable to load exchange cases (HTTP ${status}).`;
     throw new OperationsCaseError(message, correlationId);
   }

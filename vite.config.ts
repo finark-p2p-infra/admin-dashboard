@@ -40,19 +40,15 @@ function hasBodyFraming(headers: Record<string, string | undefined>): boolean {
   return transferEncoding !== undefined || (contentLength !== undefined && contentLength !== '0');
 }
 
+type LocalTargets = Record<'matching' | 'deposit' | 'transfer' | 'offer' | 'wallet' | 'fee', string | null>;
+
 /**
- * Permit the local dashboard routes, attach configured identities and trace case reads and commands.
- * @param offerMatchHistoryEnabled whether Matching has a loopback origin for offer history and capacity
- * @param depositRecoveryEnabled whether the configured Deposit target is a loopback origin
- * @param caseReaderId local case operator UUID enabled for a valid loopback Matching origin
- * @param offerRecoveryAdminId local operator UUID enabled for a valid loopback Offer origin
- * @param revenueReaderId server-configured fee admin for the loopback Wallet report
- * @param previewEnabled whether the Fee preview service is local
+ * Attach the test operator only to allowed requests, using each service's existing headers.
+ * @param adminId validated server-side operator UUID, absent when configuration is missing or invalid
+ * @param local loopback origins, with null for any destination that cannot receive the operator identity
  * @param rehearsalPort dedicated local or performance port, never set during ordinary development
  */
-function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string | undefined, offerAdminUserId: string | undefined,
-  depositAdminId: string | undefined, transferAdminId: string | undefined, offerMatchHistoryEnabled: boolean, depositRecoveryEnabled: boolean,
-  caseReaderId?: string, offerRecoveryAdminId?: string, revenueReaderId?: string, previewEnabled = false, rehearsalPort?: number) {
+function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefined, local: LocalTargets, rehearsalPort?: number) {
   middlewares.use((req, res, next) => {
     // The project does not otherwise need Node's ambient type package.
     const request = req as unknown as {
@@ -60,6 +56,11 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
     };
     const path = (request.url || '').split('?')[0];
     if (!path.startsWith('/api/') && !path.startsWith('/internal/')) return next();
+    // Only the proxy may supply an operator or role. Keep the selected customer on customer routes.
+    for (const key of ['x-admin-id', 'x-admin-user-id', 'x-admin-user', 'x-user-role', 'x-service-name', 'x-rehearsal-actor']) {
+      delete request.headers[key];
+    }
+    if (path.startsWith('/api/v1/admin/') || path.startsWith('/internal/admin/')) delete request.headers['x-user-id'];
     if (rehearsalPort) {
       const { host, origin, referer, 'sec-fetch-site': site } = request.headers;
       if (host !== '127.0.0.1:' + rehearsalPort || !isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, site)
@@ -104,7 +105,7 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
         res.end('Local same-origin request required.');
         return;
       }
-      if (report ? !revenueReaderId : !previewEnabled) {
+      if (report ? (!local.wallet || !adminId) : !local.fee) {
         res.statusCode = 503;
         res.end('Local fee reporting is unavailable.');
         return;
@@ -122,7 +123,7 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       }
       request.headers.accept = 'application/json';
       request.headers['x-correlation-id'] = correlationId;
-      if (report) request.headers['x-admin-user-id'] = revenueReaderId;
+      if (report) request.headers['x-admin-user-id'] = adminId;
       else request.headers['content-type'] = 'application/json';
       return next();
     }
@@ -139,7 +140,7 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
         res.end('Offer match history requires an empty request body.');
         return;
       }
-      if (!offerMatchHistoryEnabled) {
+      if (!local.matching) {
         res.statusCode = 503;
         res.end('Offer match history requires a loopback Matching origin.');
         return;
@@ -174,17 +175,17 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
         res.end('Operations case requests require an empty body.');
         return;
       }
-      if (!caseReaderId) {
+      if (!local.matching || !adminId) {
         res.statusCode = 503;
-        res.end('The local operations case reader is unavailable.');
+        res.end('Set a valid ADMIN_USER_ID and a loopback MATCHING_API_URL for local case review.');
         return;
       }
-      // Forward the configured local case reader identity and strip browser-supplied identities.
+      // Matching determines which operations the configured admin may perform.
       for (const header of Object.keys(request.headers)) {
         if (header !== 'host') delete request.headers[header];
       }
       request.headers.accept = 'application/json';
-      request.headers['x-admin-user-id'] = caseReaderId;
+      request.headers['x-admin-user-id'] = adminId;
       request.headers['x-correlation-id'] = correlationId;
       return next();
     }
@@ -213,9 +214,9 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
         res.end('Offer recovery requires an empty request body.');
         return;
       }
-      if (!offerRecoveryAdminId) {
+      if (!local.offer || !adminId) {
         res.statusCode = 503;
-        res.end('Set a valid OFFER_ADMIN_USER_ID and a loopback OFFER_API_URL for local Offer recovery.');
+        res.end('Set a valid ADMIN_USER_ID and a loopback OFFER_API_URL for local Offer recovery.');
         return;
       }
       // Derive the local operator identity on the proxy, independently of browser headers.
@@ -223,7 +224,7 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
         if (header !== 'host') delete request.headers[header];
       }
       request.headers.accept = 'application/json';
-      request.headers['x-admin-user-id'] = offerRecoveryAdminId;
+      request.headers['x-admin-user-id'] = adminId;
       request.headers['x-correlation-id'] = correlationId;
       if (startOfferRecovery && typeof recoveryKey === 'string') request.headers['idempotency-key'] = recoveryKey;
       return next();
@@ -241,7 +242,7 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
         res.end('Local same-origin request required.');
         return;
       }
-      if (!depositRecoveryEnabled || !depositAdminId || !uuidPattern.test(depositAdminId)) {
+      if (!local.deposit || !adminId) {
         res.statusCode = 503;
         res.end('Deposit recovery is unavailable.');
         return;
@@ -256,11 +257,12 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       }
       request.headers['content-type'] = 'application/json';
       request.headers['x-correlation-id'] = correlationId;
-      request.headers['x-user-id'] = depositAdminId;
+      request.headers['x-user-id'] = adminId;
       request.headers['x-user-role'] = 'ADMIN';
       return next();
     }
-    const routes: Array<[RegExp, string]> = [
+    // Only tagged routes in this allowlist receive a local admin UUID.
+    const routes: Array<[RegExp, string, adminService?: 'fee' | 'offer' | 'deposit' | 'transfer']> = [
       [/^\/api\/v1\/users$/, 'POST'],
       [/^\/api\/v1\/users\/me$/, 'PATCH'],
       [/^\/api\/v1\/deposits$/, 'POST'],
@@ -269,17 +271,17 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       [/^\/internal\/wallets\/users\/[0-9a-fA-F-]{36}$/, 'POST'],
       [/^\/internal\/wallets\/users\/[0-9a-fA-F-]{36}\/availability$/, 'GET'],
       [/^\/api\/v1\/admin\/fees\/configs$/, 'GET'],
-      [/^\/api\/v1\/admin\/fees\/configs$/, 'POST'],
-      [/^\/api\/v1\/admin\/fees\/configs\/[0-9a-fA-F-]{36}\/activate$/, 'PATCH'],
+      [/^\/api\/v1\/admin\/fees\/configs$/, 'POST', 'fee'],
+      [/^\/api\/v1\/admin\/fees\/configs\/[0-9a-fA-F-]{36}\/activate$/, 'PATCH', 'fee'],
       [/^\/api\/v1\/admin\/fees\/calculations$/, 'GET'],
       [/^\/api\/v2\/offers$/, 'POST'],
       [/^\/api\/v1\/offers\/marketplace\/cursor$/, 'GET'],
-      [/^\/api\/v1\/admin\/offers$/, 'GET'],
-      [/^\/api\/v1\/admin\/offers\/[0-9a-fA-F-]{36}\/cancel$/, 'POST'],
-      [/^\/api\/v1\/admin\/deposits(?:\/[0-9a-fA-F-]{36})?$/, 'GET'],
-      [/^\/api\/v1\/admin\/deposits\/[0-9a-fA-F-]{36}\/(?:approve|reject|wallet-credit\/retry)$/, 'POST'],
-      [/^\/api\/v1\/admin\/transfers(?:\/[0-9a-fA-F-]{36})?$/, 'GET'],
-      [/^\/api\/v1\/admin\/transfers\/[0-9a-fA-F-]{36}\/(?:retry|refund)$/, 'POST'],
+      [/^\/api\/v1\/admin\/offers$/, 'GET', 'offer'],
+      [/^\/api\/v1\/admin\/offers\/[0-9a-fA-F-]{36}\/cancel$/, 'POST', 'offer'],
+      [/^\/api\/v1\/admin\/deposits(?:\/[0-9a-fA-F-]{36})?$/, 'GET', 'deposit'],
+      [/^\/api\/v1\/admin\/deposits\/[0-9a-fA-F-]{36}\/(?:approve|reject|wallet-credit\/retry)$/, 'POST', 'deposit'],
+      [/^\/api\/v1\/admin\/transfers(?:\/[0-9a-fA-F-]{36})?$/, 'GET', 'transfer'],
+      [/^\/api\/v1\/admin\/transfers\/[0-9a-fA-F-]{36}\/(?:retry|refund)$/, 'POST', 'transfer'],
       [/^\/api\/v1\/exchanges\/quote$/, 'POST'],
       [/^\/api\/v1\/exchanges$/, 'POST'],
       [/^\/api\/v1\/exchanges\/[0-9a-fA-F-]{36}$/, 'GET'],
@@ -290,9 +292,11 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
       [/^\/internal\/admin\/exchanges$/, 'GET'],
       [/^\/internal\/admin\/exchanges\/[0-9a-fA-F-]{36}$/, 'GET'],
     ];
-    if (routes.some(([pattern, method]) => pattern.test(path) && request.method === method)) {
+    const route = routes.find(([pattern, method]) => pattern.test(path) && request.method === method);
+    if (route) {
+      const [, , adminService] = route;
       // Require same-origin browser requests for the existing deposit and transfer actions.
-      if (request.method === 'POST' && (path === '/api/v1/deposits' || /^\/api\/v1\/admin\/(?:deposits|transfers)\//.test(path))
+      if (request.method === 'POST' && (path === '/api/v1/deposits' || adminService === 'deposit' || adminService === 'transfer')
           && !isAllowedLocalWriteOrigin(request.headers.origin, request.headers.host)) {
         res.statusCode = 403;
         res.setHeader('Content-Type', 'application/json');
@@ -306,65 +310,32 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
         res.statusCode = 400; res.end('Select a valid user'); return;
       }
       if (path === '/api/v1/deposits') {
-        delete request.headers['x-admin-id'];
-        delete request.headers['x-user-role'];
         if (!request.headers['x-user-id'] || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.headers['x-user-id'])) {
           res.statusCode = 400; res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ code: 'USER_IDENTITY_NOT_CONFIGURED', message: 'Select a valid user.' })); return;
         }
       }
-      if (path.startsWith('/api/v1/admin/deposits') || path.startsWith('/api/v1/admin/transfers')) {
-        // These identities are local placeholders; an authenticated gateway is required in production.
-        delete request.headers['x-user-id'];
-        delete request.headers['x-user-role'];
-        delete request.headers['x-admin-id'];
-        const isDeposit = path.startsWith('/api/v1/admin/deposits');
-        const admin = isDeposit ? depositAdminId : transferAdminId;
-        if (!admin || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(admin)) {
+      // Fee configuration reads and calculation history have their own existing access contracts.
+      if (path === '/api/v1/admin/fees/calculations') request.headers['x-admin-user'] = 'true';
+      if (adminService) {
+        if (!adminId || !local[adminService]) {
           res.statusCode = 503;
           res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify({ code: 'ADMIN_IDENTITY_NOT_CONFIGURED', message: `Set a valid ${isDeposit ? 'DEPOSIT_ADMIN_USER_ID' : 'TRANSFER_ADMIN_USER_ID'} and restart the dashboard.` }));
+          res.end(JSON.stringify({ code: 'ADMIN_IDENTITY_NOT_CONFIGURED',
+            message: 'Set a valid ADMIN_USER_ID and loopback service URL, then restart the dashboard.' }));
           return;
         }
-        if (isDeposit) { request.headers['x-user-id'] = admin; request.headers['x-user-role'] = 'ADMIN'; }
-        else request.headers['x-admin-id'] = admin;
-      }
-      if (path.startsWith('/internal/admin/')) {
-        // Internal admin endpoints rely on a trusted network, never caller-supplied identities.
-        delete request.headers['x-admin-id'];
-        delete request.headers['x-user-id'];
-        delete request.headers['x-service-name'];
-      }
-      if (path.startsWith('/api/v1/admin/fees/')) {
-        // These headers are placeholders only; this bridge is for local development.
-        delete request.headers['x-admin-user-id'];
-        delete request.headers['x-admin-user'];
-        if (path === '/api/v1/admin/fees/calculations') request.headers['x-admin-user'] = 'true';
-        if (request.method === 'POST' || request.method === 'PATCH') {
-          if (!feeAdminUserId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(feeAdminUserId)) {
-            res.statusCode = 503;
-            res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify({ code: 'ADMIN_IDENTITY_NOT_CONFIGURED', message: 'Set a valid FEE_ADMIN_USER_ID and restart the dashboard before changing fee configurations.' }));
-            return;
-          }
-          request.headers['x-admin-user-id'] = feeAdminUserId;
+        if (adminService === 'deposit') {
+          request.headers['x-user-id'] = adminId;
+          request.headers['x-user-role'] = 'ADMIN';
+        } else if (adminService === 'fee') {
+          request.headers['x-admin-user-id'] = adminId;
+        } else {
+          request.headers['x-admin-id'] = adminId;
         }
-      }
-      if (path.startsWith('/api/v1/admin/offers')) {
-        // The local admin identity is a placeholder, not authentication or authorization.
-        delete request.headers['x-admin-id'];
-        delete request.headers['x-user-id'];
-        if (!offerAdminUserId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(offerAdminUserId)) {
-          res.statusCode = 503;
-          res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify({ code: 'ADMIN_IDENTITY_NOT_CONFIGURED', message: 'Set a valid OFFER_ADMIN_USER_ID and restart the dashboard to manage offers.' }));
-          return;
-        }
-        request.headers['x-admin-id'] = offerAdminUserId;
       }
       if (path === '/api/v2/offers' || path === '/api/v1/offers/marketplace/cursor' || path.startsWith('/api/v1/exchanges')) {
         // Creation and discovery act on the selected user, not the administrative placeholder.
-        delete request.headers['x-admin-id'];
         if (!request.headers['x-user-id'] || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.headers['x-user-id'])) {
           res.statusCode = 400;
           res.setHeader('Content-Type', 'application/json');
@@ -381,20 +352,23 @@ function restrictApiRoutes(middlewares: Connect.Server, feeAdminUserId: string |
 
 // These routes are a local-development bridge, not an authenticated API gateway.
 // Keep the list narrow: Wallet's other internal endpoints must not be exposed.
-/** Configure the local dev and preview proxies from environment overrides and external defaults. */
+/**
+ * Read a single server-side operator for development and preview. Both FMA modes
+ * pin their synthetic gateway and operator independently of the developer environment.
+ */
 export default defineConfig(({ mode, command, isPreview }) => {
   const rehearsal = mode === 'fma-local' || mode === 'fma-performance';
   if (rehearsal && (command !== 'serve' || isPreview)) throw new Error('Full-amount modes require the development server.');
   const rehearsalPort = rehearsal ? (mode === 'fma-local' ? 5183 : 5184) : undefined;
-  const env = loadEnv(mode, '.', ['USER_API_URL', 'WALLET_API_URL', 'FEE_API_URL', 'FEE_ADMIN_USER_ID', 'OFFER_API_URL', 'OFFER_ADMIN_USER_ID', 'MATCHING_API_URL', 'MATCHING_OPERATIONS_CASES_READER_ID', 'SETTLEMENT_API_URL', 'DEPOSIT_API_URL', 'DEPOSIT_ADMIN_USER_ID', 'TRANSFER_API_URL', 'TRANSFER_ADMIN_USER_ID']);
+  const env = loadEnv(mode, '.', [...Object.keys(proxyDefaults), 'ADMIN_USER_ID']);
   if (rehearsal) {
-    // Ignore ambient overrides to prevent a mixed stack or an accidental write to normal local data.
+    // The isolated gateway accepts only its fixture operator.
     for (const key of Object.keys(proxyDefaults)) {
-      if (key.endsWith('_API_URL')) env[key] = mode === 'fma-local' ? 'http://127.0.0.1:19180' : 'http://127.0.0.1:19280';
+      env[key] = mode === 'fma-local' ? 'http://127.0.0.1:19180' : 'http://127.0.0.1:19280';
     }
-    for (const key of ['FEE_ADMIN_USER_ID', 'DEPOSIT_ADMIN_USER_ID', 'TRANSFER_ADMIN_USER_ID',
-      'OFFER_ADMIN_USER_ID', 'MATCHING_OPERATIONS_CASES_READER_ID']) env[key] = '11111111-1111-4111-8111-111111111111';
+    env.ADMIN_USER_ID = '11111111-1111-4111-8111-111111111111';
   }
+  const adminId = uuidPattern.test(env.ADMIN_USER_ID ?? '') ? env.ADMIN_USER_ID : undefined;
   const user = env.USER_API_URL || proxyDefaults.USER_API_URL;
   const wallet = env.WALLET_API_URL || proxyDefaults.WALLET_API_URL;
   const fee = env.FEE_API_URL || proxyDefaults.FEE_API_URL;
@@ -403,16 +377,10 @@ export default defineConfig(({ mode, command, isPreview }) => {
   const settlement = env.SETTLEMENT_API_URL || proxyDefaults.SETTLEMENT_API_URL;
   const deposit = env.DEPOSIT_API_URL || proxyDefaults.DEPOSIT_API_URL;
   const transfer = env.TRANSFER_API_URL || proxyDefaults.TRANSFER_API_URL;
-  const depositRecoveryTarget = loopbackTarget(deposit);
-  const revenueTarget = loopbackTarget(wallet);
-  const previewTarget = loopbackTarget(fee);
-  const revenueReaderId = revenueTarget && uuidPattern.test(env.FEE_ADMIN_USER_ID ?? '') ? env.FEE_ADMIN_USER_ID : undefined;
-  const matchingLoopbackTarget = loopbackTarget(matching);
-  const caseReaderId = matchingLoopbackTarget && uuidPattern.test(env.MATCHING_OPERATIONS_CASES_READER_ID ?? '')
-    ? env.MATCHING_OPERATIONS_CASES_READER_ID : undefined;
-  const offerRecoveryTarget = loopbackTarget(offer);
-  const offerRecoveryAdminId = offerRecoveryTarget && uuidPattern.test(env.OFFER_ADMIN_USER_ID ?? '')
-    ? env.OFFER_ADMIN_USER_ID : undefined;
+  const local: LocalTargets = {
+    wallet: loopbackTarget(wallet), matching: loopbackTarget(matching), offer: loopbackTarget(offer),
+    fee: loopbackTarget(fee), deposit: loopbackTarget(deposit), transfer: loopbackTarget(transfer),
+  };
   const proxy: Record<string, string | ProxyOptions> = {
     '^/api/v1/deposits(?:\\?.*)?$': deposit,
     '^/api/v1/admin/deposits(?:/[0-9a-fA-F-]{36}(?:/(?:approve|reject|wallet-credit/retry))?)?(?:\\?.*)?$': deposit,
@@ -429,18 +397,18 @@ export default defineConfig(({ mode, command, isPreview }) => {
     '^/internal/wallets/currencies(?:\\?.*)?$': wallet,
     '^/internal/wallets/users/[0-9a-fA-F-]{36}(?:/availability|/ledger)?(?:\\?.*)?$': wallet,
   };
-  if (revenueTarget && revenueReaderId) proxy['^/api/v1/admin/wallets/revenue(?:\\?.*)?$'] = { target: revenueTarget, changeOrigin: true };
-  if (previewTarget) proxy['^/api/v1/fees/preview$'] = { target: previewTarget, changeOrigin: true };
-  if (matchingLoopbackTarget) {
-    proxy[offerMatchHistoryRoute + '(?:\\?.*)?$'] = { target: matchingLoopbackTarget, changeOrigin: true };
-    if (caseReaderId) {
-      proxy[caseRoute + '(?:\\?.*)?$'] = { target: matchingLoopbackTarget, changeOrigin: true };
-      proxy[caseCommandRoute] = { target: matchingLoopbackTarget, changeOrigin: true };
+  if (local.wallet && adminId) proxy['^/api/v1/admin/wallets/revenue(?:\\?.*)?$'] = { target: local.wallet, changeOrigin: true };
+  if (local.fee) proxy['^/api/v1/fees/preview$'] = { target: local.fee, changeOrigin: true };
+  if (local.matching) {
+    proxy[offerMatchHistoryRoute + '(?:\\?.*)?$'] = { target: local.matching, changeOrigin: true };
+    if (adminId) {
+      proxy[caseRoute + '(?:\\?.*)?$'] = { target: local.matching, changeOrigin: true };
+      proxy[caseCommandRoute] = { target: local.matching, changeOrigin: true };
     }
   }
-  if (depositRecoveryTarget) proxy[depositRecoveryRoute] = { target: depositRecoveryTarget, changeOrigin: true };
-  if (offerRecoveryTarget && offerRecoveryAdminId) {
-    proxy[offerRecoveryRoute + '(?:\\?.*)?$'] = { target: offerRecoveryTarget, changeOrigin: true };
+  if (local.deposit) proxy[depositRecoveryRoute] = { target: local.deposit, changeOrigin: true };
+  if (local.offer && adminId) {
+    proxy[offerRecoveryRoute + '(?:\\?.*)?$'] = { target: local.offer, changeOrigin: true };
   }
   if (rehearsal) {
     proxy[roundingRoute] = matching;
@@ -456,12 +424,8 @@ export default defineConfig(({ mode, command, isPreview }) => {
   }
   const localApiRoutes: Plugin = {
     name: 'local-api-routes',
-    configureServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID,
-      env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, Boolean(matchingLoopbackTarget), Boolean(depositRecoveryTarget),
-      caseReaderId, offerRecoveryAdminId, revenueReaderId, Boolean(previewTarget), rehearsalPort),
-    configurePreviewServer: (server) => restrictApiRoutes(server.middlewares, env.FEE_ADMIN_USER_ID, env.OFFER_ADMIN_USER_ID,
-      env.DEPOSIT_ADMIN_USER_ID, env.TRANSFER_ADMIN_USER_ID, Boolean(matchingLoopbackTarget), Boolean(depositRecoveryTarget),
-      caseReaderId, offerRecoveryAdminId, revenueReaderId, Boolean(previewTarget)),
+    configureServer: (server) => restrictApiRoutes(server.middlewares, adminId, local, rehearsalPort),
+    configurePreviewServer: (server) => restrictApiRoutes(server.middlewares, adminId, local),
   };
 
   return {

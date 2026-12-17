@@ -18,9 +18,8 @@ const routes = [
   ['DEPOSIT_API_URL', '/api/v1/admin/deposits', 'http://127.0.0.1:8082'],
   ['TRANSFER_API_URL', '/api/v1/admin/transfers', 'http://127.0.0.1:8087'],
 ];
-const caseReaderEnvironment = 'MATCHING_OPERATIONS_CASES_READER_ID';
 const casePath = '/internal/matching/operations/exchange-cases';
-const envKeys = [...routes.map(([key]) => key), caseReaderEnvironment, 'OFFER_ADMIN_USER_ID', 'FEE_ADMIN_USER_ID'];
+const envKeys = [...routes.map(([key]) => key), 'ADMIN_USER_ID'];
 
 /**
  * Load the real Vite config with isolated environment files and process overrides.
@@ -107,8 +106,8 @@ test('Vite env precedence and empty override fallback remain unchanged', async (
   });
 });
 
-/** Run a configured Vite guard with browser-supplied identity headers and capture its routing decision. */
-function checkFeeRoute(config, hook, method, url, overrides = {}) {
+/** Run a Vite guard with browser identity headers and return the forwarded headers or refusal status. */
+function checkRoute(config, hook, method, url, overrides = {}) {
   const plugin = config.plugins.flat().find(item => item?.name === 'local-api-routes');
   let guard;
   plugin[hook]({ middlewares: { use(fn) { guard = fn; } } });
@@ -120,15 +119,87 @@ function checkFeeRoute(config, hook, method, url, overrides = {}) {
   return forwarded ?? response.statusCode;
 }
 
+/** Check the proxy's forwarded identities for the selected operator and dashboard port. FMA blocks fee writes. */
+function checkIdentities(config, hook, admin, port, feeWrites = true) {
+  const customer = 'b0000000-0000-4000-8000-000000000003';
+  const supplied = { 'x-user-id': customer, 'x-user-role': 'CUSTOMER', 'x-admin-id': customer,
+    'x-admin-user-id': customer, 'x-admin-user': 'false' };
+  const host = '127.0.0.1:' + port;
+  const requests = [
+    ['GET', '/api/v1/admin/deposits', { 'x-user-id': admin, 'x-user-role': 'ADMIN' }],
+    ['GET', '/api/v1/admin/transfers', { 'x-admin-id': admin }],
+    ['GET', '/api/v1/admin/offers', { 'x-admin-id': admin }],
+    ['GET', '/api/v1/admin/wallets/revenue', { 'x-admin-user-id': admin }],
+    ['GET', casePath, { 'x-admin-user-id': admin }],
+    ['GET', '/api/v1/admin/fees/configs', {}],
+    ['GET', '/api/v1/admin/fees/calculations', { 'x-admin-user': 'true' }],
+    ['POST', '/api/v1/deposits', { 'x-user-id': customer }],
+    ['POST', '/api/v1/exchanges', { 'x-user-id': customer }],
+  ];
+  if (feeWrites) requests.push(['POST', '/api/v1/admin/fees/configs', { 'x-admin-user-id': admin }]);
+  for (const [method, path, expected] of requests) {
+    const headers = checkRoute(config, hook, method, path, { host, origin: 'http://' + host, ...supplied });
+    assert.equal(typeof headers, 'object', path);
+    const identity = Object.entries(headers).filter(([key]) => Object.hasOwn(supplied, key));
+    assert.deepEqual(Object.fromEntries(identity), expected, path);
+  }
+  assert.equal(JSON.stringify(config.define ?? {}).includes(admin), false);
+}
+
+test('one local admin UUID covers all services and a performance process override takes precedence', async () => {
+  const local = 'a0000000-0000-4000-8000-000000000001';
+  const performance = 'a0000000-0000-4000-8000-000000000002';
+  const files = { '.env.local': 'ADMIN_USER_ID=' + local };
+  await withConfig('development', {}, files, config => {
+    checkIdentities(config, 'configureServer', local, 5173);
+    checkIdentities(config, 'configurePreviewServer', local, 5173);
+  });
+  await withConfig('performance', { ADMIN_USER_ID: performance }, files, config => {
+    checkIdentities(config, 'configureServer', performance, 5174);
+  });
+});
+
+test('missing or invalid admin UUID refuses protected operations while fee reads remain available', async () => {
+  for (const env of [{}, { ADMIN_USER_ID: 'invalid' }]) {
+    await withConfig('development', env, {}, config => {
+      const check = checkRoute.bind(null, config, 'configureServer');
+      for (const route of ['deposits', 'transfers', 'offers', 'wallets/revenue']) {
+        assert.equal(check('GET', '/api/v1/admin/' + route), 503, route);
+      }
+      assert.equal(check('GET', casePath), 503);
+      assert.equal(check('POST', '/api/v1/admin/fees/configs'), 503);
+      const configHeaders = check('GET', '/api/v1/admin/fees/configs');
+      assert.equal(typeof configHeaders, 'object');
+      assert.equal(configHeaders['x-admin-user-id'], undefined);
+      assert.equal(check('GET', '/api/v1/admin/fees/calculations')['x-admin-user'], 'true');
+    });
+  }
+});
+
+test('the shared admin UUID cannot be forwarded to non-loopback services', async () => {
+  const remote = 'https://remote.example';
+  const env = { ADMIN_USER_ID: 'a0000000-0000-4000-8000-000000000001',
+    DEPOSIT_API_URL: remote, TRANSFER_API_URL: remote, OFFER_API_URL: remote, FEE_API_URL: remote };
+  await withConfig('development', env, {}, config => {
+    for (const hook of ['configureServer', 'configurePreviewServer']) {
+      const check = checkRoute.bind(null, config, hook);
+      for (const route of ['deposits', 'transfers', 'offers']) {
+        assert.equal(check('GET', '/api/v1/admin/' + route), 503, route);
+      }
+      assert.equal(check('POST', '/api/v1/admin/fees/configs'), 503);
+    }
+  });
+});
+
 test('revenue and preview forward only their intended methods to loopback services', async () => {
   const admin = 'a0000000-0000-4000-8000-000000000001';
   const report = '/api/v1/admin/wallets/revenue?currency=CAD';
   const preview = '/api/v1/fees/preview';
-  await withConfig('development', { FEE_ADMIN_USER_ID: admin }, {}, config => {
+  await withConfig('development', { ADMIN_USER_ID: admin }, {}, config => {
     for (const [server, hook] of [[config.server, 'configureServer'], [config.preview, 'configurePreviewServer']]) {
       assert.equal(target(server.proxy, report).target, 'http://127.0.0.1:8080');
       assert.equal(target(server.proxy, preview).target, 'http://127.0.0.1:8085');
-      const check = checkFeeRoute.bind(null, config, hook);
+      const check = checkRoute.bind(null, config, hook);
       for (const [method, url] of [['GET', report], ['POST', preview]]) {
         const headers = check(method, url);
         assert.equal(headers['x-admin-user-id'], url === report ? admin : undefined);
@@ -142,11 +213,11 @@ test('revenue and preview forward only their intended methods to loopback servic
       assert.equal(check('POST', preview + '?other=1'), 404);
     }
   });
-  for (const env of [{}, { FEE_ADMIN_USER_ID: 'invalid' },
-    { FEE_ADMIN_USER_ID: admin, WALLET_API_URL: 'https://remote.example', FEE_API_URL: 'https://remote.example' }]) {
+  for (const env of [{}, { ADMIN_USER_ID: 'invalid' },
+    { ADMIN_USER_ID: admin, WALLET_API_URL: 'https://remote.example', FEE_API_URL: 'https://remote.example' }]) {
     await withConfig('development', env, {}, config => {
-      assert.equal(checkFeeRoute(config, 'configureServer', 'GET', report), 503);
-      if (env.FEE_API_URL) assert.equal(checkFeeRoute(config, 'configureServer', 'POST', preview), 503);
+      assert.equal(checkRoute(config, 'configureServer', 'GET', report), 503);
+      if (env.FEE_API_URL) assert.equal(checkRoute(config, 'configureServer', 'POST', preview), 503);
     });
   }
 });
@@ -173,15 +244,15 @@ test('offer match history uses only the loopback Matching origin for both dev an
   }
 });
 
-test('case read proxy requires a configured reader UUID and a loopback Matching origin', async () => {
-  const readerId = 'a0000000-0000-4000-8000-000000000002';
+test('case read proxy requires a configured admin UUID and a loopback Matching origin', async () => {
+  const adminId = 'a0000000-0000-4000-8000-000000000002';
   const recover = `${casePath}/a0000000-0000-4000-8000-000000000001/reservation-recovery`;
-  const compensate = `/internal/matching/recovery/batches/${readerId}/legs/${readerId}/recovery`;
+  const compensate = `/internal/matching/recovery/batches/${adminId}/legs/${adminId}/recovery`;
   for (const variables of [
     {},
-    { [caseReaderEnvironment]: 'invalid' },
-    { [caseReaderEnvironment]: readerId, MATCHING_API_URL: 'https://service.example' },
-    { [caseReaderEnvironment]: readerId, MATCHING_API_URL: 'http://127.0.0.1:8084/unexpected-path' },
+    { ADMIN_USER_ID: 'invalid' },
+    { ADMIN_USER_ID: adminId, MATCHING_API_URL: 'https://service.example' },
+    { ADMIN_USER_ID: adminId, MATCHING_API_URL: 'http://127.0.0.1:8084/unexpected-path' },
   ]) {
     await withConfig('development', variables, {}, (config) => {
       for (const server of [config.server, config.preview]) {
@@ -192,18 +263,18 @@ test('case read proxy requires a configured reader UUID and a loopback Matching 
     });
   }
   const origin = 'http://127.0.0.1:49100';
-  await withConfig('development', { [caseReaderEnvironment]: readerId, MATCHING_API_URL: origin }, {}, (config) => {
+  await withConfig('development', { ADMIN_USER_ID: adminId, MATCHING_API_URL: origin }, {}, (config) => {
     for (const server of [config.server, config.preview]) {
       assert.equal(target(server.proxy, `${casePath}?page=0`).target, origin);
       assert.equal(target(server.proxy, `${casePath}/a0000000-0000-4000-8000-000000000001?auditPage=0`).target, origin);
       assert.equal(target(server.proxy, recover).target, origin);
       assert.equal(target(server.proxy, compensate).target, origin);
-      assert.equal(target(server.proxy, `${casePath}/${readerId}/stop-before-dispatch`).target, origin);
+      assert.equal(target(server.proxy, `${casePath}/${adminId}/stop-before-dispatch`).target, origin);
       assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(recover + '?extra=1')), false);
       assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(`${casePath}/invalid`)), false);
-      assert.equal(JSON.stringify(server.proxy).includes(readerId), false);
+      assert.equal(JSON.stringify(server.proxy).includes(adminId), false);
     }
-    assert.equal(JSON.stringify(config.define ?? {}).includes(readerId), false);
+    assert.equal(JSON.stringify(config.define ?? {}).includes(adminId), false);
   });
 });
 
@@ -213,9 +284,9 @@ test('Offer recovery proxy requires a configured operator UUID and a loopback Of
   const recovery = `${offer}/recoveries/${operator}`;
   for (const variables of [
     {},
-    { OFFER_ADMIN_USER_ID: 'invalid' },
-    { OFFER_ADMIN_USER_ID: operator, OFFER_API_URL: 'https://service.example' },
-    { OFFER_ADMIN_USER_ID: operator, OFFER_API_URL: 'http://127.0.0.1:8083/unexpected-path' },
+    { ADMIN_USER_ID: 'invalid' },
+    { ADMIN_USER_ID: operator, OFFER_API_URL: 'https://service.example' },
+    { ADMIN_USER_ID: operator, OFFER_API_URL: 'http://127.0.0.1:8083/unexpected-path' },
   ]) {
     await withConfig('development', variables, {}, (config) => {
       for (const server of [config.server, config.preview]) {
@@ -224,7 +295,7 @@ test('Offer recovery proxy requires a configured operator UUID and a loopback Of
     });
   }
   const origin = 'http://127.0.0.1:49083';
-  await withConfig('development', { OFFER_ADMIN_USER_ID: operator, OFFER_API_URL: origin }, {}, (config) => {
+  await withConfig('development', { ADMIN_USER_ID: operator, OFFER_API_URL: origin }, {}, (config) => {
     for (const server of [config.server, config.preview]) {
       for (const path of [`${offer}/inactive-funds`, `${offer}/recoveries`, recovery, `${recovery}/resume`]) {
         assert.equal(target(server.proxy, path).target, origin);
@@ -259,15 +330,16 @@ test('full-amount modes pin one gateway, refuse cross-origin writes and prevent 
   const charge = '/internal/matching/operations/exchanges/' + user + '/rounding/';
   const create = '/api/v1/transfers';
   for (const [mode, port, gateway] of [['fma-local', 5183, 19180], ['fma-performance', 5184, 19280]]) {
-    await withConfig(mode, { USER_API_URL: 'https://example.com', WALLET_API_URL: 'http://127.0.0.1:8080' }, {}, config => {
+    await withConfig(mode, { ADMIN_USER_ID: user, USER_API_URL: 'https://example.com', WALLET_API_URL: 'http://127.0.0.1:8080' }, {}, config => {
       const { server } = config;
       assert.equal(server.port, port);
       assert.equal(server.strictPort, true);
+      checkIdentities(config, 'configureServer', '11111111-1111-4111-8111-111111111111', port, false);
       for (const proxy of Object.values(server.proxy)) assert.equal(proxy.target, 'http://127.0.0.1:' + gateway);
       const host = '127.0.0.1:' + port;
       const origin = 'http://' + host;
       const headers = { host, origin, referer: origin + '/', 'x-rehearsal-actor': 'operator', 'x-user-id': user, 'idempotency-key': user };
-      const post = (url, extra) => checkFeeRoute(config, 'configureServer', 'POST', url, { ...headers, ...extra });
+      const post = (url, extra) => checkRoute(config, 'configureServer', 'POST', url, { ...headers, ...extra });
       for (const url of [create, create + '/fee-preview', charge + 'COLLECT', charge + 'RELEASE']) {
         assert.equal(target(server.proxy, url).target, 'http://127.0.0.1:' + gateway);
         for (const bad of [{ host: 'localhost:' + port }, { origin: undefined }, { origin: 'https://example.com' },

@@ -32,6 +32,21 @@ and `.env`, in that order; an empty selected value uses the default. These
 settings apply to the local Vite development and preview proxies and do not
 configure deployed dashboard hosting.
 
+### Dashboard operator
+
+For `npm run dev` and local preview, set `ADMIN_USER_ID` to your development
+operator's UUID in `.env.local` or the shell, then restart Vite. This single
+setting replaces the separate Fee, Offer, Deposit, Transfer and Matching
+settings. Choose the intended operator if your previous values differed.
+The proxy uses the UUID only for supported requests to loopback services.
+Each API keeps its own identity headers and permission checks. Customer
+actions still use the selected customer. Keep the dashboard private and use
+an authenticated gateway for shared deployments.
+
+`npm run dev:performance` reads `adminUserId` from the workspace's
+`postman-performance-testing/environments/performance.postman_environment.json`
+and sets `ADMIN_USER_ID` for that process. It leaves `.env.local` unchanged.
+
 ### Full-amount testing
 
 From the API workspace start the matching stack with
@@ -46,7 +61,8 @@ active stack.
 | `npm run dev:fma-local` | `http://127.0.0.1:5183` | `http://127.0.0.1:19180` |
 | `npm run dev:fma-performance` | `http://127.0.0.1:5184` | `http://127.0.0.1:19280` |
 
-These modes ignore service URLs and operator IDs in the shell and env files.
+Both modes pin `ADMIN_USER_ID` to the operator accepted by the synthetic
+gateway and ignore service URLs and operator overrides from the shell and env files.
 Use synthetic customers only. Each dashboard uses its own browser storage.
 Keep the original tab for unresolved requests. Stopping Vite with Ctrl+C
 leaves the test stack and its records intact. Use `npm run dev` to return
@@ -80,21 +96,16 @@ Start Offer and its PostgreSQL database with `docker compose up --build` from
 8080; override `WALLET_SERVICE_BASE_URL` when necessary. New offers become
 available for customer-selected exchanges; creating an offer does not start
 automatic matching.
-To view or cancel offers, set `OFFER_ADMIN_USER_ID` to a local development UUID
-in `.env.local` and restart Vite. This identity is a placeholder, not
-authentication or authorization.
+Viewing or cancelling offers uses the dashboard operator.
 
 Fee Revenue defaults to port 8085, so it can run alongside Wallet. Start it
 with a PostgreSQL datasource and
 the `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and
 `SPRING_DATASOURCE_PASSWORD` appropriate for that database. Rebuild or restart
 Fee Revenue after pulling the participant-history changes. Fee configuration
-reads are available without an admin ID. To create or activate fee rules, set
-`FEE_ADMIN_USER_ID` to a valid UUID for your local development actor in the
-dashboard's environment or `.env.local`, then restart Vite. Fee Revenue accepts
-this ID as a **placeholder**; it does not authenticate or authorize that actor.
-The local bridge also sets the placeholder history header. Neither header is
-production access control.
+reads are available without an admin ID. Creating or activating fee rules
+uses the dashboard operator. The local bridge sets the separate history
+header for calculation reads. These headers are development placeholders.
 
 ### Currency precision
 
@@ -120,9 +131,8 @@ quote, fees and net amounts.
 Start Deposit and Transfer with their required databases, Wallet and Fee services.
 Set `DEPOSIT_API_URL` (default `http://127.0.0.1:8082`) and `TRANSFER_API_URL`
 (default `http://127.0.0.1:8087`) to their actual origins, with distinct ports for
-all local services. Configure `DEPOSIT_ADMIN_USER_ID` and `TRANSFER_ADMIN_USER_ID`
-as local development UUIDs in `.env.local` and restart Vite. These identities
-are placeholders, not authentication; the bridge must not be exposed publicly.
+all local services. For admin actions the proxy sends the dashboard operator
+as `X-User-Id` with the `ADMIN` role to Deposit and as `X-Admin-Id` to Transfer.
 
 Update Wallet, then Deposit, before using **Check credit status**. Older Deposit
 versions send another Wallet credit command on the same admin route. With D19A,
@@ -254,7 +264,7 @@ balance is shown separately. Starting recovery uses the saved request key
 and the service determines the eligible amount. Check a pending operation
 by its ID and resume that operation if Wallet confirmation is still pending.
 
-For local recovery, use a loopback `OFFER_API_URL` and set `OFFER_ADMIN_USER_ID`
+For local recovery, use a loopback `OFFER_API_URL` and set `ADMIN_USER_ID`
 to your test operator's UUID. In Offer's local profile, enable
 `OFFER_INACTIVE_RECOVERY_ENABLED`. The Vite proxy sets
 `X-Admin-User-Id` for the four recovery requests and requires a same-origin
@@ -282,7 +292,7 @@ by default. No rule or switch changes when you open these screens.
 
 Revenue reads `GET /api/v1/admin/wallets/revenue` from Wallet. Locally, use a
 loopback Wallet origin with the private `local` profile and configure the
-existing `FEE_ADMIN_USER_ID` in Vite. Use the existing provisioned revenue
+dashboard operator in Vite. Use the existing provisioned revenue
 currencies. The proxy strips browser identities. Deployed environments must
 supply a trusted administrator principal to Wallet. No internal reporting or
 posting endpoint is exposed through the new route.
@@ -457,9 +467,8 @@ outcome. Older Matching versions retain the original history and notice format.
 
 For private local case review, start Matching with the `local` Spring profile,
 `MATCHING_OPERATIONS_CASES_ENABLED=true`, and a loopback HTTP listener. Set
-`MATCHING_API_URL` to that loopback origin and set
-`MATCHING_OPERATIONS_CASES_READER_ID` to a UUID in the dashboard process or
-`.env.local`. Vite supplies that ID as `X-Admin-User-Id` for case reads and
+`MATCHING_API_URL` to that loopback origin. Vite supplies
+`ADMIN_USER_ID` as `X-Admin-User-Id` for case reads and
 the allowlisted operator actions. Commands require same-origin, bodyless
 POSTs. Matching checks
 whether the configured operator may recover the case. Hold reasons and case
