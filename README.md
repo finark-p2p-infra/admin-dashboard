@@ -62,9 +62,11 @@ to ordinary development.
    total debit, net receipt and unspent amount before confirming.
 3. With enough capacity at 1,054 NGN per CAD and a 20,000 NGN budget,
    the automatic row buys 18.97 CAD and proposes 5.62 NGN in rounding.
-   A manual 18.97 CAD selection leaves 5.62 NGN unspent. In **Transactions →
-   Needs Review → Exchange history**, review the hold and separately confirm collection after full
-   settlement or release after a waiver, when available.
+   A manual 18.97 CAD selection leaves 5.62 NGN unspent. With **Use remaining budget**,
+   Matching automatically collects the authorized charge once all offers settle.
+   **Transactions → Needs Review → Exchange history** shows the confirmed amount.
+   Refresh a pending result before using **Reconcile rounding charge**. If the charge
+   was waived, use **Release rounding hold** when available.
 4. In **Transfers**, use **Test withdrawal** with a funded wallet. Preview
    the included fee and confirm the payout. Select **Simulate payout
    decline** before preview to exercise a definitive failure. Only use

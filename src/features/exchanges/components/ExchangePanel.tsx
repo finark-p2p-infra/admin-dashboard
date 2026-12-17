@@ -46,7 +46,7 @@ function AllocationEditor({ rows, search, disabled, onChange }: {
   </Stack>;
 }
 
-/** Lock each explicit instruction to its quote. In ordinary modes preserve the ordered-ID journey. */
+/** Review the locked debit and automatic rounding terms before sending a single confirmation. */
 export default function ExchangePanel({ search, offerIds, minorUnits, onLockChange }: Props) {
   const [draft, setDraft] = useState<QuoteDraft | null>(null);
   const [busy, setBusy] = useState(false);
@@ -142,7 +142,9 @@ export default function ExchangePanel({ search, offerIds, minorUnits, onLockChan
             <Typography fontWeight={700}>Total debit · {quote.quotedTerms.totalDebit} {quote.sourceCurrency}</Typography>
             <Typography fontWeight={700}>Net receipt · {quote.quotedTerms.netReceipt} {quote.targetCurrency}</Typography>
             <Typography>Remaining budget · {quote.quotedTerms.unspentSourceAmount} {quote.sourceCurrency}</Typography>
-            <Typography variant="body2" color="text.secondary">Only fully settled trades qualify for rounding collection.</Typography>
+            {quote.quotedTerms.reason === 'ELIGIBLE' && <Typography variant="body2" color="text.secondary">
+              The total includes rounding. Matching collects it automatically once all offers settle.
+            </Typography>}
           </> : <>
             <Typography>Covered: {quote.sourceAmount} {quote.sourceCurrency}</Typography>
             <Typography>Unmatched: {quote.unallocatedSourceAmount} {quote.sourceCurrency} · Any unused funds stay in the sending wallet.</Typography>

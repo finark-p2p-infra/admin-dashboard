@@ -61,6 +61,10 @@ test('full-amount customer confirmation omits maker IDs and verifies the origina
   assert.equal(history.roundingAction({ ...value, payment: { ...held, holdStatus: 'RECONCILING' } }), 'COLLECT');
   assert.equal(history.roundingAction({ ...value, payment: { ...held, holdStatus: 'UNCONFIRMED' } }), null);
   assert.equal(history.roundingAction({ ...value, payment: { ...held, status: 'WAIVED' } }), 'RELEASE');
+  receipt.payment = { ...held, status: 'COLLECTED', holdStatus: 'CONSUMED', collectedAmount: 5.62 };
+  const settled = await exchanges.confirmExchange(user, 'same-key', id);
+  assert.equal(settled.payment.collectedAmount, '5.62');
+  assert.equal(history.roundingAction(settled), null);
   await assert.rejects(exchanges.confirmExchange(user, 'same-key', offer), /invalid exchange/);
   receipt.payment = { ...held, collectedAmount: 5.62 };
   await assert.rejects(exchanges.confirmExchange(user, 'same-key', id), /invalid exchange/);

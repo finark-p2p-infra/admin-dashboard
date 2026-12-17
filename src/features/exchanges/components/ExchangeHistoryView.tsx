@@ -176,14 +176,14 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, i
   </Stack>;
 }
 
-/** Confirm a held amount separately. Refresh the affected history and revenue after any outcome. */
+/** Reconcile an unresolved charge or release a waived hold. Refresh history and revenue after any outcome. */
 function RoundingControl({ exchange, fetching }: { exchange: AdminExchange; fetching: boolean }) {
   const client = useQueryClient();
   const [prompt, setPrompt] = useState<AdminExchange | null>(null);
   const { batchId, quotedTerms, sourceCurrency } = exchange;
   const action = roundingAction(exchange);
   const reconciling = exchange.payment?.holdStatus === 'RECONCILING';
-  const label = action === 'COLLECT' ? (reconciling ? 'Resume rounding collection' : 'Collect rounding charge')
+  const label = action === 'COLLECT' ? 'Reconcile rounding charge'
     : (reconciling ? 'Resume rounding release' : 'Release rounding hold');
   const command = useMutation({
     networkMode: 'always', retry: false,
@@ -203,13 +203,17 @@ function RoundingControl({ exchange, fetching }: { exchange: AdminExchange; fetc
       {' '}Reference {command.data.reference}
     </Alert>}
     {action && quotedTerms && <>
+      {action === 'COLLECT' && <Alert severity="warning">
+        Automatic collection is unconfirmed. Refresh the status before reconciling.
+      </Alert>}
       <Button sx={{ alignSelf: 'start' }} variant="outlined" onClick={() => setPrompt(exchange)} disabled={busy}>{label}</Button>
       <Dialog open={prompt === exchange} onClose={() => setPrompt(null)} aria-labelledby="rounding-confirm">
         <DialogTitle id="rounding-confirm">{label}?</DialogTitle>
         <DialogContent>
           <Typography sx={{ overflowWrap: 'anywhere' }}>Exchange {batchId}</Typography>
-          {reconciling && <Typography>Matching will verify the original request with Wallet before completing it.</Typography>}
-          <Typography>{action === 'COLLECT' ? 'Move the held amount into fee revenue' : 'Return the hold to the customer’s available balance'}
+          {action === 'COLLECT' && <Typography>Matching checks Wallet for the original charge. If it already posted, Matching records the receipt.</Typography>}
+          {action === 'RELEASE' && reconciling && <Typography>Matching will verify the original request with Wallet before completing it.</Typography>}
+          <Typography>{action === 'COLLECT' ? 'If still eligible and unpaid, collect the held amount' : 'Return the hold to the customer’s available balance'}
             {' '}· {quotedTerms.proposedCharge} {sourceCurrency}</Typography>
         </DialogContent>
         <DialogActions>
