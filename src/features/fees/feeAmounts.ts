@@ -5,14 +5,15 @@ type FeeTerms = Pick<NewFeeConfiguration, 'type' | 'method' | 'currency' | 'valu
 type FeeErrors = Partial<Record<'currency' | 'value' | 'minFee' | 'maxFee', string>>;
 
 /**
- * Check draft amounts against Fee's configuration column and each possible receipt currency.
+ * Check draft amounts against Fee's configuration column and the applicable funding or receipt currency.
  * A transaction rule is selected by the currency sent. Percentages remain rates at all times.
  */
 export function validateFeeAmounts(values: FeeTerms, units: MinorUnits): FeeErrors {
   const errors: FeeErrors = {};
   if (!isCurrencyScale(units[values.currency])) errors.currency = 'Choose an active currency.';
   const receivers = values.type === 'Transaction'
-    ? Object.entries(units).filter(([code]) => code !== values.currency) : [];
+    ? Object.entries(units).filter(([code]) => code !== values.currency)
+    : Object.entries(units).filter(([code]) => code === values.currency && ['Deposit', 'Withdrawal'].includes(values.type));
   const amounts: Partial<Record<'value' | 'minFee' | 'maxFee', bigint>> = {};
   for (const field of ['value', 'minFee', 'maxFee'] as const) {
     const text = values[field]?.trim();
@@ -31,5 +32,7 @@ export function validateFeeAmounts(values: FeeTerms, units: MinorUnits): FeeErro
   if (amounts.minFee !== undefined && amounts.maxFee !== undefined && amounts.minFee > amounts.maxFee) {
     errors.maxFee = 'Maximum fee must be at least the minimum fee.';
   }
+  if (['Deposit', 'Withdrawal'].includes(values.type) && decimalUnits(values.value.trim(), 6, 13) === 0n
+      && amounts.minFee && amounts.minFee > 0n) errors.minFee = 'A zero fee cannot have a positive minimum.';
   return errors;
 }

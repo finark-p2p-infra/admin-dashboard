@@ -14,6 +14,7 @@ const referenceTypes = [
   { value: 'TRANSACTION_PARTICIPANT', label: 'Exchange participant fees' },
   { value: 'TRANSACTION_SETTLEMENT', label: 'Legacy exchange settlement' },
   { value: 'TRANSFER', label: 'Transfer' },
+  { value: 'DEPOSIT', label: 'Deposit' },
   { value: 'WITHDRAWAL', label: 'Withdrawal' },
 ];
 
@@ -54,7 +55,7 @@ export default function FeeCalculationHistoryPage() {
 
   return <Box>
     <Typography variant="h4" component="h1" sx={{ mb: 0.75 }}>Fee calculation history</Typography>
-    <Typography color="text.secondary" sx={{ mb: 2.5 }}>Look up recorded calculations for an exchange, transfer, or withdrawal.</Typography>
+    <Typography color="text.secondary" sx={{ mb: 2.5 }}>Look up exchange, deposit, transfer and withdrawal calculations. See Revenue for confirmed Wallet postings.</Typography>
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) 340px' }, gap: 2.5, alignItems: 'start' }}>
       <Stack spacing={2.5} sx={{ minWidth: 0 }}>
         <Card variant="outlined" sx={{ p: { xs: 2, md: 2.5 } }}>

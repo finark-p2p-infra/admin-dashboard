@@ -1,5 +1,6 @@
-import { apiRequest, DashboardApiError } from '../../../shared/http/apiErrors';
-export type FeeType = 'Transaction' | 'Transfer' | 'Withdrawal' | 'FX spread';
+import { apiRequest, DashboardApiError, uniqueFields } from '../../../shared/http/apiErrors';
+import { decimalUnits, sameStoredAmount, validIncludedAmounts } from '../../../shared/utils/matchAmount';
+export type FeeType = 'Transaction' | 'Transfer' | 'Deposit' | 'Withdrawal' | 'FX spread';
 export type FeeMethod = 'Percentage' | 'Flat';
 export type FeeStatus = 'Draft' | 'Active' | 'Inactive';
 export type FeeCollection = 'Send amount' | 'Receive amount' | 'Available wallet balance';
@@ -33,7 +34,8 @@ export interface FeeCalculation {
 
 export class FeeApiError extends DashboardApiError {}
 
-const types: Record<FeeType, string> = { Transaction: 'TRANSACTION_FEE', Transfer: 'TRANSFER_FEE', Withdrawal: 'WITHDRAWAL_FEE', 'FX spread': 'FX_SPREAD' };
+const types: Record<FeeType, string> = { Transaction: 'TRANSACTION_FEE', Transfer: 'TRANSFER_FEE', Deposit: 'DEPOSIT_FEE', Withdrawal: 'WITHDRAWAL_FEE', 'FX spread': 'FX_SPREAD' };
+export const feeTypes = Object.keys(types) as FeeType[];
 const methods: Record<FeeMethod, string> = { Percentage: 'PERCENTAGE', Flat: 'FLAT' };
 const statuses: Record<FeeStatus, string> = { Draft: 'DRAFT', Active: 'ACTIVE', Inactive: 'INACTIVE' };
 const sources: Record<FeeCollection, string> = { 'Send amount': 'SEND', 'Receive amount': 'RECEIVE', 'Available wallet balance': 'AVAILABLE' };
@@ -69,9 +71,15 @@ export function parseLosslessJson(raw: string): unknown {
   return JSON.parse(output) as unknown;
 }
 
+/** Reject duplicate keys in financial evidence, including conflicting escaped property names. */
+export function parseFinancialEvidence(raw: string): unknown {
+  if (!uniqueFields(raw)) throw new Error('Duplicate evidence field.');
+  return parseLosslessJson(raw);
+}
+
 /** Keep decimal parsing local and use safe, traceable errors for both reads and writes. */
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const result = await apiRequest(url, { service: 'Fee', init, error: FeeApiError, parse: parseLosslessJson,
+  const result = await apiRequest(url, { service: 'Fee', init, error: FeeApiError, parse: init ? parseLosslessJson : parseFinancialEvidence,
     expectedStatus: init?.method === 'POST' ? 201 : 200 });
   if (init?.method === 'POST' || init?.method === 'PATCH') {
     const config = result.body as Partial<ApiFeeConfiguration> | null;
@@ -106,6 +114,10 @@ interface ApiFeeConfiguration {
 
 /** Map a service configuration without converting financial decimals to floating point. */
 function mapConfiguration(config: ApiFeeConfiguration): FeeConfiguration {
+  if (decimalUnits(config.value, 6, 13) === null
+      || [config.minFee, config.maxFee].some(value => value != null && decimalUnits(value, 6, 13) === null)) {
+    throw new FeeApiError('Fee configuration amounts are unavailable.');
+  }
   return { id: config.id, type: fromEnum(types, config.feeType), method: fromEnum(methods, config.calculationMethod),
     currency: config.currency, value: config.value, minFee: config.minFee ?? undefined, maxFee: config.maxFee ?? undefined,
     collection: config.deductionSource ? fromEnum(sources, config.deductionSource) : undefined,
@@ -140,11 +152,38 @@ export async function listFeeConfigs(filters: { feeType?: FeeType; currency?: st
   query.append('sort', 'createdAt,desc');
   query.append('sort', 'id,asc');
   if (filters.feeType) query.set('feeType', types[filters.feeType]);
+  else query.set('includeDeposits', 'true');
   if (filters.currency) query.set('currency', filters.currency);
   if (filters.status) query.set('status', statuses[filters.status]);
   if (filters.calculationMethod) query.set('calculationMethod', methods[filters.calculationMethod]);
   const page = await request<RawPage<ApiFeeConfiguration>>(`/api/v1/admin/fees/configs?${query}`);
   return mapPage(page, mapConfiguration);
+}
+
+export interface FundingPreview {
+  grossAmount: string; feeAmount: string; netAmount: string; totalDebitAmount: string;
+}
+
+/** Preview an effective funding rule once. Reject legacy additive pricing and changes of active version. */
+export async function previewFunding(config: FeeConfiguration, amount: string): Promise<FundingPreview> {
+  if (config.status !== 'Active' || !['Deposit', 'Withdrawal'].includes(config.type)) {
+    throw new FeeApiError('Select an active deposit or withdrawal fee.');
+  }
+  const { body, correlationId } = await apiRequest('/api/v1/fees/preview', {
+    service: 'Fee', parse: parseLosslessJson, expectedStatus: 200, error: FeeApiError, uncertain: '',
+    init: { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ context: config.type.toUpperCase(), feeType: types[config.type], sourceCurrency: config.currency, amount }) },
+  });
+  const preview = body as (FundingPreview & { feeCurrency: string; feeType: string; deductionSide: string;
+    feeConfigId: string; feeConfigVersion: string }) | null;
+  if (!preview || preview.feeConfigId !== config.id || preview.feeConfigVersion !== String(config.version)
+      || preview.feeType !== types[config.type] || preview.feeCurrency !== config.currency || preview.deductionSide !== 'SOURCE'
+      || !sameStoredAmount(amount, preview.grossAmount) || !sameStoredAmount(amount, preview.totalDebitAmount)
+      || !validIncludedAmounts(preview.grossAmount, preview.feeAmount, preview.netAmount)) {
+    throw new FeeApiError('Included fee preview unavailable. Check the active version and pricing policy.',
+      undefined, undefined, undefined, correlationId);
+  }
+  return preview;
 }
 
 /** Create a draft using exact decimal strings; the local bridge supplies the development admin ID. */

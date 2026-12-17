@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +20,7 @@ const routes = [
 ];
 const caseReaderEnvironment = 'MATCHING_OPERATIONS_CASES_READER_ID';
 const casePath = '/internal/matching/operations/exchange-cases';
-const envKeys = [...routes.map(([key]) => key), caseReaderEnvironment, 'OFFER_ADMIN_USER_ID'];
+const envKeys = [...routes.map(([key]) => key), caseReaderEnvironment, 'OFFER_ADMIN_USER_ID', 'FEE_ADMIN_USER_ID'];
 
 /**
  * Load the real Vite config with isolated environment files and process overrides.
@@ -104,6 +105,50 @@ test('Vite env precedence and empty override fallback remain unchanged', async (
   await withConfig('development', {}, { ...files, '.env.development.local': 'USER_API_URL=\n' }, (config) => {
     assert.equal(target(config.server.proxy, '/api/v1/admin/users'), 'http://127.0.0.1:8081');
   });
+});
+
+/** Run a configured Vite guard with browser-supplied identity headers and capture its routing decision. */
+function checkFeeRoute(config, hook, method, url, overrides = {}) {
+  const plugin = config.plugins.flat().find(item => item?.name === 'local-api-routes');
+  let guard;
+  plugin[hook]({ middlewares: { use(fn) { guard = fn; } } });
+  const headers = { host: '127.0.0.1:5173', origin: 'http://127.0.0.1:5173', 'content-type': 'application/json',
+    'x-admin-user-id': 'untrusted', 'x-service-name': 'untrusted', authorization: 'untrusted', cookie: 'untrusted', ...overrides };
+  const response = Object.assign(new EventEmitter(), { setHeader() {}, end() {} });
+  let forwarded;
+  guard({ method, url, headers, socket: { remoteAddress: '127.0.0.1' } }, response, () => { forwarded = headers; });
+  return forwarded ?? response.statusCode;
+}
+
+test('revenue and preview forward only their intended methods to loopback services', async () => {
+  const admin = 'a0000000-0000-4000-8000-000000000001';
+  const report = '/api/v1/admin/wallets/revenue?currency=CAD';
+  const preview = '/api/v1/fees/preview';
+  await withConfig('development', { FEE_ADMIN_USER_ID: admin }, {}, config => {
+    for (const [server, hook] of [[config.server, 'configureServer'], [config.preview, 'configurePreviewServer']]) {
+      assert.equal(target(server.proxy, report).target, 'http://127.0.0.1:8080');
+      assert.equal(target(server.proxy, preview).target, 'http://127.0.0.1:8085');
+      const check = checkFeeRoute.bind(null, config, hook);
+      for (const [method, url] of [['GET', report], ['POST', preview]]) {
+        const headers = check(method, url);
+        assert.equal(headers['x-admin-user-id'], url === report ? admin : undefined);
+        assert.match(headers['x-correlation-id'], /^[a-f0-9-]{36}$/);
+        for (const key of ['cookie', 'authorization', 'x-service-name']) assert.equal(headers[key], undefined);
+        assert.equal(check(method, url, { origin: 'https://other.example' }), 403);
+        assert.equal(check(method === 'GET' ? 'POST' : 'GET', url), 404);
+      }
+      assert.equal(check('GET', report, { 'content-length': '1' }), 400);
+      assert.equal(check('POST', preview, { 'content-type': 'text/plain' }), 415);
+      assert.equal(check('POST', preview + '?other=1'), 404);
+    }
+  });
+  for (const env of [{}, { FEE_ADMIN_USER_ID: 'invalid' },
+    { FEE_ADMIN_USER_ID: admin, WALLET_API_URL: 'https://remote.example', FEE_API_URL: 'https://remote.example' }]) {
+    await withConfig('development', env, {}, config => {
+      assert.equal(checkFeeRoute(config, 'configureServer', 'GET', report), 503);
+      if (env.FEE_API_URL) assert.equal(checkFeeRoute(config, 'configureServer', 'POST', preview), 503);
+    });
+  }
 });
 
 test('offer match history uses only the loopback Matching origin for both dev and preview', async () => {

@@ -1,6 +1,6 @@
 import { currencyMetadataQuery } from '../../users-wallets/api/usersApi';
 import { displayAmount } from '../../../shared/utils/matchAmount';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { Alert, Box, Button, Card, Chip, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
@@ -34,6 +34,10 @@ function TransferOperations({ initialStatus }: { initialStatus: string }) {
   const [busy, setBusy] = useState(false);
   const list = useQuery({ queryKey: ['admin-transfers', filters], queryFn: () => searchTransfers(filters), retry: false });
   const detail = useQuery({ queryKey: ['admin-transfer', selected], queryFn: () => getTransfer(selected), enabled: Boolean(selected), retry: false });
+  const item = detail.isSuccess ? detail.data : undefined;
+  const canConfirm = !busy && !detail.isFetching && item && (action === 'retry' ? item.retryEligible : item.refundEligible);
+  // A failed refresh invalidates the open prompt, even if a later read succeeds.
+  useEffect(() => { if (detail.isError) setAction(null); }, [detail.isError]);
 
   /** Validate filters and reload when the same search is submitted again. */
   function search(event: FormEvent<HTMLFormElement>) {
@@ -49,16 +53,15 @@ function TransferOperations({ initialStatus }: { initialStatus: string }) {
     if (!detail.data || detail.isFetching || detail.isError || busy || (next === 'retry' ? !detail.data.retryEligible : !detail.data.refundEligible)) return;
     setReason(''); setActionError(''); setAction(next);
   }
-  /** Perform one operation, then read status again; never repeat a payout automatically. */
+  /** Require current action eligibility, submit once and refresh without repeating a payout. */
   async function submitAction() {
-    if (!action || !detail.data || busy || !reason.trim() || reason.length > 500) return;
-    const id = detail.data.transferId;
+    if (!action || !item || !canConfirm || !reason.trim() || reason.length > 500) return;
+    const id = item.transferId;
     setBusy(true); setActionError(''); setAction(null);
     try { await actOnTransfer(id, action, reason); }
     catch (error) { setActionError(errorMessage(error)); }
     finally { await Promise.all([detail.refetch(), list.refetch()]); setBusy(false); }
   }
-  const item = detail.data;
   return <Box>
     <Typography variant="h4" component="h1" sx={{ mb: 0.75 }}>Transfers &amp; withdrawals</Typography>
     <Typography color="text.secondary" sx={{ mb: 2.5 }}>Review operations, payout failures and available recovery actions.</Typography>
@@ -91,12 +94,22 @@ function TransferOperations({ initialStatus }: { initialStatus: string }) {
         {item && <Stack spacing={1} sx={{ mt: 1, overflowWrap: 'anywhere' }}>
           <Typography fontWeight={700}>{item.transferReference}</Typography><Typography variant="body2">ID: {item.transferId}</Typography><Typography variant="body2">User: {item.userId}</Typography>
           <Typography variant="body2">Type: {item.transferType.replaceAll('_', ' ')} · Status: {item.status}</Typography>
-          <Typography variant="body2">Amount: {displayAmount(item.amount, units?.[item.currency])} {item.currency} · Fee: {displayAmount(item.fee, units?.[item.currency])} {item.currency}</Typography><Typography variant="body2">Total debit: {displayAmount(item.totalDebitAmount, units?.[item.currency])} {item.currency}</Typography>
+          <Typography variant="body2">Total Wallet debit · {displayAmount(item.totalDebitAmount, units?.[item.currency])} {item.currency}
+            {!item.walletDebitReference && ' (unconfirmed)'}</Typography>
+          <Typography variant="body2">{item.pricing ? 'Included fee' : 'Recorded fee'} · {displayAmount(item.fee, units?.[item.currency])} {item.currency}</Typography>
+          <Typography variant="body2">Net payout instruction · {displayAmount(item.pricing?.payoutAmount ?? item.amount, units?.[item.currency])} {item.currency}</Typography>
           <Typography variant="body2">Payout: {item.payoutMethod.replaceAll('_', ' ')} · {item.payoutMode}</Typography>
           {item.providerReference && <Typography variant="body2">Provider reference: {item.providerReference}</Typography>}
-          {!actionError && (item.failureCode || item.failureReason) && <Alert severity="warning">The transfer failed. Check its current status and available actions before continuing.</Alert>}
-          {item.refundPending && <Alert severity="warning">A refund is being reconciled. Refresh the status before taking further action.</Alert>}
-          {item.refunded && <Typography variant="body2">Refunded: {item.walletRefundReference ?? 'Yes'}</Typography>}
+          {!item.refunded && !item.refundPending && item.walletDebitReference
+            && (item.status === 'PENDING' || item.status === 'PROCESSING') &&
+            <Alert severity="info">Payout unconfirmed. Check the provider outcome before taking further action.</Alert>}
+          {!actionError && !item.refunded && !item.refundPending && item.status === 'FAILED'
+            && <Alert severity="warning">The transfer failed. Check its current status and available actions before continuing.</Alert>}
+          {item.refundPending && <Alert severity="warning">Refund pending. Refresh the status to check for Wallet confirmation.</Alert>}
+          {item.refunded && <Alert severity="success">
+            Full refund confirmed · {displayAmount(item.totalDebitAmount, units?.[item.currency])} {item.currency} including the fee.
+            {item.walletRefundReference && <Typography variant="body2">Reference {item.walletRefundReference}</Typography>}
+          </Alert>}
           {!item.retryEligible && item.retryUnavailableReason && <Typography variant="caption" color="text.secondary">Retry: {item.retryUnavailableReason}</Typography>}
           {!item.refundEligible && item.refundUnavailableReason && <Typography variant="caption" color="text.secondary">Refund: {item.refundUnavailableReason}</Typography>}
           <Stack direction="row" flexWrap="wrap" gap={1}><Button disabled={busy || detail.isFetching} onClick={() => void detail.refetch()}>Refresh</Button>
@@ -106,15 +119,15 @@ function TransferOperations({ initialStatus }: { initialStatus: string }) {
         </Stack>}
       </Card>
     </Box>
-    <Dialog open={action !== null} onClose={() => { if (!busy) setAction(null); }} fullWidth maxWidth="sm"><DialogTitle>{action === 'retry' ? 'Retry payout' : 'Refund transfer'}</DialogTitle><DialogContent>
+    <Dialog open={action !== null && Boolean(item)} onClose={() => { if (!busy) setAction(null); }} fullWidth maxWidth="sm"><DialogTitle>{action === 'retry' ? 'Retry payout' : 'Refund transfer'}</DialogTitle><DialogContent>
       <Typography variant="body2" sx={{ mb: 2 }}>Confirm this action for {item?.transferReference}. Eligibility is checked again by the service.</Typography>
       {item && <Typography sx={{ mb: 2 }}>
         {action === 'retry' ? 'Payout amount' : 'Refund including fees'}{' '}
-        {displayAmount(action === 'retry' ? item.amount : item.totalDebitAmount, units?.[item.currency])} {item.currency}
+        {displayAmount(action === 'retry' ? item.pricing?.payoutAmount ?? item.amount : item.totalDebitAmount, units?.[item.currency])} {item.currency}
       </Typography>}
       {action === 'retry' && <Alert severity="info" sx={{ mb: 2 }}>Payout processing is simulated in this environment.</Alert>}
       <TextField autoFocus fullWidth multiline minRows={2} label="Reason" value={reason} onChange={e => setReason(e.target.value)} helperText={`${reason.length}/500`} slotProps={{ htmlInput: { maxLength: 500 } }} />
       <Typography variant="caption" color="text.secondary">Reasons are not yet retained as a durable audit record.</Typography>
-    </DialogContent><DialogActions><Button onClick={() => setAction(null)}>Cancel</Button><Button variant="contained" disabled={!reason.trim() || reason.length > 500 || busy} onClick={() => void submitAction()}>Confirm {action === 'retry' ? 'retry' : 'refund'}</Button></DialogActions></Dialog>
+    </DialogContent><DialogActions><Button onClick={() => setAction(null)}>Cancel</Button><Button variant="contained" disabled={!reason.trim() || reason.length > 500 || !canConfirm} onClick={() => void submitAction()}>Confirm {action === 'retry' ? 'retry' : 'refund'}</Button></DialogActions></Dialog>
   </Box>;
 }

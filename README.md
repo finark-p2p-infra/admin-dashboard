@@ -219,13 +219,42 @@ request to start or resume recovery. For shared deployments, use an authenticate
 gateway that checks operator permissions and applies origin or CSRF controls to writes.
 
 The **Fees** group includes **Fee configurations** (`/fees`), **Create fee**
-(`/fees/new`), and **Calculation history** (`/fees/history`). The list uses
+(`/fees/new`), **Calculation history** (`/fees/history`) and **Revenue**
+(`/fees/revenue`). The configuration list uses
 service-side filters and pagination. Creating a draft writes a real Fee Revenue
 record; activation can replace the active rule for the same fee type and
 currency. Review the activation details before proceeding. For exchange
 participant fees, history uses the transaction ID and **Exchange participant
 fees** reference type; participant IDs and roles are shown when recorded.
 Legacy or non-participant records may not include those fields.
+
+### Funding and confirmed revenue
+
+Deposit and withdrawal rules have separate tabs. Choose an active rule to
+preview its included fee and net amount. A preview records a calculation in
+Fee without moving money. The dashboard verifies the version, currency and
+gross amount. An unavailable policy or an older additive withdrawal quote
+cannot confirm an included fee. The full-amount pricing switch remains off
+by default. No rule or switch changes when you open these screens.
+
+Revenue reads `GET /api/v1/admin/wallets/revenue` from Wallet. Locally, use a
+loopback Wallet origin with the private `local` profile and configure the
+existing `FEE_ADMIN_USER_ID` in Vite. Use the existing provisioned revenue
+currencies. The proxy strips browser identities. Deployed environments must
+supply a trusted administrator principal to Wallet. No internal reporting or
+posting endpoint is exposed through the new route.
+
+Apply a currency code, a category or both to filter lifetime totals. Each
+subtotal already includes the displayed categories. Historical fees retain
+their original category. A calculation, pending charge, hold or waiver adds
+no revenue. Verified reversals offset the original category. Missing or
+conflicting evidence makes the report unavailable. Use the displayed
+reference to trace the request before refreshing.
+
+Exchange history shows the quote separately from actual trades and rounding
+receipts. Deposit details show gross funding and net Wallet credit. Transfer
+details retain the original payout instruction after a refund. Older records
+remain readable without inferring an included fee from missing pricing.
 
 Fee configuration creation and activation do not have idempotency keys. If a
 response is lost, the dashboard retains the request in the current browser tab

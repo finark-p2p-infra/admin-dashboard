@@ -195,9 +195,9 @@ function CurrentOutcome({ exchange, compact = false }: { exchange: AdminExchange
   </>;
 }
 
-/** Present the service’s gross amounts, keeping unfulfilled principal separate from confirmed releases. */
+/** Keep the original quote, actual trade principal, custody and posted charge separate through refunds. */
 function HistoryAmounts({ exchange }: { exchange: AdminExchange }) {
-  const { amounts, sourceCurrency, targetCurrency } = exchange;
+  const { amounts, sourceCurrency, targetCurrency, quotedTerms, payment } = exchange;
   if (!amounts) return <>
     {exchange.requestedSourceAmount != null && <Typography>
       Original request: {exchange.requestedSourceAmount} {exchange.sourceCurrency} · Quoted: {exchange.quotedSourceAmount} {exchange.sourceCurrency} · Unmatched: {exchange.unallocatedSourceAmount} {exchange.sourceCurrency}
@@ -208,7 +208,24 @@ function HistoryAmounts({ exchange }: { exchange: AdminExchange }) {
   </>;
 
   const fields: [string, string][] = [];
-  if (exchange.quoteId) {
+  if (quotedTerms && payment) {
+    fields.push(
+      ['Requested budget', `${amounts.requestedSourceAmount} ${sourceCurrency}`],
+      ['Quoted principal', `${quotedTerms.principal} ${sourceCurrency}`],
+      ['Proposed rounding charge', `${quotedTerms.proposedCharge} ${sourceCurrency}`],
+      ['Quoted total debit', `${quotedTerms.totalDebit} ${sourceCurrency}`],
+      ['Remaining budget at quote', `${quotedTerms.unspentSourceAmount} ${sourceCurrency}`],
+      ['Quoted net receipt', `${quotedTerms.netReceipt} ${targetCurrency}`],
+      ['Principal exchanged', `${amounts.settledSourceAmount} ${sourceCurrency}`],
+      ['Net receipt on settled trades', `${amounts.settledTargetAmount} ${targetCurrency}`],
+      ['Rounding decision', payment.status === 'WAIVED' ? 'Permanently waived' : readableCaseCode(payment.status)],
+      ['Rounding hold', payment.holdStatus ? readableCaseCode(payment.holdStatus) : 'Not recorded'],
+      ['Confirmed collection', `${payment.collectedAmount} ${sourceCurrency}`],
+      ['Confirmed rounding refund', `${payment.refundedAmount} ${sourceCurrency}`],
+    );
+    if (payment.status === 'WAIVED') fields.push(['Waived amount', `${payment.waivedAmount} ${sourceCurrency}`]);
+    if (payment.status === 'NO_CHARGE') fields.push(['Reason', readableCaseCode(quotedTerms.reason)]);
+  } else if (exchange.quoteId) {
     fields.push(
       ['Original request', `${amounts.requestedSourceAmount} ${sourceCurrency}`],
       ['Quoted exchange', `${amounts.quotedSourceAmount} ${sourceCurrency} → ${amounts.quotedTargetAmount} ${targetCurrency}`],
@@ -219,17 +236,16 @@ function HistoryAmounts({ exchange }: { exchange: AdminExchange }) {
   } else {
     fields.push(['Requested target', `${amounts.requestedTargetAmount} ${targetCurrency}`]);
   }
-  fields.push(
-    ['Target outstanding', `${amounts.remainingTargetAmount} ${targetCurrency}`],
-    ['Gross settled', `${amounts.settledSourceAmount} ${sourceCurrency} → ${amounts.settledTargetAmount} ${targetCurrency}`],
-  );
+  fields.push(['Target outstanding', `${amounts.remainingTargetAmount} ${targetCurrency}`]);
+  if (!payment) fields.push(['Gross settled', `${amounts.settledSourceAmount} ${sourceCurrency} → ${amounts.settledTargetAmount} ${targetCurrency}`]);
   return <Box>
     <Typography variant="subtitle1" component="h3" fontWeight={700}>Exchange amounts</Typography>
     {exchange.requestCoverage == null &&
       <Typography color="text.secondary" variant="body2">Amounts are provisional while this exchange is open.</Typography>}
     <CaseFields fields={fields} />
     <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-      Settlement amounts exclude fees. Each offer shows any confirmed return separately.
+      {payment ? 'Only confirmed collection counts toward revenue. A waiver can still have a hold awaiting release.'
+        : 'Settlement amounts exclude fees. Each offer shows any confirmed return separately.'}
     </Typography>
   </Box>;
 }

@@ -54,6 +54,47 @@ function mockHistory(batch) {
     : { content: [batch], page: 0, size: 20, totalElements: 1, totalPages: 1 });
 }
 
+test('history separates the proposed rounding charge, hold, waiver, collection and confirmed refund', async () => {
+  const quoteId = '00000000-0000-4000-8000-000000000003';
+  const currencies = { sourceCurrency: 'NGN', targetCurrency: 'CAD' };
+  const quotedTerms = { ...currencies, quoteId, principal: '19994.38', proposedCharge: '5.62', totalDebit: '20000.00',
+    netReceipt: '18.97', unspentSourceAmount: '0.00', roundingEnabled: true, reason: 'ELIGIBLE' };
+  const amounts = { ...currencies, requestedSourceAmount: '20000.0000', quotedSourceAmount: '19994.3800',
+    quotedTargetAmount: '18.9700', settledSourceAmount: '19994.3800', settledTargetAmount: '18.9700',
+    unquotedSourceAmount: '5.6200', unsettledSourceAmount: '0', unfulfilledSourceAmount: '5.6200', remainingTargetAmount: '0' };
+  const batch = { ...JSON.parse(row), quoteId, requestedAmount: '18.97', allocatedAmount: '18.97', remainingAmount: '0',
+    requestedSourceAmount: '20000', quotedSourceAmount: '19994.38', quotedTargetAmount: '18.97', unallocatedSourceAmount: '5.62',
+    status: 'SETTLED', currentOutcome: 'SETTLED', requestCoverage: 'PARTIALLY_SETTLED', amounts, quotedTerms };
+  const held = { sourceCurrency: 'NGN', status: 'PENDING', holdStatus: 'HELD', collectedAmount: '0', refundedAmount: '0', waivedAmount: '0' };
+  const collected = { ...held, status: 'COLLECTED', holdStatus: 'CONSUMED', collectedAmount: '5.62' };
+  const refunded = { ...collected, status: 'REFUNDED', refundedAmount: '5.62' };
+  for (const payment of [held, collected, { ...collected, status: 'REFUND_PENDING' }, refunded]) {
+    mockHistory({ ...batch, payment });
+    assert.deepEqual((await api.searchAdminExchanges()).content[0].payment, payment);
+    const detail = await api.getAdminExchange(id);
+    assert.deepEqual(detail.quotedTerms, quotedTerms);
+    assert.deepEqual(detail.payment, payment);
+  }
+  const waived = { ...held, status: 'WAIVED', waivedAmount: '5.62' };
+  mockHistory({ ...batch, status: 'UNMATCHED', currentOutcome: 'UNMATCHED', requestCoverage: 'UNMATCHED',
+    allocatedAmount: '0', remainingAmount: '18.97', payment: waived, amounts: { ...amounts, settledSourceAmount: '0',
+      settledTargetAmount: '0', unsettledSourceAmount: '19994.38', unfulfilledSourceAmount: '20000', remainingTargetAmount: '18.97' } });
+  assert.deepEqual((await api.getAdminExchange(id)).payment, waived);
+
+  mockHistory({ ...batch, quotedTerms: { ...quotedTerms, reason: 'DISABLED', roundingEnabled: false,
+    proposedCharge: '0', totalDebit: '19994.38', unspentSourceAmount: '5.62' },
+    payment: { ...held, status: 'NO_CHARGE', holdStatus: null } });
+  const disabled = await api.getAdminExchange(id);
+  assert.equal(disabled.payment.status, 'NO_CHARGE');
+  assert.equal(disabled.quotedTerms.unspentSourceAmount, '5.62');
+
+  for (const payment of [null, { ...held, collectedAmount: '5.62' }, { ...refunded, refundedAmount: '5.61' },
+    { ...collected, sourceCurrency: 'CAD' }, { ...collected, collectedAmount: '5.6201' }]) {
+    mockHistory({ ...batch, payment });
+    await assert.rejects(api.getAdminExchange(id), /invalid exchange details.*Reference/);
+  }
+});
+
 test('closed queues retain settlement, resolution and exact amounts in both history responses', async () => {
   for (const [settlementStatus, resolution, status, allocatedAmount, remainingAmount] of [
     ['UNMATCHED', 'FUNDS_RETURNED', 'PENDING', '0.0000', '30.0000'],

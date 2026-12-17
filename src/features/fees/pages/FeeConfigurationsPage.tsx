@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link as RouterLink, useLocation } from 'react-router-dom';
 import AddRoundedIcon from '@mui/icons-material/AddRounded';
@@ -10,10 +10,10 @@ import {
   Stack, Tab, Tabs, TextField, Typography,
 } from '@mui/material';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import { activateFeeConfig, FeeApiError, listFeeConfigs, uncertainFeeWrite } from '../api/feesApi';
+import { activateFeeConfig, feeTypes, FeeApiError, listFeeConfigs, uncertainFeeWrite } from '../api/feesApi';
+import FundingPreview from '../components/FundingPreview';
 import type { FeeConfiguration, FeeStatus, FeeType } from '../api/feesApi';
 
-const feeTypes: FeeType[] = ['Transaction', 'Transfer', 'Withdrawal', 'FX spread'];
 const ACTIVATION_KEY = 'p2p-admin.pending-fee-activation';
 
 interface PendingActivation { id: string; type: FeeType; currency: string }
@@ -31,8 +31,7 @@ function readPendingActivation(): PendingActivation | null {
 
 /** Describe a flat value in the fee currency without inventing the receiving currency. */
 function feeAmountCurrency(config: FeeConfiguration) {
-  // Transfer and withdrawal fees are collected in the transfer currency.
-  if (config.type === 'Transfer' || config.type === 'Withdrawal') return config.currency;
+  if (config.type === 'Transfer' || config.type === 'Withdrawal' || config.type === 'Deposit') return config.currency;
   if (!config.feeCurrency) return 'fee currency';
   return config.feeCurrency === 'Receiving currency' ? 'receiving currency' : config.currency;
 }
@@ -90,9 +89,11 @@ export default function FeeConfigurationsPage() {
     retry: false,
     placeholderData: keepPreviousData,
   });
-  const configs = result.data?.content ?? [];
+  const configs = result.isSuccess && !result.isPlaceholderData ? result.data.content : [];
   const selected = configs.find((config) => config.id === selectedId) ?? configs[0];
   const updating = result.isFetching || result.isPlaceholderData;
+  const canConfirm = !updating && selected && selected.id === confirmation?.id && selected.status !== 'Active';
+  useEffect(() => { if (result.isError) setConfirmation(null); }, [result.isError]);
   const invalidParticipantRule = selected?.type === 'Transaction' && (!selected.collection || !selected.feeCurrency
     || (selected.collection === 'Send amount' && selected.feeCurrency !== 'Sending currency')
     || (selected.collection === 'Receive amount' && selected.feeCurrency !== 'Receiving currency'));
@@ -112,9 +113,9 @@ export default function FeeConfigurationsPage() {
     setSelectedId('');
   }
 
-  /** Activate once; save an unresolved marker before sending because the service has no write key. */
+  /** Recheck the current selection and save its unresolved marker before non-idempotent activation. */
   async function confirmActivation() {
-    if (!confirmation || busyRef.current || pending) return;
+    if (!confirmation || !canConfirm || busyRef.current || pending) return;
     const marker: PendingActivation = { id: confirmation.id, type: confirmation.type, currency: confirmation.currency };
     busyRef.current = true;
     setBusy(true);
@@ -320,6 +321,9 @@ export default function FeeConfigurationsPage() {
           {invalidParticipantRule && <Alert severity="warning" sx={{ mt: 2 }}>
             This transaction rule does not have a valid participant collection source and currency. Create a valid configuration before activating it.
           </Alert>}
+          {selected.status === 'Active' && !updating && result.isSuccess
+            && (selected.type === 'Deposit' || selected.type === 'Withdrawal')
+            && <FundingPreview key={selected.id} config={selected} />}
           {selected.type === 'Transaction' && <Alert severity="info" sx={{ mt: 2 }}>
             Each participant pays their own fee. The amount shown to each person depends on their fee configuration.
           </Alert>}
@@ -327,7 +331,7 @@ export default function FeeConfigurationsPage() {
       </Card>
     </Box>
 
-    <Dialog open={Boolean(confirmation)} onClose={() => { if (!busy) setConfirmation(null); }} fullWidth maxWidth="sm">
+    <Dialog open={Boolean(confirmation && result.isSuccess)} onClose={() => { if (!busy) setConfirmation(null); }} fullWidth maxWidth="sm">
       <DialogTitle>Activate fee configuration?</DialogTitle>
       <DialogContent>
         <Typography>Activating this {confirmation?.type.toLowerCase()} rule for {confirmation?.currency} can replace the active rule for the same fee type and currency. This affects future fee calculations.</Typography>
@@ -335,7 +339,7 @@ export default function FeeConfigurationsPage() {
       </DialogContent>
       <DialogActions>
         <Button disabled={busy} onClick={() => setConfirmation(null)}>Cancel</Button>
-        <Button variant="contained" disabled={busy} onClick={() => void confirmActivation()}
+        <Button variant="contained" disabled={busy || !canConfirm} onClick={() => void confirmActivation()}
           startIcon={busy ? <CircularProgress color="inherit" size={16} /> : undefined}>{busy ? 'Activating…' : 'Activate'}</Button>
       </DialogActions>
     </Dialog>

@@ -42,9 +42,27 @@ test('only a saved deposit can replay historical precision and it needs a matchi
 test('deposit search and detail preserve amounts and validate identity', async () => {
   globalThis.fetch = async url => new Response(url.includes('?') ? `{"content":[${deposit}],"page":0,"size":20,"totalElements":1}` : deposit);
   assert.equal((await api.listDeposits('PENDING', 0)).content[0].amount, '12345678901234.1234');
-  assert.equal((await api.getDeposit(id)).depositId, id);
+  const historical = await api.getDeposit(id);
+  assert.equal(historical.depositId, id);
+  assert.equal(historical.pricing, undefined);
   await assert.rejects(api.getDeposit('bad'), /valid deposit ID/);
 });
+
+test('gross deposit and net credit preserve explicit zero and only confirm posted credits', async () => {
+  const base = { ...JSON.parse(deposit), amount: '100.0000', status: 'COMPLETED' };
+  const price = { currency: 'CAD', grossAmount: '100', feeAmount: '1.0000', netAmount: '99.0000', posted: true };
+  for (const pricing of [price, { ...price, posted: false }, { ...price, feeAmount: '0', netAmount: '100' }]) {
+    const row = { ...base, status: pricing.posted ? 'COMPLETED' : 'CREDIT_PENDING', pricing };
+    globalThis.fetch = async url => Response.json(url.includes('?') ? { content: [row], page: 0, size: 20, totalElements: 1 } : row);
+    assert.deepEqual((await api.getDeposit(id)).pricing, pricing);
+    assert.deepEqual((await api.listDeposits(row.status, 0)).content[0].pricing, pricing);
+  }
+  for (const change of [{ posted: false }, { netAmount: '99.0001' }, { feeAmount: null }, { currency: 'NGN' }]) {
+    globalThis.fetch = async () => Response.json({ ...base, pricing: { ...price, ...change } });
+    await assert.rejects(api.getDeposit(id), /invalid deposit details.*Reference/);
+  }
+});
+
 test('approval retry uses identical action identity and payload', async () => {
   const calls = [];
   globalThis.fetch = async (url, init) => {calls.push({url, init}); if (calls.length === 1) throw new Error('lost'); return new Response(`{"depositId":"${id}","status":"CREDIT_PENDING"}`);};

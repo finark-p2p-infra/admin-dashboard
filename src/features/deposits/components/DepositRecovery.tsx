@@ -51,7 +51,7 @@ export default function DepositRecovery({ deposit, disabled, onConfirm }: Props)
               <Typography variant="body2">Customer {deposit.userId}</Typography>
             </Box>
             <Alert severity="warning">Wallet will check the original credit. If missing and eligible,
-              it will add {deposit.amount} {deposit.currency} to this customer’s available balance.</Alert>
+              it will add {deposit.pricing?.netAmount ?? deposit.amount} {deposit.currency} to this customer’s available balance.</Alert>
             <TextField label="Reason for recovery" required value={reason} onChange={event => setReason(event.target.value)}
               slotProps={{ htmlInput: { maxLength: 250 } }} helperText="Keep bank details and proof links out of the reason."
               error={Boolean(reason) && !validRecoveryReason(reason)} />

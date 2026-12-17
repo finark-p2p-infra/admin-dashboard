@@ -78,7 +78,7 @@ export default function DepositDetails({ deposit, scale, loading, refreshing, er
             gap: 2, alignItems: 'center', p: { xs: 2, sm: 2.5 }, borderRadius: 2,
             border: '1px solid', borderColor: alpha(theme.palette.primary.main, 0.2), bgcolor: alpha(theme.palette.primary.main, 0.06) })}>
             <Box>
-              <Typography variant="body2" color="text.secondary">Deposit amount</Typography>
+              <Typography variant="body2" color="text.secondary">{deposit.pricing ? 'Gross deposit' : 'Deposit amount'}</Typography>
               <Typography variant="h4" component="p" sx={{ fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' }}>
                 {formatAmount(deposit.amount, scale)} <Typography component="span" variant="body1" color="text.secondary" fontWeight={650}>{deposit.currency}</Typography>
               </Typography>
@@ -87,6 +87,14 @@ export default function DepositDetails({ deposit, scale, loading, refreshing, er
               <Typography fontWeight={700}>{state.title}</Typography>
               {'description' in state && <Typography variant="body2" color="text.secondary">{state.description}</Typography>}
             </Box>}
+            {deposit.pricing ? <>
+              <Box><Typography variant="body2" color="text.secondary">Included deposit fee</Typography>
+                <Typography fontWeight={650}>{formatAmount(deposit.pricing.feeAmount, scale)} {deposit.currency}</Typography></Box>
+              <Box><Typography variant="body2" color="text.secondary">
+                {deposit.pricing.posted ? 'Net Wallet credit · Posted' : 'Net Wallet credit · Unconfirmed'}
+              </Typography>
+                <Typography fontWeight={650}>{formatAmount(deposit.pricing.netAmount, scale)} {deposit.currency}</Typography></Box>
+            </> : <Typography variant="body2" color="text.secondary">Fee breakdown unavailable for this deposit.</Typography>}
           </Box>
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 2.5,
             '& dl': { display: 'grid', gap: 1.25, m: 0 }, '& dt': { color: 'text.secondary', fontSize: '0.8125rem' },
@@ -112,7 +120,7 @@ export default function DepositDetails({ deposit, scale, loading, refreshing, er
           </Box>
           <DepositActions key={deposit.depositId} deposit={deposit} disabled={actionsDisabled} onAction={onAction} />
           {deposit.recovery && <DepositRecovery key={JSON.stringify([deposit.depositId, deposit.userId, deposit.depositReference,
-            deposit.status, deposit.amount, deposit.currency, deposit.recovery])}
+            deposit.status, deposit.amount, deposit.currency, deposit.pricing, deposit.recovery])}
             deposit={deposit} disabled={actionsDisabled} onConfirm={onRecover} />}
         </>}
       </Stack>

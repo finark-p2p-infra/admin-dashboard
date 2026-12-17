@@ -7,6 +7,7 @@ import CreateUserContainer from '../features/users-wallets/pages/CreateUserConta
 import FeeConfigurationsPage from '../features/fees/pages/FeeConfigurationsPage';
 import CreateFeePage from '../features/fees/pages/CreateFeePage';
 import FeeCalculationHistoryPage from '../features/fees/pages/FeeCalculationHistoryPage';
+import FeeRevenuePage from '../features/fees/pages/FeeRevenuePage';
 import OffersPage from '../features/offers/pages/OffersPage';
 import CreateOfferPage from '../features/offers/pages/CreateOfferPage';
 import DiscoverOffersPage from '../features/offers/pages/DiscoverOffersPage';
@@ -36,6 +37,7 @@ export function AppRoutes() {
         <Route path="fees" element={<FeeConfigurationsPage />} />
         <Route path="fees/new" element={<CreateFeePage />} />
         <Route path="fees/history" element={<FeeCalculationHistoryPage />} />
+        <Route path="fees/revenue" element={<FeeRevenuePage />} />
         <Route path="users-wallets" element={<UsersWalletsPage />} />
         <Route path="users-wallets/new" element={<CreateUserContainer />} />
         <Route path="users-wallets/:userId" element={<UserDetailsPage />} />

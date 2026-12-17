@@ -41,6 +41,33 @@ test('detail validates identity and does not invent action eligibility', async (
   await assert.rejects(api.getTransfer(id), /invalid transfer details/);
 });
 
+test('a withdrawal retains the gross debit, fee and net instruction across payout and refund states', async () => {
+  const pricing = { transferType: 'SELF_WITHDRAWAL', currency: 'CAD', payoutMethod: 'INTERAC',
+    grossAmount: '100.00', feeAmount: '1.00', payoutAmount: '99.00' };
+  const base = { ...JSON.parse(item), transferType: pricing.transferType, amount: '100.0000', fee: '1.0000',
+    totalDebitAmount: '100.0000', pricing, refundPending: false, refundEligible: false, refundUnavailableReason: null };
+  const refunded = { ...base, refunded: true, walletRefundReference: 'refund' };
+  for (const row of [
+    { ...base, status: 'PENDING', failureCode: null, failureReason: null },
+    { ...base, status: 'COMPLETED', providerReference: 'paid', failureCode: null, failureReason: null },
+    { ...base, refundPending: true, refundEligible: true }, refunded,
+  ]) {
+    globalThis.fetch = async () => Response.json(row);
+    assert.deepEqual(await api.getTransfer(id), row);
+  }
+  for (const change of [{ pricing: undefined }, { pricing: { ...pricing, payoutAmount: '100' } },
+    { refundPending: true }, { status: 'PENDING' }, { walletDebitReference: null }, { walletRefundReference: 'debit' }]) {
+    globalThis.fetch = async () => Response.json({ ...refunded, ...change });
+    await assert.rejects(api.getTransfer(id), /invalid transfer details.*Reference/);
+  }
+  const ordinary = { ...base, transferType: 'THIRD_PARTY_TRANSFER', fee: '0.0000',
+    pricing: { ...pricing, transferType: 'THIRD_PARTY_TRANSFER', feeAmount: '0', payoutAmount: '100' } };
+  globalThis.fetch = async () => Response.json(ordinary);
+  assert.equal((await api.getTransfer(id)).pricing.feeAmount, '0');
+  globalThis.fetch = async () => Response.json({ ...ordinary, pricing: { ...ordinary.pricing, feeAmount: null } });
+  await assert.rejects(api.getTransfer(id), /invalid transfer details.*Reference/);
+});
+
 test('writes require a reason, never retry automatically, and report uncertain responses', async () => {
   let calls = 0, sent;
   globalThis.fetch = async (url, init) => { calls++; sent = { url, init }; return new Response('{"message":"timeout"}', { status: 503 }); };

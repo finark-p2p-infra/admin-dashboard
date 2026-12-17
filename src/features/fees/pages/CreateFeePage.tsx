@@ -13,11 +13,10 @@ import {
   Alert, Box, Button, Card, Chip, CircularProgress, Divider, FormControl, FormControlLabel, FormLabel,
   MenuItem, Radio, RadioGroup, Stack, Step, StepLabel, Stepper, TextField, Typography,
 } from '@mui/material';
-import { createFeeConfig, FeeApiError, uncertainFeeWrite } from '../api/feesApi';
-import type { NewFeeConfiguration } from '../api/feesApi';
+import { createFeeConfig, feeTypes, FeeApiError, uncertainFeeWrite } from '../api/feesApi';
+import type { FeeType, NewFeeConfiguration } from '../api/feesApi';
 import DateTimeField from '../../../shared/components/DateTimeField';
 
-type FeeType = 'Transaction' | 'Transfer' | 'Withdrawal' | 'FX spread';
 type FeeMethod = 'Percentage' | 'Flat';
 type Collection = 'Send amount' | 'Receive amount' | 'Available wallet balance';
 type CurrencySide = 'Sending currency' | 'Receiving currency';
@@ -227,7 +226,7 @@ export default function CreateFeePage() {
               <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2.5 }}>Choose the fee type, amount and effective period.</Typography>
               <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 2.5 }}>
                 <TextField select label="Fee type" value={values.type} onChange={(event) => updateField('type', event.target.value as FeeType)} fullWidth>
-                  {(['Transaction', 'Transfer', 'Withdrawal', 'FX spread'] as const).map((type) => <MenuItem key={type} value={type}>{type}</MenuItem>)}
+                  {feeTypes.map((type) => <MenuItem key={type} value={type}>{type}</MenuItem>)}
                 </TextField>
                 <TextField select label={values.type === 'Transaction' ? 'Participant’s sending currency' : 'Rule currency'} value={values.currency}
                   error={Boolean(errors.currency)}
@@ -276,7 +275,11 @@ export default function CreateFeePage() {
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>Each participant pays their own separately calculated fee.</Typography>
               </> : <>
                 <Typography component="h2" variant="h6">Fee currency</Typography>
-                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>This rule uses its configured currency.</Typography>
+                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>
+                  {values.type === 'Deposit' ? 'The fee is deducted from the gross deposit before Wallet credit.'
+                    : values.type === 'Withdrawal' ? 'With fee-inclusive pricing, the fee is deducted from the withdrawal before payout.'
+                    : 'This rule uses its configured currency.'}
+                </Typography>
               </>}
               {values.type === 'Transaction' && values.collection === 'Available wallet balance' && <FormControl component="fieldset" sx={{ mt: 2.5 }}>
                 <FormLabel component="legend" sx={{ color: 'text.primary', fontWeight: 700 }}>Fee currency</FormLabel>

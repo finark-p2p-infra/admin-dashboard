@@ -1,5 +1,6 @@
 import { apiRequest, DashboardApiError } from '../../../shared/http/apiErrors';
-import { parseLosslessJson } from '../../fees/api/feesApi';
+import { parseFinancialEvidence, parseLosslessJson } from '../../fees/api/feesApi';
+import { sameStoredAmount, validIncludedAmounts } from '../../../shared/utils/matchAmount';
 
 interface RecoveryView {
   action: 'RECOVER' | 'RESUME' | 'WAIT' | 'NONE';
@@ -7,6 +8,7 @@ interface RecoveryView {
   version: string;
 }
 export interface Deposit {
+  pricing?: { currency: string; grossAmount: string; feeAmount: string; netAmount: string; posted: boolean } | null;
   recovery?: RecoveryView | null;
   depositId: string; userId: string; depositReference: string; externalBankReference: string | null;
   proofFileUrl: string | null; currency: string; amount: string; status: string; createdAt: string;
@@ -30,7 +32,7 @@ const decimal = /^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 function object(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value); }
 /** Share error classification between new deposits and review decisions. The pages supply retry guidance. */
 export async function depositRequest(path: string, init?: RequestInit) {
-  return apiRequest(path, { service: 'Deposit', init, parse: parseLosslessJson, error: DepositApiError, uncertain: '',
+  return apiRequest(path, { service: 'Deposit', init, parse: init ? parseLosslessJson : parseFinancialEvidence, error: DepositApiError, uncertain: '',
     expectedStatus: path === '/api/v1/deposits' ? 201 : 200,
     confirmsRefusal: (body, status) => path.endsWith('/approve') && status === 409 && body.message === 'Confirmed amount does not match deposit amount'
       && !('detail' in body || 'errorCode' in body || 'code' in body),
@@ -44,7 +46,7 @@ function validRecovery(value: unknown): value is RecoveryView {
       || (typeof value.reference === 'string' && uuid.test(value.reference)));
 }
 
-/** Validate a deposit record without rounding its monetary amount. */
+/** Verify included pricing against the original deposit. Only a completed credit can confirm a posting. */
 function validDeposit(value: unknown): value is Deposit {
   return object(value) && (value.recovery == null || validRecovery(value.recovery))
     && typeof value.depositId === 'string' && uuid.test(value.depositId)
@@ -52,14 +54,18 @@ function validDeposit(value: unknown): value is Deposit {
     && (value.externalBankReference === null || typeof value.externalBankReference === 'string')
     && (value.proofFileUrl === null || typeof value.proofFileUrl === 'string')
     && typeof value.currency === 'string' && typeof value.amount === 'string' && decimal.test(value.amount)
+    && (value.pricing == null || (object(value.pricing) && value.pricing.currency === value.currency
+      && sameStoredAmount(value.amount, value.pricing.grossAmount)
+      && validIncludedAmounts(value.pricing.grossAmount, value.pricing.feeAmount, value.pricing.netAmount)
+      && value.pricing.posted === (value.status === 'COMPLETED')))
     && typeof value.status === 'string' && typeof value.createdAt === 'string' && Number.isFinite(Date.parse(value.createdAt));
 }
 /** List a single deposit status with bounded server pagination. */
 export async function listDeposits(status: string, page: number): Promise<DepositPage> {
   if (!Number.isSafeInteger(page) || page < 0) throw new Error('Invalid page.');
   const params = new URLSearchParams({ status, page: String(page), size: '20' });
-  const { body: value } = await depositRequest(`/api/v1/admin/deposits?${params}`);
-  if (!object(value) || !Array.isArray(value.content) || !value.content.every(validDeposit)) throw new Error('Deposit service returned an invalid list.');
+  const { body: value, correlationId } = await depositRequest(`/api/v1/admin/deposits?${params}`);
+  if (!object(value) || !Array.isArray(value.content) || !value.content.every(validDeposit)) throw new Error('Deposit service returned an invalid list. Reference ' + correlationId);
   const numbers = ['page', 'size', 'totalElements'].map(k => Number(value[k]));
   if (!numbers.every(n => Number.isSafeInteger(n) && n >= 0) || numbers[1] < 1) throw new Error('Deposit service returned invalid pagination.');
   return { content: value.content as Deposit[], page: numbers[0], size: numbers[1], totalElements: numbers[2] };
@@ -67,8 +73,8 @@ export async function listDeposits(status: string, page: number): Promise<Deposi
 /** Retrieve the current state even when a deposit leaves its previous queue. */
 export async function getDeposit(id: string): Promise<Deposit> {
   if (!uuid.test(id)) throw new Error('Enter a valid deposit ID.');
-  const { body: value } = await depositRequest(`/api/v1/admin/deposits/${id}`);
-  if (!validDeposit(value) || value.depositId !== id) throw new Error('Deposit service returned invalid deposit details.');
+  const { body: value, correlationId } = await depositRequest(`/api/v1/admin/deposits/${id}`);
+  if (!validDeposit(value) || value.depositId !== id) throw new Error('Deposit service returned invalid deposit details. Reference ' + correlationId);
   return value;
 }
 /** Send a review decision or evidence check and accept only the requested deposit's expected outcomes. */

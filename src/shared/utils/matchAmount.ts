@@ -42,6 +42,12 @@ export function sameStoredAmount(original: string, supplied: unknown): boolean {
   return units !== null && units === decimalUnits(supplied, 4, 15);
 }
 
+/** Check a service-reported funding split exactly. Never derive a missing amount or apply a fee rule. */
+export function validIncludedAmounts(gross: unknown, fee: unknown, net: unknown): boolean {
+  const total = decimalUnits(gross, 4, 15), charge = decimalUnits(fee, 4, 15), receipt = decimalUnits(net, 4, 15);
+  return total !== null && charge !== null && receipt !== null && receipt > 0n && total === charge + receipt;
+}
+
 /** Format only for display. Keep all significant digits of historical amounts and preserve unknown terms verbatim. */
 export function displayAmount(value: string, scale: number | undefined): string {
   const match = /^(\d+)(?:\.(\d+))?$/.exec(value);
