@@ -129,7 +129,7 @@ function NavigationGroup({ label, icon, active, open, compact, onToggle, onNavig
   );
 }
 
-/** Identify the current environment and offer only supported controls in synthetic modes. */
+/** Identify the current environment and expose its supported fee controls. */
 export default function AdminLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -210,7 +210,7 @@ export default function AdminLayout() {
               onToggle={() => toggleGroup('fees')} onNavigate={() => { setOpenGroup('fees'); setMenuOpen(false); }}
               items={[
                 { label: 'Fee Configurations', path: '/fees', selected: pathname === '/fees' },
-                ...(fullAmountLabel ? [] : [{ label: 'Create Fee', path: '/fees/new', selected: pathname === '/fees/new' }]),
+                { label: 'Create Fee', path: '/fees/new', selected: pathname === '/fees/new' },
                 { label: 'Calculation History', path: '/fees/history', selected: pathname === '/fees/history' },
                 { label: 'Revenue', path: '/fees/revenue', selected: pathname === '/fees/revenue' },
               ]}

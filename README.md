@@ -6,38 +6,50 @@ services for local development. Some other screens remain navigation placeholder
 
 ## Getting started
 
-Requirements: Node.js 20.19 or later in the Node 20 line, or Node.js 22 or
-later, and npm. From this directory:
+Use Node.js 20.19 or later in the Node 20 line, or Node.js 22 or later,
+and npm. Install dependencies with `npm install` in this directory.
+
+**Before starting local Compose**, set `ADMIN_USER_ID` to the development
+operator's UUID in `admin-dashboard/.env.local`. The local gateway and Vite
+must use the same UUID. Follow the [workspace setup guide](../docs/operations/full-amount-rehearsal.md)
+for prerequisites and database preparation. Stop any standalone PostgreSQL
+containers that use the same volumes. Create empty volumes only on a fresh
+machine.
+
+From the API workspace root, start the intended services with Docker Compose.
 
 ```sh
-npm install
-npm run dev
+# Local
+docker compose up -d --build --wait
+
+# Performance
+docker compose -f postman-performance-testing/compose.yml up -d --build --wait
 ```
 
-Start the User and Wallet services with their PostgreSQL databases before using
-the Users & Wallets pages. The services' own Compose files can be started with
-`docker compose up --build` from `../user-auth-api` and `../wallet-ledger-api`.
-Wallet's Compose configuration expects the User service on the host at port
-8081. Rebuild the images when the service code changes. The dashboard's local
-proxy defaults to User at `http://127.0.0.1:8081`, Wallet at
-`http://127.0.0.1:8080`, Offer at `http://127.0.0.1:8083`, and Fee Revenue at
-`http://127.0.0.1:8085`. Set `USER_API_URL`, `WALLET_API_URL`, `OFFER_API_URL`,
-and `FEE_API_URL` in the environment or the dashboard's `.env.local` to match
-the services you are running, then restart Vite.
+Start the corresponding dashboard from `admin-dashboard/`. Check the environment
+shown in the header before submitting requests. Each dashboard requires its
+own loopback address and port.
+
+| Command | Dashboard | Service ports | Header |
+| --- | --- | --- | --- |
+| `npm run dev` | `http://127.0.0.1:5173` | 8080–8087 | Full amount · Local |
+| `npm run dev:performance` | `http://127.0.0.1:5174` | 19080–19087 | Full amount · Performance |
 
 The eight local proxy defaults are in `proxy-defaults.json`. For each service,
 a non-empty `*_API_URL` override takes precedence over that file. Vite applies
 environment values before `.env.[mode].local`, `.env.[mode]`, `.env.local`,
-and `.env`, in that order; an empty selected value uses the default. These
-settings apply to the local Vite development and preview proxies and do not
-configure deployed dashboard hosting.
+and `.env`, in that order. An empty value uses the local default. Development
+permits loopback HTTP overrides outside the performance range. The performance
+launcher supplies and validates all eight performance addresses. Restart Vite
+after configuration changes. The full-amount controls and their additional
+proxy routes are disabled for preview and production builds.
 
 ### Dashboard operator
 
-For `npm run dev` and local preview, set `ADMIN_USER_ID` to your development
-operator's UUID in `.env.local` or the shell, then restart Vite. This single
-setting replaces the separate Fee, Offer, Deposit, Transfer and Matching
-settings. Choose the intended operator if your previous values differed.
+For `npm run dev`, check that a shell override does not replace
+`ADMIN_USER_ID` from `.env.local`. Restart the gateway and dashboard after
+changing the operator. This single setting covers Fee, Offer, Deposit,
+Transfer and Matching.
 The proxy uses the UUID only for supported requests to loopback services.
 Each API keeps its own identity headers and permission checks. Customer
 actions still use the selected customer. Keep the dashboard private and use
@@ -49,24 +61,12 @@ and sets `ADMIN_USER_ID` for that process. It leaves `.env.local` unchanged.
 
 ### Full-amount testing
 
-From the API workspace start the matching stack with
-`./integration-tests/fma-env.sh local start` or
-`./integration-tests/fma-env.sh performance start`. Then choose one
-development server from this directory. Both accept only the indicated
-loopback address for API requests. The environment chip identifies the
-active stack.
-
-| Command | Dashboard | Synthetic gateway |
-| --- | --- | --- |
-| `npm run dev:fma-local` | `http://127.0.0.1:5183` | `http://127.0.0.1:19180` |
-| `npm run dev:fma-performance` | `http://127.0.0.1:5184` | `http://127.0.0.1:19280` |
-
-Both modes pin `ADMIN_USER_ID` to the operator accepted by the synthetic
-gateway and ignore service URLs and operator overrides from the shell and env files.
-Use synthetic customers only. Each dashboard uses its own browser storage.
-Keep the original tab for unresolved requests. Stopping Vite with Ctrl+C
-leaves the test stack and its records intact. Use `npm run dev` to return
-to ordinary development.
+Use synthetic customers only. Both standard dashboards support full-amount
+testing and simulated payouts. The examples below use a fresh stack's initial
+pricing. Check **Fees → Fee configurations** for existing rules before testing.
+Keep unresolved requests in their original dashboard tab. Each origin has its
+own browser storage and service data. Stopping Vite with Ctrl+C leaves the
+services and records intact.
 
 1. Create test users with active wallets in both currencies. Create and
    approve a test deposit for each. Enter the gross amount for verification.
@@ -89,23 +89,9 @@ to ordinary development.
    **Refund** when Transfer reports eligibility. The original 100 CAD debit
    includes the 1 CAD fee and is fully refundable for an eligible failure.
 5. Use **Fees → Revenue** to reconcile confirmed movements by currency and
-   category. The gateway permits pricing reads and previews only.
-
-Start Offer and its PostgreSQL database with `docker compose up --build` from
-`../offer-service-api`. Its Compose configuration expects Wallet on host port
-8080; override `WALLET_SERVICE_BASE_URL` when necessary. New offers become
-available for customer-selected exchanges; creating an offer does not start
-automatic matching.
-Viewing or cancelling offers uses the dashboard operator.
-
-Fee Revenue defaults to port 8085, so it can run alongside Wallet. Start it
-with a PostgreSQL datasource and
-the `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and
-`SPRING_DATASOURCE_PASSWORD` appropriate for that database. Rebuild or restart
-Fee Revenue after pulling the participant-history changes. Fee configuration
-reads are available without an admin ID. Creating or activating fee rules
-uses the dashboard operator. The local bridge sets the separate history
-header for calculation reads. These headers are development placeholders.
+   category. Creating or activating fee rules uses the configured dashboard
+   operator. Fee reads and calculation history retain their existing access
+   rules.
 
 ### Currency precision
 
@@ -128,10 +114,9 @@ quote, fees and net amounts.
 
 ### Deposits and transfers
 
-Start Deposit and Transfer with their required databases, Wallet and Fee services.
-Set `DEPOSIT_API_URL` (default `http://127.0.0.1:8082`) and `TRANSFER_API_URL`
-(default `http://127.0.0.1:8087`) to their actual origins, with distinct ports for
-all local services. For admin actions the proxy sends the dashboard operator
+The local stack supplies Deposit at `http://127.0.0.1:8082` and Transfer at
+`http://127.0.0.1:8087`. Use `DEPOSIT_API_URL` and `TRANSFER_API_URL` only for
+custom development ports. For admin actions the proxy sends the dashboard operator
 as `X-User-Id` with the `ADMIN` role to Deposit and as `X-Admin-Id` to Transfer.
 
 Update Wallet, then Deposit, before using **Check credit status**. Older Deposit
@@ -287,8 +272,8 @@ Deposit and withdrawal rules have separate tabs. Choose an active rule to
 preview its included fee and net amount. A preview records a calculation in
 Fee without moving money. The dashboard verifies the version, currency and
 gross amount. An unavailable policy or an older additive withdrawal quote
-cannot confirm an included fee. The full-amount pricing switch remains off
-by default. No rule or switch changes when you open these screens.
+cannot confirm an included fee. The selected service stack controls pricing.
+Opening these screens leaves existing rules and switches unchanged.
 
 Revenue reads `GET /api/v1/admin/wallets/revenue` from Wallet. Locally, use a
 loopback Wallet origin with the private `local` profile and configure the
@@ -413,11 +398,10 @@ user ID, status and creation time, and shows the recorded status history for a
 selected transaction. The API does not currently provide reference or transaction
 ID search, or currency fields in its transaction response.
 
-Set `SETTLEMENT_API_URL` to the Settlement service origin and restart the
-dashboard development server. The default is `http://127.0.0.1:8085`, which
-also matches the default `FEE_API_URL`; assign distinct local ports to these
-services and configure both URLs to match. These internal endpoints and the
-development proxy are for trusted local use, not production authentication.
+The local proxy routes Settlement to `http://127.0.0.1:8086` and Fee to
+`http://127.0.0.1:8085`. If you override `SETTLEMENT_API_URL` or `FEE_API_URL`,
+keep their ports distinct and restart Vite. Use these endpoints only for
+trusted local development.
 
 ### Needs Review
 
@@ -465,15 +449,12 @@ different outcomes. A single offer can show a confirmed return even when the
 original execution remains pending. Submission notices use the same current
 outcome. Older Matching versions retain the original history and notice format.
 
-For private local case review, start Matching with the `local` Spring profile,
-`MATCHING_OPERATIONS_CASES_ENABLED=true`, and a loopback HTTP listener. Set
-`MATCHING_API_URL` to that loopback origin. Vite supplies
+For local case review, Vite supplies
 `ADMIN_USER_ID` as `X-Admin-User-Id` for case reads and
 the allowlisted operator actions. Commands require same-origin, bodyless
 POSTs. Matching checks
 whether the configured operator may recover the case. Hold reasons and case
 history come from Matching's stored records and are available with recovery
-disabled. To add an investigation locally, call
-Matching's `POST /internal/matching/operations/exchange-cases/{matchId}/investigations`
-with `X-Admin-User-Id`. A shared deployment requires a trusted admin gateway
+disabled. The standard gateways do not expose Matching's investigation
+creation route. A shared deployment requires a trusted admin gateway
 to authenticate and authorize case reads and recovery writes.

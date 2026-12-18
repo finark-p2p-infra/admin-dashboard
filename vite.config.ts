@@ -46,9 +46,9 @@ type LocalTargets = Record<'matching' | 'deposit' | 'transfer' | 'offer' | 'wall
  * Attach the test operator only to allowed requests, using each service's existing headers.
  * @param adminId validated server-side operator UUID, absent when configuration is missing or invalid
  * @param local loopback origins, with null for any destination that cannot receive the operator identity
- * @param rehearsalPort dedicated local or performance port, never set during ordinary development
+ * @param dashboardPort browser origin port for the selected local stack, absent for preview
  */
-function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefined, local: LocalTargets, rehearsalPort?: number) {
+function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefined, local: LocalTargets, dashboardPort?: number) {
   middlewares.use((req, res, next) => {
     // The project does not otherwise need Node's ambient type package.
     const request = req as unknown as {
@@ -56,14 +56,15 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
     };
     const path = (request.url || '').split('?')[0];
     if (!path.startsWith('/api/') && !path.startsWith('/internal/')) return next();
+    // Route-specific guards need the original Origin even after the header allowlist strips it.
+    const { host, origin, referer, 'sec-fetch-site': site } = request.headers;
     // Only the proxy may supply an operator or role. Keep the selected customer on customer routes.
     for (const key of ['x-admin-id', 'x-admin-user-id', 'x-admin-user', 'x-user-role', 'x-service-name', 'x-rehearsal-actor']) {
       delete request.headers[key];
     }
     if (path.startsWith('/api/v1/admin/') || path.startsWith('/internal/admin/')) delete request.headers['x-user-id'];
-    if (rehearsalPort) {
-      const { host, origin, referer, 'sec-fetch-site': site } = request.headers;
-      if (host !== '127.0.0.1:' + rehearsalPort || !isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, site)
+    if (dashboardPort) {
+      if (host !== '127.0.0.1:' + dashboardPort || !isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, site)
           || (referer !== undefined && !referer.startsWith('http://' + host + '/'))
           || (request.method !== 'GET' && !isAllowedLocalWriteOrigin(origin, host))) {
         res.statusCode = 403;
@@ -71,14 +72,9 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
         return;
       }
       // Never forward browser credentials, simulated authority, method overrides or service identity.
-      const allowed = ['host', 'origin', 'accept', 'content-type', 'content-length', 'transfer-encoding',
+      const allowed = ['host', 'accept', 'content-type', 'content-length', 'transfer-encoding',
         'x-user-id', 'x-correlation-id', 'idempotency-key'];
       for (const key of Object.keys(request.headers)) if (!allowed.includes(key)) delete request.headers[key];
-      if (path.startsWith('/api/v1/admin/fees/') && request.method !== 'GET') {
-        res.statusCode = 403;
-        res.end('Test pricing is read-only.');
-        return;
-      }
       if (withdrawalPath.test(path) && request.url === path && request.method === 'POST') {
         if (!uuidPattern.test(request.headers['x-user-id'] ?? '')
           || (path === '/api/v1/transfers' && !uuidPattern.test(request.headers['idempotency-key'] ?? ''))
@@ -93,7 +89,7 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
     const report = path === '/api/v1/admin/wallets/revenue' && request.method === 'GET';
     const preview = path === '/api/v1/fees/preview' && request.method === 'POST' && request.url === path;
     if (report || preview) {
-      const { host, origin, 'sec-fetch-site': site, 'x-correlation-id': supplied } = request.headers;
+      const supplied = request.headers['x-correlation-id'];
       const correlationId = supplied && uuidPattern.test(supplied) ? supplied : crypto.randomUUID();
       res.setHeader('X-Correlation-ID', correlationId);
       res.once('finish', () => {
@@ -128,8 +124,7 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
       return next();
     }
     if (offerMatchHistoryPath.test(path) && request.method === 'GET') {
-      const { host, origin, 'sec-fetch-site': fetchSite } = request.headers;
-      if (!isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, fetchSite)) {
+      if (!isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, site)) {
         res.statusCode = 403;
         res.end('Offer match history requires a same-origin loopback request.');
         return;
@@ -152,17 +147,17 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
       request.headers.accept = 'application/json';
       return next();
     }
-    const caseCommand = (caseCommandPath.test(path) || (rehearsalPort && roundingPath.test(path)))
+    const caseCommand = (caseCommandPath.test(path) || (dashboardPort && roundingPath.test(path)))
       && request.url === path && request.method === 'POST';
     if ((caseReadPath.test(path) && request.method === 'GET') || caseCommand) {
-      const { host, origin, 'sec-fetch-site': fetchSite, 'x-correlation-id': suppliedReference } = request.headers;
+      const suppliedReference = request.headers['x-correlation-id'];
       const correlationId = typeof suppliedReference === 'string' && uuidPattern.test(suppliedReference)
         ? suppliedReference : crypto.randomUUID();
       res.setHeader('X-Correlation-Id', correlationId);
       res.once('finish', () => {
         if (res.statusCode >= 400) console.warn('Matching case request failed', { correlationId, path, status: res.statusCode });
       });
-      if (!isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, fetchSite)
+      if (!isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, site)
           || (caseCommand && !isAllowedLocalWriteOrigin(origin, host))) {
         res.statusCode = 403;
         res.end(caseCommand ? 'A case action requires a same-origin loopback write.'
@@ -192,8 +187,7 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
     const startOfferRecovery = path.endsWith('/recoveries');
     const writeOfferRecovery = startOfferRecovery || path.endsWith('/resume');
     if (offerRecoveryPath.test(path) && request.method === (writeOfferRecovery ? 'POST' : 'GET')) {
-      const { host, origin, 'sec-fetch-site': fetchSite, 'idempotency-key': recoveryKey,
-        'x-correlation-id': suppliedReference } = request.headers;
+      const { 'idempotency-key': recoveryKey, 'x-correlation-id': suppliedReference } = request.headers;
       const correlationId = typeof suppliedReference === 'string' && uuidPattern.test(suppliedReference)
         ? suppliedReference : crypto.randomUUID();
       res.setHeader('X-Correlation-Id', correlationId);
@@ -202,7 +196,7 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
           console.warn('Offer recovery request failed', { correlationId, method: request.method, path, status: res.statusCode });
         }
       });
-      if (!isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, fetchSite)
+      if (!isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, site)
           || (writeOfferRecovery && !isAllowedLocalWriteOrigin(origin, host))) {
         res.statusCode = 403;
         res.end('Offer recovery requires a same-origin loopback request.');
@@ -231,7 +225,7 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
     }
     // Recovery alone can issue a new credit. Forward only the verified local identity and JSON framing.
     if (depositRecoveryPath.test(path) && request.method === 'POST' && request.url === path) {
-      const { host, origin, 'sec-fetch-site': site, 'x-correlation-id': supplied } = request.headers;
+      const supplied = request.headers['x-correlation-id'];
       const correlationId = supplied && uuidPattern.test(supplied) ? supplied : crypto.randomUUID();
       res.setHeader('X-Correlation-ID', correlationId);
       res.once('finish', () => {
@@ -297,13 +291,13 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
       const [, , adminService] = route;
       // Require same-origin browser requests for the existing deposit and transfer actions.
       if (request.method === 'POST' && (path === '/api/v1/deposits' || adminService === 'deposit' || adminService === 'transfer')
-          && !isAllowedLocalWriteOrigin(request.headers.origin, request.headers.host)) {
+          && !isAllowedLocalWriteOrigin(origin, host)) {
         res.statusCode = 403;
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ code: 'INVALID_ORIGIN', message: 'This action requires a same-origin local request.' }));
         return;
       }
-      if (request.method === 'PATCH' && path === '/api/v1/users/me' && !isAllowedLocalWriteOrigin(request.headers.origin, request.headers.host)) {
+      if (request.method === 'PATCH' && path === '/api/v1/users/me' && !isAllowedLocalWriteOrigin(origin, host)) {
         res.statusCode = 403; res.end('Same-origin request required'); return;
       }
       if (request.method === 'PATCH' && path === '/api/v1/users/me' && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.headers['x-user-id'] || '')) {
@@ -350,33 +344,51 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
   });
 }
 
-// These routes are a local-development bridge, not an authenticated API gateway.
-// Keep the list narrow: Wallet's other internal endpoints must not be exposed.
 /**
- * Read a single server-side operator for development and preview. Both FMA modes
- * pin their synthetic gateway and operator independently of the developer environment.
+ * Resolve one configured service. Reject remote destinations or a mixed stack before
+ * the development server can send customer data or the operator to another environment.
+ * @param key server-only variable for the service
+ * @param value override from Vite or the performance launcher
+ * @param mode standard dashboard mode, absent during a build or local preview
+ */
+function serviceOrigin(key: keyof typeof proxyDefaults, value: string | undefined, mode?: string): string {
+  const fallback = proxyDefaults[key];
+  const target = value || fallback;
+  if (mode !== 'development' && mode !== 'performance') return target;
+  const origin = loopbackTarget(target);
+  if (!origin) throw new Error(key + ' requires a loopback HTTP origin.');
+  // The performance runner supplies each exact 19080–19087 origin, overriding .env.local.
+  if (mode === 'performance' && origin !== fallback.replace(':808', ':1908')) {
+    throw new Error('Start the performance dashboard with npm run dev:performance. Check ' + key + '.');
+  }
+  const port = Number(origin.split(':').at(-1));
+  if (mode === 'development' && ((port >= 19080 && port <= 19087) || [5173, 5174, 19180, 19280].includes(port))) {
+    throw new Error(key + ' must point to the corresponding development service.');
+  }
+  return origin;
+}
+
+/**
+ * Keep the development proxy and full-amount UI on the same stack. The only
+ * configuration exposed to the client is the environment label.
  */
 export default defineConfig(({ mode, command, isPreview }) => {
-  const rehearsal = mode === 'fma-local' || mode === 'fma-performance';
-  if (rehearsal && (command !== 'serve' || isPreview)) throw new Error('Full-amount modes require the development server.');
-  const rehearsalPort = rehearsal ? (mode === 'fma-local' ? 5183 : 5184) : undefined;
+  const serving = command === 'serve' && !isPreview;
+  // An obsolete performance launch must never fall back to development services.
+  if (serving && mode.startsWith('fma-')) throw new Error('Use npm run dev or npm run dev:performance.');
+  const dashboardPort = serving && mode === 'development' ? 5173 : serving && mode === 'performance' ? 5174 : undefined;
+  const label = mode === 'performance' ? 'Full amount · Performance' : 'Full amount · Local';
   const env = loadEnv(mode, '.', [...Object.keys(proxyDefaults), 'ADMIN_USER_ID']);
-  if (rehearsal) {
-    // The isolated gateway accepts only its fixture operator.
-    for (const key of Object.keys(proxyDefaults)) {
-      env[key] = mode === 'fma-local' ? 'http://127.0.0.1:19180' : 'http://127.0.0.1:19280';
-    }
-    env.ADMIN_USER_ID = '11111111-1111-4111-8111-111111111111';
-  }
   const adminId = uuidPattern.test(env.ADMIN_USER_ID ?? '') ? env.ADMIN_USER_ID : undefined;
-  const user = env.USER_API_URL || proxyDefaults.USER_API_URL;
-  const wallet = env.WALLET_API_URL || proxyDefaults.WALLET_API_URL;
-  const fee = env.FEE_API_URL || proxyDefaults.FEE_API_URL;
-  const offer = env.OFFER_API_URL || proxyDefaults.OFFER_API_URL;
-  const matching = env.MATCHING_API_URL || proxyDefaults.MATCHING_API_URL;
-  const settlement = env.SETTLEMENT_API_URL || proxyDefaults.SETTLEMENT_API_URL;
-  const deposit = env.DEPOSIT_API_URL || proxyDefaults.DEPOSIT_API_URL;
-  const transfer = env.TRANSFER_API_URL || proxyDefaults.TRANSFER_API_URL;
+  const serviceMode = serving ? mode : undefined;
+  const user = serviceOrigin('USER_API_URL', env.USER_API_URL, serviceMode);
+  const wallet = serviceOrigin('WALLET_API_URL', env.WALLET_API_URL, serviceMode);
+  const fee = serviceOrigin('FEE_API_URL', env.FEE_API_URL, serviceMode);
+  const offer = serviceOrigin('OFFER_API_URL', env.OFFER_API_URL, serviceMode);
+  const matching = serviceOrigin('MATCHING_API_URL', env.MATCHING_API_URL, serviceMode);
+  const settlement = serviceOrigin('SETTLEMENT_API_URL', env.SETTLEMENT_API_URL, serviceMode);
+  const deposit = serviceOrigin('DEPOSIT_API_URL', env.DEPOSIT_API_URL, serviceMode);
+  const transfer = serviceOrigin('TRANSFER_API_URL', env.TRANSFER_API_URL, serviceMode);
   const local: LocalTargets = {
     wallet: loopbackTarget(wallet), matching: loopbackTarget(matching), offer: loopbackTarget(offer),
     fee: loopbackTarget(fee), deposit: loopbackTarget(deposit), transfer: loopbackTarget(transfer),
@@ -410,27 +422,25 @@ export default defineConfig(({ mode, command, isPreview }) => {
   if (local.offer && adminId) {
     proxy[offerRecoveryRoute + '(?:\\?.*)?$'] = { target: local.offer, changeOrigin: true };
   }
-  if (rehearsal) {
-    proxy[roundingRoute] = matching;
-    proxy[withdrawalRoute] = transfer;
-    // Strip the validated dashboard Origin before forwarding to the distinct loopback service port.
-    for (const pattern of Object.keys(proxy)) {
-      proxy[pattern] = { target: user, changeOrigin: true,
-        configure(server) {
-          server.on('proxyReq', request => request.removeHeader('origin'));
-        },
-      };
+  const serverProxy = { ...proxy };
+  if (dashboardPort) {
+    if (local.matching && adminId) serverProxy[roundingRoute] = local.matching;
+    if (local.transfer) serverProxy[withdrawalRoute] = local.transfer;
+    // Each gateway validates Host against its own service port.
+    for (const [pattern, target] of Object.entries(serverProxy)) {
+      if (typeof target === 'string') serverProxy[pattern] = { target, changeOrigin: true };
     }
   }
   const localApiRoutes: Plugin = {
     name: 'local-api-routes',
-    configureServer: (server) => restrictApiRoutes(server.middlewares, adminId, local, rehearsalPort),
+    configureServer: (server) => restrictApiRoutes(server.middlewares, adminId, local, dashboardPort),
     configurePreviewServer: (server) => restrictApiRoutes(server.middlewares, adminId, local),
   };
 
   return {
     plugins: [localApiRoutes, react()],
-    server: { host: '127.0.0.1', proxy, ...(rehearsalPort ? { port: rehearsalPort, strictPort: true } : {}) },
+    define: { 'import.meta.env.FULL_AMOUNT_LABEL': JSON.stringify(dashboardPort ? label : '') },
+    server: { host: '127.0.0.1', proxy: serverProxy, ...(dashboardPort ? { port: dashboardPort, strictPort: true } : {}) },
     preview: { host: '127.0.0.1', proxy },
   };
 });

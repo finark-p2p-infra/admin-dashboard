@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +20,7 @@ const routes = [
 ];
 const casePath = '/internal/matching/operations/exchange-cases';
 const envKeys = [...routes.map(([key]) => key), 'ADMIN_USER_ID'];
+const performanceUrls = Object.fromEntries(routes.map(([key, , origin]) => [key, origin.replace(':808', ':1908')]));
 
 /**
  * Load the real Vite config with isolated environment files and process overrides.
@@ -27,8 +28,9 @@ const envKeys = [...routes.map(([key]) => key), 'ADMIN_USER_ID'];
  * @param {Record<string, string>} variables environment variables for this load
  * @param {Record<string, string>} files environment file names and contents
  * @param {(config: any) => void | Promise<void>} check assertions against the loaded config
+ * @param {object} options alternative Vite command or preview flag for production boundary checks
  */
-async function withConfig(mode, variables, files, check) {
+async function withConfig(mode, variables, files, check, options = {}) {
   const previousCwd = process.cwd();
   const dir = mkdtempSync(join(tmpdir(), 'dashboard-proxy-config-'));
   const previous = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
@@ -37,7 +39,7 @@ async function withConfig(mode, variables, files, check) {
     Object.assign(process.env, variables);
     for (const [name, contents] of Object.entries(files)) writeFileSync(join(dir, name), contents);
     process.chdir(dir);
-    const loaded = await loadConfigFromFile({ command: 'serve', mode }, configPath);
+    const loaded = await loadConfigFromFile({ command: 'serve', mode, ...options }, configPath, dir, 'silent');
     assert.ok(loaded, 'Vite config should load');
     await check(loaded.config);
   } finally {
@@ -62,12 +64,18 @@ function target(proxy, path) {
   return entry[1];
 }
 
+/** Read the destination from a preview shorthand or the development proxy's explicit options. */
+function destination(proxy, path) {
+  const entry = target(proxy, path);
+  return entry.target ?? entry;
+}
+
 test('dev and preview use the existing eight service defaults', async () => {
   for (const mode of ['development', 'production']) {
     await withConfig(mode, {}, {}, (config) => {
       for (const server of [config.server, config.preview]) {
         assert.equal(server.host, '127.0.0.1');
-        for (const [, path, expected] of routes) assert.equal(target(server.proxy, path), expected, path);
+        for (const [, path, expected] of routes) assert.equal(destination(server.proxy, path), expected, path);
       }
     });
   }
@@ -78,7 +86,7 @@ test('dev and preview use the configured environment override for every service'
   for (const mode of ['development', 'production']) {
     await withConfig(mode, overrides, {}, (config) => {
       for (const server of [config.server, config.preview]) {
-        for (const [key, path] of routes) assert.equal(target(server.proxy, path), overrides[key], path);
+        for (const [key, path] of routes) assert.equal(destination(server.proxy, path), overrides[key], path);
       }
     });
   }
@@ -92,22 +100,22 @@ test('Vite env precedence and empty override fallback remain unchanged', async (
     '.env.development.local': 'USER_API_URL=http://127.0.0.1:9205\n',
   };
   await withConfig('development', {}, files, (config) => {
-    assert.equal(target(config.server.proxy, '/api/v1/admin/users'), 'http://127.0.0.1:9205');
-    assert.equal(target(config.server.proxy, '/internal/wallets/currencies'), 'http://127.0.0.1:9202');
+    assert.equal(destination(config.server.proxy, '/api/v1/admin/users'), 'http://127.0.0.1:9205');
+    assert.equal(destination(config.server.proxy, '/internal/wallets/currencies'), 'http://127.0.0.1:9202');
   });
   await withConfig('development', { USER_API_URL: 'http://127.0.0.1:9206' }, files, (config) => {
-    assert.equal(target(config.server.proxy, '/api/v1/admin/users'), 'http://127.0.0.1:9206');
+    assert.equal(destination(config.server.proxy, '/api/v1/admin/users'), 'http://127.0.0.1:9206');
   });
   await withConfig('development', { USER_API_URL: '' }, files, (config) => {
-    assert.equal(target(config.server.proxy, '/api/v1/admin/users'), 'http://127.0.0.1:8081');
+    assert.equal(destination(config.server.proxy, '/api/v1/admin/users'), 'http://127.0.0.1:8081');
   });
   await withConfig('development', {}, { ...files, '.env.development.local': 'USER_API_URL=\n' }, (config) => {
-    assert.equal(target(config.server.proxy, '/api/v1/admin/users'), 'http://127.0.0.1:8081');
+    assert.equal(destination(config.server.proxy, '/api/v1/admin/users'), 'http://127.0.0.1:8081');
   });
 });
 
 /** Run a Vite guard with browser identity headers and return the forwarded headers or refusal status. */
-function checkRoute(config, hook, method, url, overrides = {}) {
+function checkRoute(config, hook, method, url, overrides = {}, remoteAddress = '127.0.0.1') {
   const plugin = config.plugins.flat().find(item => item?.name === 'local-api-routes');
   let guard;
   plugin[hook]({ middlewares: { use(fn) { guard = fn; } } });
@@ -115,12 +123,12 @@ function checkRoute(config, hook, method, url, overrides = {}) {
     'x-admin-user-id': 'untrusted', 'x-service-name': 'untrusted', authorization: 'untrusted', cookie: 'untrusted', ...overrides };
   const response = Object.assign(new EventEmitter(), { setHeader() {}, end() {} });
   let forwarded;
-  guard({ method, url, headers, socket: { remoteAddress: '127.0.0.1' } }, response, () => { forwarded = headers; });
+  guard({ method, url, headers, socket: { remoteAddress } }, response, () => { forwarded = headers; });
   return forwarded ?? response.statusCode;
 }
 
-/** Check the proxy's forwarded identities for the selected operator and dashboard port. FMA blocks fee writes. */
-function checkIdentities(config, hook, admin, port, feeWrites = true) {
+/** Check the proxy's forwarded identities including the fee administration headers. */
+function checkIdentities(config, hook, admin, port) {
   const customer = 'b0000000-0000-4000-8000-000000000003';
   const supplied = { 'x-user-id': customer, 'x-user-role': 'CUSTOMER', 'x-admin-id': customer,
     'x-admin-user-id': customer, 'x-admin-user': 'false' };
@@ -135,13 +143,17 @@ function checkIdentities(config, hook, admin, port, feeWrites = true) {
     ['GET', '/api/v1/admin/fees/calculations', { 'x-admin-user': 'true' }],
     ['POST', '/api/v1/deposits', { 'x-user-id': customer }],
     ['POST', '/api/v1/exchanges', { 'x-user-id': customer }],
+    ['POST', '/api/v1/admin/fees/configs', { 'x-admin-user-id': admin }],
+    ['PATCH', '/api/v1/admin/fees/configs/' + customer + '/activate', { 'x-admin-user-id': admin }],
   ];
-  if (feeWrites) requests.push(['POST', '/api/v1/admin/fees/configs', { 'x-admin-user-id': admin }]);
   for (const [method, path, expected] of requests) {
-    const headers = checkRoute(config, hook, method, path, { host, origin: 'http://' + host, ...supplied });
+    const headers = checkRoute(config, hook, method, path, { host, origin: 'http://' + host, referer: 'http://' + host + '/', ...supplied });
     assert.equal(typeof headers, 'object', path);
     const identity = Object.entries(headers).filter(([key]) => Object.hasOwn(supplied, key));
     assert.deepEqual(Object.fromEntries(identity), expected, path);
+    if (hook === 'configureServer') {
+      for (const key of ['origin', 'referer', 'authorization', 'cookie', 'x-service-name']) assert.equal(headers[key], undefined, path);
+    }
   }
   assert.equal(JSON.stringify(config.define ?? {}).includes(admin), false);
 }
@@ -154,7 +166,7 @@ test('one local admin UUID covers all services and a performance process overrid
     checkIdentities(config, 'configureServer', local, 5173);
     checkIdentities(config, 'configurePreviewServer', local, 5173);
   });
-  await withConfig('performance', { ADMIN_USER_ID: performance }, files, config => {
+  await withConfig('performance', { ...performanceUrls, ADMIN_USER_ID: performance }, files, config => {
     checkIdentities(config, 'configureServer', performance, 5174);
   });
 });
@@ -180,7 +192,7 @@ test('the shared admin UUID cannot be forwarded to non-loopback services', async
   const remote = 'https://remote.example';
   const env = { ADMIN_USER_ID: 'a0000000-0000-4000-8000-000000000001',
     DEPOSIT_API_URL: remote, TRANSFER_API_URL: remote, OFFER_API_URL: remote, FEE_API_URL: remote };
-  await withConfig('development', env, {}, config => {
+  await withConfig('production', env, {}, config => {
     for (const hook of ['configureServer', 'configurePreviewServer']) {
       const check = checkRoute.bind(null, config, hook);
       for (const route of ['deposits', 'transfers', 'offers']) {
@@ -215,7 +227,7 @@ test('revenue and preview forward only their intended methods to loopback servic
   });
   for (const env of [{}, { ADMIN_USER_ID: 'invalid' },
     { ADMIN_USER_ID: admin, WALLET_API_URL: 'https://remote.example', FEE_API_URL: 'https://remote.example' }]) {
-    await withConfig('development', env, {}, config => {
+    await withConfig(env.FEE_API_URL ? 'production' : 'development', env, {}, config => {
       assert.equal(checkRoute(config, 'configureServer', 'GET', report), 503);
       if (env.FEE_API_URL) assert.equal(checkRoute(config, 'configureServer', 'POST', preview), 503);
     });
@@ -236,7 +248,7 @@ test('offer match history uses only the loopback Matching origin for both dev an
     }
   });
   for (const MATCHING_API_URL of ['https://service.example', `${origin}/unexpected-path`]) {
-    await withConfig('development', { MATCHING_API_URL }, {}, (config) => {
+    await withConfig('production', { MATCHING_API_URL }, {}, (config) => {
       for (const server of [config.server, config.preview]) {
         assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(route)), false);
       }
@@ -254,7 +266,7 @@ test('case read proxy requires a configured admin UUID and a loopback Matching o
     { ADMIN_USER_ID: adminId, MATCHING_API_URL: 'https://service.example' },
     { ADMIN_USER_ID: adminId, MATCHING_API_URL: 'http://127.0.0.1:8084/unexpected-path' },
   ]) {
-    await withConfig('development', variables, {}, (config) => {
+    await withConfig(variables.MATCHING_API_URL ? 'production' : 'development', variables, {}, (config) => {
       for (const server of [config.server, config.preview]) {
         assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(casePath)), false);
         assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(recover)), false);
@@ -288,7 +300,7 @@ test('Offer recovery proxy requires a configured operator UUID and a loopback Of
     { ADMIN_USER_ID: operator, OFFER_API_URL: 'https://service.example' },
     { ADMIN_USER_ID: operator, OFFER_API_URL: 'http://127.0.0.1:8083/unexpected-path' },
   ]) {
-    await withConfig('development', variables, {}, (config) => {
+    await withConfig(variables.OFFER_API_URL ? 'production' : 'development', variables, {}, (config) => {
       for (const server of [config.server, config.preview]) {
         assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(`${offer}/inactive-funds`)), false);
       }
@@ -309,7 +321,7 @@ test('Offer recovery proxy requires a configured operator UUID and a loopback Of
 
 test('deposit recovery exposes only the exact local Deposit route in dev and preview', async () => {
   const path = '/api/v1/admin/deposits/a0000000-0000-4000-8000-000000000001/wallet-credit/recover';
-  const origin = 'http://127.0.0.1:19082';
+  const origin = 'http://127.0.0.1:49082';
   await withConfig('development', { DEPOSIT_API_URL: origin }, {}, config => {
     for (const server of [config.server, config.preview]) {
       assert.deepEqual(target(server.proxy, path), { target: origin, changeOrigin: true });
@@ -318,47 +330,104 @@ test('deposit recovery exposes only the exact local Deposit route in dev and pre
       }
     }
   });
-  await withConfig('development', { DEPOSIT_API_URL: 'https://remote.example' }, {}, config => {
+  await withConfig('production', { DEPOSIT_API_URL: 'https://remote.example' }, {}, config => {
     for (const server of [config.server, config.preview]) {
       assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(path)), false);
     }
   });
 });
 
-test('full-amount modes pin one gateway, refuse cross-origin writes and prevent simulated authority injection', async () => {
-  const user = 'a0000000-0000-4000-8000-000000000001';
-  const charge = '/internal/matching/operations/exchanges/' + user + '/rounding/';
+test('development and performance route protected writes to their own Transfer, Matching and Fee ports', async () => {
+  const operator = 'a0000000-0000-4000-8000-000000000001';
+  const customer = 'b0000000-0000-4000-8000-000000000003';
+  const charge = '/internal/matching/operations/exchanges/' + customer + '/rounding/';
   const create = '/api/v1/transfers';
-  for (const [mode, port, gateway] of [['fma-local', 5183, 19180], ['fma-performance', 5184, 19280]]) {
-    await withConfig(mode, { ADMIN_USER_ID: user, USER_API_URL: 'https://example.com', WALLET_API_URL: 'http://127.0.0.1:8080' }, {}, config => {
+  const fees = '/api/v1/admin/fees/configs';
+  for (const [mode, port, otherPort, urls, label] of [
+    ['development', 5173, 5174, {}, 'Local'], ['performance', 5174, 5173, performanceUrls, 'Performance'],
+  ]) {
+    await withConfig(mode, { ...urls, ADMIN_USER_ID: operator }, {}, config => {
       const { server } = config;
       assert.equal(server.port, port);
       assert.equal(server.strictPort, true);
-      checkIdentities(config, 'configureServer', '11111111-1111-4111-8111-111111111111', port, false);
-      for (const proxy of Object.values(server.proxy)) assert.equal(proxy.target, 'http://127.0.0.1:' + gateway);
+      assert.equal(server.host, '127.0.0.1');
+      assert.equal(JSON.parse(config.define['import.meta.env.FULL_AMOUNT_LABEL']), 'Full amount · ' + label);
+      for (const [key, path, fallback] of routes) {
+        assert.deepEqual(target(server.proxy, path), { target: urls[key] ?? fallback, changeOrigin: true }, path);
+      }
       const host = '127.0.0.1:' + port;
       const origin = 'http://' + host;
-      const headers = { host, origin, referer: origin + '/', 'x-rehearsal-actor': 'operator', 'x-user-id': user, 'idempotency-key': user };
-      const post = (url, extra) => checkRoute(config, 'configureServer', 'POST', url, { ...headers, ...extra });
-      for (const url of [create, create + '/fee-preview', charge + 'COLLECT', charge + 'RELEASE']) {
-        assert.equal(target(server.proxy, url).target, 'http://127.0.0.1:' + gateway);
-        for (const bad of [{ host: 'localhost:' + port }, { origin: undefined }, { origin: 'https://example.com' },
-          { referer: origin + '1/' }, { 'sec-fetch-site': 'cross-site' }]) assert.equal(post(url, bad), 403);
-        const forwarded = post(url);
-        assert.equal(typeof forwarded, 'object');
-        for (const key of ['x-rehearsal-actor', 'x-service-name', 'authorization', 'cookie', 'referer']) assert.equal(forwarded[key], undefined);
-        if (url.startsWith(charge)) {
-          assert.equal(forwarded['x-admin-user-id'], '11111111-1111-4111-8111-111111111111');
-          assert.equal(forwarded['x-user-id'], undefined);
-          assert.equal(post(url, { 'content-length': '1' }), 400);
-        } else assert.equal(forwarded['x-user-id'], user);
+      const headers = { host, origin, referer: origin + '/fees', 'x-user-id': customer, 'idempotency-key': customer,
+        'x-rehearsal-actor': 'operator', 'x-admin-id': customer, 'x-http-method-override': 'DELETE' };
+      const check = (method, url, extra, remote) => checkRoute(config, 'configureServer', method, url, { ...headers, ...extra }, remote);
+      for (const [method, url, expected] of [
+        ['POST', create, urls.TRANSFER_API_URL ?? 'http://127.0.0.1:8087'],
+        ['POST', create + '/fee-preview', urls.TRANSFER_API_URL ?? 'http://127.0.0.1:8087'],
+        ['POST', charge + 'COLLECT', urls.MATCHING_API_URL ?? 'http://127.0.0.1:8084'],
+        ['POST', charge + 'RELEASE', urls.MATCHING_API_URL ?? 'http://127.0.0.1:8084'],
+        ['POST', fees, urls.FEE_API_URL ?? 'http://127.0.0.1:8085'],
+        ['PATCH', fees + '/' + customer + '/activate', urls.FEE_API_URL ?? 'http://127.0.0.1:8085'],
+      ]) {
+        assert.deepEqual(target(server.proxy, url), { target: expected, changeOrigin: true });
+        for (const bad of [{ host: 'localhost:' + port }, { host: '127.0.0.1:' + otherPort }, { origin: undefined },
+          { origin: 'http://127.0.0.1:' + otherPort }, { referer: origin + '1/' }, { 'sec-fetch-site': 'cross-site' }]) {
+          assert.equal(check(method, url, bad), 403, url);
+        }
+        assert.equal(check(method, url, {}, '192.0.2.1'), 403);
+        const forwarded = check(method, url);
+        for (const key of ['x-rehearsal-actor', 'x-service-name', 'x-admin-id', 'authorization', 'cookie', 'origin', 'referer',
+          'x-http-method-override']) assert.equal(forwarded[key], undefined, url);
+        const withdrawal = url.startsWith(create);
+        assert.equal(forwarded['x-user-id'], withdrawal ? customer : undefined);
+        assert.equal(forwarded['x-admin-user-id'], withdrawal ? undefined : operator);
+        if (url.startsWith(charge)) assert.equal(check(method, url, { 'content-length': '1' }), 400);
+        if (withdrawal || url.startsWith(charge)) {
+          assert.equal(check('GET', url), 404);
+          assert.equal(check(method, url + '?extra=1'), 404);
+          assert.throws(() => target(config.preview.proxy, url));
+        }
       }
-      assert.equal(post(create, { 'idempotency-key': undefined }), 400);
-      assert.equal(post('/api/v1/admin/fees/configs'), 403);
-      for (const action of ['STOP_AND_RELEASE', 'REFUND']) assert.throws(() => target(server.proxy, charge + action));
+      assert.equal(check('POST', create)['idempotency-key'], customer);
+      assert.equal(check('POST', create, { 'idempotency-key': undefined }), 400);
+      assert.equal(check('POST', create, { 'x-user-id': 'invalid' }), 400);
+      assert.equal(check('POST', create + '/fee-preview', { 'content-type': 'text/plain' }), 400);
+      assert.equal(check('POST', charge + 'AUTO_COLLECT'), 404);
+      assert.equal(check('POST', charge + 'REFUND'), 404);
+      assert.equal(check('GET', fees, { origin: 'http://127.0.0.1:' + otherPort }), 403);
     });
   }
-  await withConfig('development', {}, {}, config => {
-    for (const url of [create, charge + 'COLLECT']) assert.throws(() => target(config.server.proxy, url));
-  });
+});
+
+test('standard modes refuse remote, mixed or incomplete service configuration at startup', async () => {
+  for (const [key, , origin] of routes) {
+    for (const invalid of [performanceUrls[key], 'https://example.org']) {
+      await assert.rejects(withConfig('development', { [key]: invalid }, {}, assert.fail), new RegExp(key));
+    }
+    await assert.rejects(withConfig('performance', { ...performanceUrls, [key]: origin }, {}, assert.fail), new RegExp(key));
+  }
+  await assert.rejects(withConfig('performance', {}, {}, assert.fail), /dev:performance/);
+  await assert.rejects(withConfig('development', { USER_API_URL: 'http://localhost:19081' }, {}, assert.fail), /USER_API_URL/);
+});
+
+test('preview and builds keep full-amount routes disabled even with a development mode name', async () => {
+  for (const [mode, options] of [['production', {}], ['development', { command: 'build' }], ['performance', { isPreview: true }]]) {
+    const customer = 'a0000000-0000-4000-8000-000000000001';
+    await withConfig(mode, { ADMIN_USER_ID: customer }, {}, config => {
+      assert.equal(JSON.parse(config.define['import.meta.env.FULL_AMOUNT_LABEL']), '');
+      for (const url of ['/api/v1/transfers', '/api/v1/transfers/fee-preview',
+        '/internal/matching/operations/exchanges/' + customer + '/rounding/COLLECT']) {
+        for (const server of [config.server, config.preview]) assert.throws(() => target(server.proxy, url));
+        for (const hook of ['configureServer', 'configurePreviewServer']) assert.equal(checkRoute(config, hook, 'POST', url), 404);
+      }
+    }, options);
+  }
+});
+
+test('retired dashboard launches cannot silently fall back to development services', async () => {
+  const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.ok(scripts.dev && scripts['dev:performance']);
+  for (const mode of ['fma-local', 'fma-performance']) {
+    assert.equal(scripts['dev:' + mode], undefined);
+    await assert.rejects(withConfig(mode, {}, {}, assert.fail), /npm run dev:performance/);
+  }
 });
