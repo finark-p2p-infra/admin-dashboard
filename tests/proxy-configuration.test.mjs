@@ -70,6 +70,20 @@ function destination(proxy, path) {
   return entry.target ?? entry;
 }
 
+test('the dashboard keeps Wallet reports and owner ledger reads separate from private posting evidence', async () => {
+  const id = 'a0000000-0000-4000-8000-000000000001';
+  await withConfig('development', { ADMIN_USER_ID: id }, {}, ({ server }) => {
+    const ledger = `/internal/wallets/users/${id}/ledger`;
+    for (const path of ['/api/v1/admin/wallets/revenue', ledger]) {
+      assert.equal(destination(server.proxy, path), 'http://127.0.0.1:8080');
+    }
+    for (const path of [`${ledger}/${id}/evidence`, '/internal/wallets/settlements/evidence',
+      `/internal/transactions/${id}/settlement-evidence`]) {
+      assert.equal(Object.keys(server.proxy).some(rule => new RegExp(rule).test(path)), false, path);
+    }
+  });
+});
+
 test('dev and preview use the existing eight service defaults', async () => {
   for (const mode of ['development', 'production']) {
     await withConfig(mode, {}, {}, (config) => {

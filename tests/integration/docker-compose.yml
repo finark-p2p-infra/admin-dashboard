@@ -38,7 +38,6 @@ services:
       SPRING_DATASOURCE_USERNAME: wallet_ledger
       SPRING_DATASOURCE_PASSWORD: test_password
       WALLET_USER_SERVICE_BASE_URL: http://user:8081
-      WALLET_USER_SERVICE_ENABLED: "true"
     depends_on:
       wallet-db:
         condition: service_healthy
