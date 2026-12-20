@@ -170,6 +170,13 @@ refusal ends that deposit. A new attempt requires a new deposit.
 
 Transfers and withdrawals share a list with service-provided refund eligibility.
 Payouts are simulated. A processing status means the payout is still unconfirmed.
+Choose **View details** for the masked recipient, accepted amounts, original payout
+attempt and separate Wallet debit and refund evidence. **View payout history**
+shows stored events in receipt order, even if no attempt exists. Opening or
+refreshing the history never checks the provider. **Check payout status** asks
+Transfer to check an eligible unresolved attempt without submitting it again.
+The local proxy forwards these two bodyless routes with the configured
+`X-Admin-User-Id` placeholder. Authentication remains deferred.
 An operator can refund an eligible failed transfer but cannot resend a payout.
 After a lost refund reply, refresh the transfer. **Resume refund** continues the
 original Wallet operation when Transfer permits it. **Resume withdrawal request**

@@ -315,3 +315,23 @@ test('only the exact same-origin deposit recovery POST reaches Deposit with conf
   assert.equal(guard('POST', '/internal/wallets/deposit-credits/' + id + '/recover', headers).status, 404);
   assert.equal(Object.keys(loaded.config.server.proxy).some(pattern => new RegExp(pattern).test(path)), true);
 });
+
+test('payout history and status use only the configured Transfer operator on precise bodyless routes', () => {
+  const host = '127.0.0.1:5173';
+  const headers = { host, origin: 'http://' + host, 'x-correlation-id': id };
+  for (const [method, suffix] of [['GET', 'history'], ['POST', 'check']]) {
+    const path = `/api/v1/admin/transfers/${id}/payout/${suffix}`;
+    const allowed = guard(method, path, { ...headers, 'x-user-id': id, 'x-admin-id': id, 'x-admin-user-id': id,
+      'x-user-role': 'ADMIN', 'x-service-name': 'spoofed', cookie: 'private', authorization: 'untrusted', 'idempotency-key': 'other' });
+    assert.equal(allowed.next, true);
+    assert.deepEqual(allowed.headers, { host, 'x-correlation-id': id, 'x-admin-user-id': adminId });
+    assert.equal(guard(method === 'GET' ? 'POST' : 'GET', path, { ...headers }).status, 404);
+    for (const extra of ['?extra=1', '/', '/retry']) assert.equal(guard(method, path + extra, { ...headers }).status, 404);
+    for (const framing of [{ 'content-length': '1' }, { 'transfer-encoding': 'chunked' }]) {
+      assert.equal(guard(method, path, { ...headers, ...framing }).status, 400);
+    }
+    assert.equal(guard(method, path, { ...headers, origin: 'https://other.example' }).status, 403);
+    assert.equal(guard(method, path, { ...headers }, '192.0.2.1').status, 403);
+  }
+  assert.equal(guard('POST', `/api/v1/admin/transfers/${id}/payout/check`, { host }).status, 403);
+});

@@ -9,6 +9,8 @@ const depositRecoveryRoute = '^/api/v1/admin/deposits/' + uuidSegment + '/wallet
 const depositRecoveryPath = new RegExp(depositRecoveryRoute);
 const depositPaymentRoute = `^/api/v1/admin/deposits/${uuidSegment}/payment/(?:history|check)$`;
 const depositPaymentPath = new RegExp(depositPaymentRoute);
+const transferPayoutRoute = `^/api/v1/admin/transfers/${uuidSegment}/payout/(?:history|check)$`;
+const transferPayoutPath = new RegExp(transferPayoutRoute);
 const caseRoute = `^/internal/matching/operations/exchange-cases(?:/${uuidSegment})?`;
 const caseReadPath = new RegExp(caseRoute + '$');
 // Only Matching's seven explicit, bodyless operator commands are available through this bridge.
@@ -46,8 +48,8 @@ type LocalTargets = Record<'matching' | 'deposit' | 'transfer' | 'offer' | 'wall
 
 /**
  * Attach the test operator only to allowed requests. Offer and Fee use the same operator header.
- * Deposit enquiries use a distinct admin identity header and accept no payloads. History is read-only.
- * Transfer operations allow list, detail and refund requests only.
+ * Payment and payout history and enquiries accept no payloads. History is read-only.
+ * Existing Transfer list, detail and refund requests retain their original identity header.
  * @param adminId validated server-side operator UUID, absent when configuration is missing or invalid
  * @param local loopback origins, with null for any destination that cannot receive the operator identity
  * @param dashboardPort browser origin port for the selected local stack, absent for preview
@@ -235,16 +237,18 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
       if (startOfferRecovery && typeof recoveryKey === 'string') request.headers['idempotency-key'] = recoveryKey;
       return next();
     }
-    // A payment enquiry may initiate the first credit. History can only read recorded evidence.
-    const paymentRequest = depositPaymentPath.test(path)
+    // Deposit can initiate a first credit. Transfer only checks the original payout. Both histories are inert.
+    const payout = transferPayoutPath.test(path);
+    const evidenceRequest = (depositPaymentPath.test(path) || payout)
       && request.method === (path.endsWith('/history') ? 'GET' : 'POST');
-    if ((paymentRequest || (depositRecoveryPath.test(path) && request.method === 'POST')) && request.url === path) {
+    if ((evidenceRequest || (depositRecoveryPath.test(path) && request.method === 'POST')) && request.url === path) {
+      const service = payout ? 'Transfer' : 'Deposit';
       const supplied = request.headers['x-correlation-id'];
       const correlationId = supplied && uuidPattern.test(supplied) ? supplied : crypto.randomUUID();
       res.setHeader('X-Correlation-ID', correlationId);
       res.once('finish', () => {
-        if (res.statusCode >= 400) console.warn('Deposit operation failed', { correlationId, status: res.statusCode,
-          operation: paymentRequest ? (request.method === 'GET' ? 'history' : 'payment-check') : 'recovery' });
+        if (res.statusCode >= 400) console.warn(service + ' operation failed', { correlationId, status: res.statusCode,
+          operation: !evidenceRequest ? 'recovery' : request.method === 'GET' ? 'history' : payout ? 'payout-check' : 'payment-check' });
       });
       if (!isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, site)
           || (request.method === 'POST' && !isAllowedLocalWriteOrigin(origin, host))) {
@@ -252,12 +256,12 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
         res.end('Local same-origin request required.');
         return;
       }
-      if (!local.deposit || !adminId) {
+      if (!(payout ? local.transfer : local.deposit) || !adminId) {
         res.statusCode = 503;
-        res.end('Deposit operation is unavailable.');
+        res.end(service + ' operation is unavailable.');
         return;
       }
-      if (paymentRequest) {
+      if (evidenceRequest) {
         if (hasBodyFraming(request.headers)) {
           res.statusCode = 400;
           res.setHeader('Connection', 'close');
@@ -269,7 +273,7 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
         }
         request.headers['x-correlation-id'] = correlationId;
         request.headers['x-admin-user-id'] = adminId;
-        request.headers['x-user-role'] = 'ADMIN';
+        if (!payout) request.headers['x-user-role'] = 'ADMIN';
         return next();
       }
       if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -477,6 +481,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
   }
   if (local.deposit) proxy[depositRecoveryRoute] = { target: local.deposit, changeOrigin: true };
   if (local.deposit && adminId) proxy[depositPaymentRoute] = { target: local.deposit, changeOrigin: true };
+  if (local.transfer && adminId) proxy[transferPayoutRoute] = { target: local.transfer, changeOrigin: true };
   if (local.offer && adminId) {
     proxy[offerRecoveryRoute + '(?:\\?.*)?$'] = { target: local.offer, changeOrigin: true };
   }
