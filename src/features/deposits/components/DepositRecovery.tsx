@@ -9,7 +9,7 @@ interface Props {
   onConfirm: (reason: string, confirmed: boolean) => void;
 }
 
-/** Require fresh confirmation for each server-authorized version. A check or refresh never opens this dialog. */
+/** Require fresh confirmation of manual approval or provider evidence before each eligible recovery. */
 export default function DepositRecovery({ deposit, disabled, onConfirm }: Props) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState('');
@@ -35,7 +35,7 @@ export default function DepositRecovery({ deposit, disabled, onConfirm }: Props)
         : 'Check credit status or resume the same recovery when Wallet is available.'}
     </Alert>}
     {recovery.action === 'NONE' && deposit.status === 'CREDIT_PENDING' &&
-      <Alert severity="warning">Conflicting evidence blocks recovery. Investigate the original Wallet credit.</Alert>}
+      <Alert severity="warning">Recovery is unavailable. Investigate the original Wallet credit.</Alert>}
     {recovery.reference && <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
       Recovery reference {recovery.reference}
     </Typography>}
@@ -56,7 +56,9 @@ export default function DepositRecovery({ deposit, disabled, onConfirm }: Props)
               slotProps={{ htmlInput: { maxLength: 250 } }} helperText="Keep bank details and proof links out of the reason."
               error={Boolean(reason) && !validRecoveryReason(reason)} />
             <FormControlLabel control={<Checkbox checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />}
-              label={'I verified the original approval, payment receipt, customer and wallet. The payment has not been reversed.'
+              label={(deposit.paymentSource === 'PROVIDER'
+                ? 'I verified the provider confirmation, customer and wallet. The payment has not been reversed.'
+                : 'I verified the original approval, payment receipt, customer and wallet. The payment has not been reversed.')
                 + (refused ? ' I confirmed that the cause of the refusal was corrected.' : '')} />
           </Stack>
         </DialogContent>

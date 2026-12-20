@@ -1,4 +1,4 @@
-import { apiRequest, DashboardApiError } from '../../../shared/http/apiErrors';
+import { apiRequest, DashboardApiError, isSafeReference } from '../../../shared/http/apiErrors';
 import { parseFinancialEvidence, parseLosslessJson } from '../../fees/api/feesApi';
 import { sameStoredAmount, validIncludedAmounts } from '../../../shared/utils/matchAmount';
 
@@ -7,7 +7,20 @@ interface RecoveryView {
   reference: string | null;
   version: string;
 }
+export type PaymentSource = 'MANUAL' | 'PROVIDER';
+export type PaymentStatus = 'SUCCESS' | 'PENDING' | 'REJECTED' | 'UNKNOWN';
+export interface DepositPayment {
+  paymentId: string; provider: string; providerReference: string | null; status: PaymentStatus;
+  simulated: boolean; confirmedAt: string | null; reviewRequired: boolean; canCheckStatus: boolean;
+  walletCreditReference: string; walletLedgerReference: string | null; createdAt: string; updatedAt: string;
+}
+export interface PaymentEvent {
+  eventId: string; paymentId: string; providerEventId: string | null; type: string; status: PaymentStatus;
+  code: string | null; message: string; providerEventAt: string | null; receivedAt: string;
+  decision: string; correlationId: string;
+}
 export interface Deposit {
+  paymentSource?: PaymentSource; paymentMethod?: 'INTERAC' | 'BANK_TRANSFER'; payment?: DepositPayment | null;
   pricing?: { currency: string; grossAmount: string; feeAmount: string; netAmount: string; posted: boolean } | null;
   recovery?: RecoveryView | null;
   depositId: string; userId: string; depositReference: string; externalBankReference: string | null;
@@ -23,13 +36,15 @@ export class DepositApiError extends DashboardApiError {}
 /** Distinguish a first-request validation rejection from a potentially committed write. */
 export function isDefinitiveFirstRejection(error: unknown, hadEarlierAttempt: boolean): boolean {
   if (hadEarlierAttempt || !(error instanceof DepositApiError) || error.ambiguous || error.status === undefined) return false;
-  const amountMismatch = error.status === 409 && error.confirmedRefusal;
-  return error.status >= 400 && error.status < 500 && (![404, 408, 409, 429].includes(error.status) || amountMismatch);
+  const refused = error.status === 409 && error.confirmedRefusal;
+  return error.status >= 400 && error.status < 500 && (![404, 408, 409, 429].includes(error.status) || refused);
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const decimal = /^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 /** Check an untrusted JSON value before accessing its properties. */
 function object(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+export const providerUnavailable = 'Provider funding is unavailable. No deposit was created.';
+
 /** Share error classification between new deposits and review decisions. The pages supply retry guidance. */
 export async function depositRequest(path: string, init?: RequestInit) {
   return apiRequest(path, { service: 'Deposit', init, parse: init ? parseLosslessJson : parseFinancialEvidence, error: DepositApiError, uncertain: '',
@@ -37,7 +52,8 @@ export async function depositRequest(path: string, init?: RequestInit) {
     confirmsRefusal: (body, status) => status === 409 && !('detail' in body || 'errorCode' in body || 'code' in body)
       && ((path.endsWith('/approve') && body.message === 'Confirmed amount does not match deposit amount')
         || (path === '/api/v1/deposits' && body.status === 409 && body.path === path
-          && body.message === 'Deposit amounts have changed. Preview and confirm the deposit again.')),
+          && (body.message === 'Deposit amounts have changed. Preview and confirm the deposit again.'
+            || body.message === providerUnavailable))),
   });
 }
 /** Keep older deposits viewable, but accept a recovery only with its server-issued version and reference. */
@@ -48,9 +64,50 @@ function validRecovery(value: unknown): value is RecoveryView {
       || (typeof value.reference === 'string' && uuid.test(value.reference)));
 }
 
-/** Verify included pricing against the original deposit. Only a completed credit can confirm a posting. */
+/** Return true only for outcomes recognized by the collection contract. */
+export function isPaymentStatus(status: unknown): status is PaymentStatus {
+  return status === 'PENDING' || status === 'UNKNOWN' || status === 'REJECTED' || status === 'SUCCESS';
+}
+
+/** Collection evidence and the deposit state must agree before reporting a credit or definitive refusal. */
+export function matchesCollection(status: unknown, collection: unknown): boolean {
+  if (!isPaymentStatus(collection)) return false;
+  if (collection === 'REJECTED') return status === 'REJECTED';
+  if (collection === 'SUCCESS') return status === 'VERIFIED' || status === 'CREDIT_PENDING'
+    || status === 'COMPLETED' || status === 'FAILED_REQUIRES_REVIEW';
+  return status === 'PENDING';
+}
+
+/** Check dates before feeding the event timeline and status views. */
+function timestamp(value: unknown): value is string {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value));
+}
+
+/** Keep payment identifiers and sanitized event descriptions bounded and single-line. */
+function displayText(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 512 && Boolean(value.trim()) && !/\p{Cc}/u.test(value);
+}
+
+/** Require provider evidence for provider deposits. A legacy manual response carries no payment record. */
+function validSource(row: Record<string, unknown>): boolean {
+  const payment = row.payment;
+  if (row.paymentMethod !== undefined && row.paymentMethod !== 'INTERAC' && row.paymentMethod !== 'BANK_TRANSFER') return false;
+  if (row.paymentSource === undefined || row.paymentSource === 'MANUAL') return payment == null;
+  return row.paymentSource === 'PROVIDER' && row.paymentMethod !== undefined && object(payment)
+    && typeof payment.paymentId === 'string' && uuid.test(payment.paymentId)
+    && displayText(payment.provider) && (payment.providerReference == null || displayText(payment.providerReference))
+    && payment.simulated === true && matchesCollection(row.status, payment.status)
+    && (payment.status === 'SUCCESS' ? timestamp(payment.confirmedAt) && !!payment.providerReference : payment.confirmedAt == null)
+    && typeof payment.reviewRequired === 'boolean' && typeof payment.canCheckStatus === 'boolean'
+    && payment.walletCreditReference === 'deposit-credit-' + row.depositId
+    && (row.status === 'COMPLETED' ? payment.status === 'SUCCESS' && typeof payment.walletLedgerReference === 'string'
+      && uuid.test(payment.walletLedgerReference) : payment.walletLedgerReference == null)
+    && timestamp(payment.createdAt) && timestamp(payment.updatedAt);
+}
+
+/** Verify payment evidence and included pricing. Only a completed credit can confirm a posting. */
 function validDeposit(value: unknown): value is Deposit {
-  return object(value) && (value.recovery == null || validRecovery(value.recovery))
+  return object(value) && validSource(value) && (value.recovery == null || validRecovery(value.recovery))
     && typeof value.depositId === 'string' && uuid.test(value.depositId)
     && typeof value.userId === 'string' && uuid.test(value.userId) && typeof value.depositReference === 'string'
     && (value.externalBankReference === null || typeof value.externalBankReference === 'string')
@@ -60,7 +117,7 @@ function validDeposit(value: unknown): value is Deposit {
       && sameStoredAmount(value.amount, value.pricing.grossAmount)
       && validIncludedAmounts(value.pricing.grossAmount, value.pricing.feeAmount, value.pricing.netAmount)
       && value.pricing.posted === (value.status === 'COMPLETED')))
-    && typeof value.status === 'string' && typeof value.createdAt === 'string' && Number.isFinite(Date.parse(value.createdAt));
+    && typeof value.status === 'string' && timestamp(value.createdAt);
 }
 /** List a single deposit status with bounded server pagination. */
 export async function listDeposits(status: string, page: number): Promise<DepositPage> {
@@ -78,6 +135,46 @@ export async function getDeposit(id: string): Promise<Deposit> {
   const { body: value, correlationId } = await depositRequest(`/api/v1/admin/deposits/${id}`);
   if (!validDeposit(value) || value.depositId !== id) throw new Error('Deposit service returned invalid deposit details. Reference ' + correlationId);
   return value;
+}
+
+/** Ask the original provider only when Deposit explicitly permits an enquiry on this unresolved record. */
+export function canCheckPayment(deposit: Deposit): boolean {
+  const payment = deposit.payment;
+  return deposit.paymentSource === 'PROVIDER' && deposit.status === 'PENDING' && !!payment?.canCheckStatus
+    && !payment.reviewRequired && (payment.status === 'PENDING' || payment.status === 'UNKNOWN');
+}
+
+/** Send one explicit enquiry. A confirmed payment may trigger its first Wallet credit. */
+export async function checkPayment(deposit: Deposit): Promise<Deposit & { payment: DepositPayment }> {
+  if (!validDeposit(deposit) || !canCheckPayment(deposit)) throw new Error('Refresh this deposit before checking payment.');
+  const path = `/api/v1/admin/deposits/${deposit.depositId}/payment/check`;
+  const { body, correlationId } = await depositRequest(path, { method: 'POST', redirect: 'error' });
+  if (!validDeposit(body) || !body.payment || body.depositId !== deposit.depositId || body.userId !== deposit.userId
+      || body.payment?.paymentId !== deposit.payment?.paymentId || body.payment?.provider !== deposit.payment?.provider
+      || body.currency !== deposit.currency || !sameStoredAmount(body.amount, deposit.amount)) {
+    throw new Error('Unable to confirm the payment result. Reference ' + correlationId);
+  }
+  return { ...body, payment: body.payment };
+}
+
+/** Verify each delivery belongs to the selected payment, preserving duplicate provider event IDs. */
+function validEvent(value: unknown, paymentId: string): value is PaymentEvent {
+  return object(value) && value.paymentId === paymentId && typeof value.eventId === 'string' && uuid.test(value.eventId)
+    && (value.providerEventId == null || displayText(value.providerEventId)) && displayText(value.type)
+    && isPaymentStatus(value.status) && (value.code == null || displayText(value.code)) && displayText(value.message)
+    && (value.providerEventAt == null || timestamp(value.providerEventAt)) && timestamp(value.receivedAt)
+    && displayText(value.decision) && isSafeReference(value.correlationId);
+}
+
+/** Read the chronological admin timeline without contacting the provider or initiating Wallet credit. */
+export async function getPaymentHistory(depositId: string, paymentId: string): Promise<PaymentEvent[]> {
+  if (!uuid.test(depositId) || !uuid.test(paymentId)) throw new Error('Select a valid provider payment.');
+  const { body, correlationId } = await depositRequest(`/api/v1/admin/deposits/${depositId}/payment/history`);
+  if (!Array.isArray(body) || !body.every(event => validEvent(event, paymentId))
+      || new Set(body.map(event => event.eventId)).size !== body.length) {
+    throw new Error('Unable to read payment history. Reference ' + correlationId);
+  }
+  return body;
 }
 /** Send a review decision or evidence check and accept only the requested deposit's expected outcomes. */
 export async function actOnDeposit(command: DepositCommand): Promise<DepositOutcome> {
@@ -117,6 +214,7 @@ export function canCheckCredit(deposit: Deposit): boolean {
 
 /** Disallow writes without current service eligibility, including interrupted or conflicting requests. */
 export function canRecover(deposit: Deposit): boolean {
+  if (deposit.paymentSource === 'PROVIDER' && (deposit.payment?.status !== 'SUCCESS' || deposit.payment.reviewRequired)) return false;
   const action = deposit.recovery?.action;
   return (action === 'RECOVER' && ['CREDIT_PENDING', 'FAILED_REQUIRES_REVIEW'].includes(deposit.status))
     || (action === 'RESUME' && deposit.status === 'CREDIT_PENDING');

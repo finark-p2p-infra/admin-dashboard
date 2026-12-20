@@ -7,6 +7,8 @@ const uuidSegment = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 const uuidPattern = new RegExp(`^${uuidSegment}$`);
 const depositRecoveryRoute = '^/api/v1/admin/deposits/' + uuidSegment + '/wallet-credit/recover$';
 const depositRecoveryPath = new RegExp(depositRecoveryRoute);
+const depositPaymentRoute = `^/api/v1/admin/deposits/${uuidSegment}/payment/(?:history|check)$`;
+const depositPaymentPath = new RegExp(depositPaymentRoute);
 const caseRoute = `^/internal/matching/operations/exchange-cases(?:/${uuidSegment})?`;
 const caseReadPath = new RegExp(caseRoute + '$');
 // Only Matching's seven explicit, bodyless operator commands are available through this bridge.
@@ -44,6 +46,7 @@ type LocalTargets = Record<'matching' | 'deposit' | 'transfer' | 'offer' | 'wall
 
 /**
  * Attach the test operator only to allowed requests. Offer and Fee use the same operator header.
+ * Deposit enquiries use a distinct admin identity header and accept no payloads. History is read-only.
  * Transfer operations allow list, detail and refund requests only.
  * @param adminId validated server-side operator UUID, absent when configuration is missing or invalid
  * @param local loopback origins, with null for any destination that cannot receive the operator identity
@@ -232,23 +235,42 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
       if (startOfferRecovery && typeof recoveryKey === 'string') request.headers['idempotency-key'] = recoveryKey;
       return next();
     }
-    // Recovery alone can issue a new credit. Forward only the verified local identity and JSON framing.
-    if (depositRecoveryPath.test(path) && request.method === 'POST' && request.url === path) {
+    // A payment enquiry may initiate the first credit. History can only read recorded evidence.
+    const paymentRequest = depositPaymentPath.test(path)
+      && request.method === (path.endsWith('/history') ? 'GET' : 'POST');
+    if ((paymentRequest || (depositRecoveryPath.test(path) && request.method === 'POST')) && request.url === path) {
       const supplied = request.headers['x-correlation-id'];
       const correlationId = supplied && uuidPattern.test(supplied) ? supplied : crypto.randomUUID();
       res.setHeader('X-Correlation-ID', correlationId);
       res.once('finish', () => {
-        if (res.statusCode >= 400) console.warn('Deposit recovery failed', { correlationId, status: res.statusCode });
+        if (res.statusCode >= 400) console.warn('Deposit operation failed', { correlationId, status: res.statusCode,
+          operation: paymentRequest ? (request.method === 'GET' ? 'history' : 'payment-check') : 'recovery' });
       });
-      if (!isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, site) || !isAllowedLocalWriteOrigin(origin, host)) {
+      if (!isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, site)
+          || (request.method === 'POST' && !isAllowedLocalWriteOrigin(origin, host))) {
         res.statusCode = 403;
         res.end('Local same-origin request required.');
         return;
       }
       if (!local.deposit || !adminId) {
         res.statusCode = 503;
-        res.end('Deposit recovery is unavailable.');
+        res.end('Deposit operation is unavailable.');
         return;
+      }
+      if (paymentRequest) {
+        if (hasBodyFraming(request.headers)) {
+          res.statusCode = 400;
+          res.setHeader('Connection', 'close');
+          res.end('Payment enquiries require an empty body.');
+          return;
+        }
+        for (const header of Object.keys(request.headers)) {
+          if (header !== 'host') delete request.headers[header];
+        }
+        request.headers['x-correlation-id'] = correlationId;
+        request.headers['x-admin-user-id'] = adminId;
+        request.headers['x-user-role'] = 'ADMIN';
+        return next();
       }
       if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
         res.statusCode = 415;
@@ -454,6 +476,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     }
   }
   if (local.deposit) proxy[depositRecoveryRoute] = { target: local.deposit, changeOrigin: true };
+  if (local.deposit && adminId) proxy[depositPaymentRoute] = { target: local.deposit, changeOrigin: true };
   if (local.offer && adminId) {
     proxy[offerRecoveryRoute + '(?:\\?.*)?$'] = { target: local.offer, changeOrigin: true };
   }

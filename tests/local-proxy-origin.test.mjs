@@ -277,6 +277,25 @@ test('profile update requires local origin and new read endpoints are proxied', 
   }
 });
 
+test('payment history reads and status checks are exact bodyless loopback calls using the configured admin', () => {
+  const host = '127.0.0.1:5173';
+  const headers = { host, origin: 'http://' + host, 'x-correlation-id': id };
+  for (const [method, suffix] of [['GET', 'history'], ['POST', 'check']]) {
+    const path = `/api/v1/admin/deposits/${id}/payment/${suffix}`;
+    const result = guard(method, path, { ...headers, 'x-user-id': id, 'x-admin-user-id': id, 'x-user-role': 'CUSTOMER',
+      'x-service-name': 'spoofed', cookie: 'private', authorization: 'untrusted', 'idempotency-key': 'other' });
+    assert.equal(result.next, true);
+    assert.deepEqual(result.headers, { host, 'x-correlation-id': id, 'x-admin-user-id': adminId, 'x-user-role': 'ADMIN' });
+    assert.equal(guard(method === 'GET' ? 'POST' : 'GET', path, { ...headers }).status, 404);
+    assert.equal(guard(method, path + '?extra=1', { ...headers }).status, 404);
+    assert.equal(guard(method, path, { ...headers, 'content-length': '1' }).status, 400);
+    assert.equal(guard(method, path, { ...headers, origin: 'https://other.example' }).status, 403);
+    assert.equal(guard(method, path, { ...headers }, '192.0.2.1').status, 403);
+    assert.equal(Object.keys(loaded.config.server.proxy).some(pattern => new RegExp(pattern).test(path)), true);
+  }
+  assert.equal(guard('POST', `/api/v1/admin/deposits/${id}/payment/check`, { host }).status, 403);
+});
+
 test('only the exact same-origin deposit recovery POST reaches Deposit with configured identity and safe headers', () => {
   const path = '/api/v1/admin/deposits/' + id + '/wallet-credit/recover';
   const host = '127.0.0.1:5173';

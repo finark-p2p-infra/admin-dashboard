@@ -5,9 +5,10 @@ import ReceiptLongRounded from '@mui/icons-material/ReceiptLongRounded';
 import RefreshRounded from '@mui/icons-material/RefreshRounded';
 import { alpha, Alert, Box, Button, Card, Chip, Divider, Stack, TextField, Typography } from '@mui/material';
 import DepositRecovery from './DepositRecovery';
+import PaymentHistory from './PaymentHistory';
 import { displayAmount, sameStoredAmount } from '../../../shared/utils/matchAmount';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import { canCheckCredit, type Deposit, type DepositAction, type DepositAttempt } from '../api/depositsApi';
+import { canCheckCredit, canCheckPayment, type Deposit, type DepositAction, type DepositAttempt } from '../api/depositsApi';
 
 const states = {
   INITIATED: { label: 'Initiated', color: 'default', title: 'Review has not started', description: 'The deposit is waiting to enter the review queue.' },
@@ -34,6 +35,7 @@ interface DepositDetailsProps {
   actionsDisabled: boolean;
   onRefresh: () => void;
   onAction: SubmitAction;
+  onCheckPayment: () => void;
   onRecover: (reason: string, confirmed: boolean) => void;
 }
 
@@ -44,11 +46,31 @@ function formatAmount(amount: string, scale: number | undefined): string {
   return amountFormat.format(BigInt(parts[1])) + (parts[2] ?? '');
 }
 
-/** Present the selected deposit and reset any open recovery confirmation when its reviewed terms change. */
-export default function DepositDetails({ deposit, scale, loading, refreshing, error, actionFeedback, actionsDisabled, onRefresh, onAction, onRecover }: DepositDetailsProps) {
-  const state = deposit && Object.hasOwn(states, deposit.status)
-    ? states[deposit.status as keyof typeof states]
-    : undefined;
+/** Keep provider collection, deposit decisions and the original Wallet receipt visibly separate. */
+function depositState(deposit: Deposit) {
+  if (deposit.paymentSource === 'PROVIDER') {
+    if (deposit.status === 'PENDING') return { ...states.PENDING, title: 'Collection unresolved',
+      description: 'The wallet has not been credited. Review the provider evidence below.' };
+    if (deposit.status === 'VERIFIED') return { ...states.VERIFIED, title: 'Payment verified',
+      description: 'The wallet credit is not yet confirmed.' };
+    if (deposit.status === 'REJECTED') return { ...states.REJECTED, description: 'Start a new deposit to try again.' };
+  }
+  return Object.hasOwn(states, deposit.status) ? states[deposit.status as keyof typeof states] : undefined;
+}
+
+/** Describe posting independently of the current provider outcome. */
+function creditLabel(status: string): string {
+  if (status === 'COMPLETED') return 'Confirmed';
+  if (status === 'CREDIT_PENDING') return 'Awaiting confirmation';
+  if (status === 'FAILED_REQUIRES_REVIEW') return 'Requires investigation';
+  return 'Not credited';
+}
+
+/** Present payment evidence and reset any open recovery confirmation when the reviewed terms change. */
+export default function DepositDetails({ deposit, scale, loading, refreshing, error, actionFeedback,
+  actionsDisabled, onRefresh, onAction, onCheckPayment, onRecover }: DepositDetailsProps) {
+  const state = deposit && depositState(deposit);
+  const payment = deposit?.payment;
 
   return (
     <Card variant="outlined" component="section" aria-labelledby="deposit-details-heading">
@@ -74,6 +96,9 @@ export default function DepositDetails({ deposit, scale, loading, refreshing, er
         {error && <Alert severity="error">{error}</Alert>}
         {actionFeedback}
         {deposit && <>
+          {payment?.reviewRequired && <Alert severity="warning">
+            Payment evidence requires investigation. Check the payment history before taking further action.
+          </Alert>}
           <Box sx={(theme) => ({ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1fr) minmax(0, 1fr)' },
             gap: 2, alignItems: 'center', p: { xs: 2, sm: 2.5 }, borderRadius: 2,
             border: '1px solid', borderColor: alpha(theme.palette.primary.main, 0.2), bgcolor: alpha(theme.palette.primary.main, 0.06) })}>
@@ -102,6 +127,9 @@ export default function DepositDetails({ deposit, scale, loading, refreshing, er
             <Box>
               <Typography component="h3" variant="subtitle2" sx={{ mb: 1 }}>Record details</Typography>
               <Box component="dl">
+                <Box><Box component="dt">Payment source</Box><Box component="dd">{payment ? 'Provider · Simulated' : 'Manual'}</Box></Box>
+                <Box><Box component="dt">Payment method</Box><Box component="dd">{deposit.paymentMethod?.replaceAll('_', ' ') ?? 'Unavailable'}</Box></Box>
+                <Box><Box component="dt">Wallet credit</Box><Box component="dd">{creditLabel(deposit.status)}</Box></Box>
                 <Box><Box component="dt">Created</Box><Box component="dd">{dateFormat.format(new Date(deposit.createdAt))}</Box></Box>
                 <Box><Box component="dt">Deposit ID</Box><Box component="dd">{deposit.depositId}</Box></Box>
                 <Box><Box component="dt">User ID</Box><Box component="dd">{deposit.userId}</Box></Box>
@@ -112,15 +140,36 @@ export default function DepositDetails({ deposit, scale, loading, refreshing, er
             </Box>
             <Box>
               <Typography component="h3" variant="subtitle2" sx={{ mb: 1 }}>Payment evidence</Typography>
-              <Box component="dl">
+              {payment ? <Box component="dl">
+                <Box><Box component="dt">Provider</Box><Box component="dd">{payment.provider}</Box></Box>
+                <Box><Box component="dt">Collection status</Box><Box component="dd">{payment.status}</Box></Box>
+                <Box><Box component="dt">Provider reference</Box><Box component="dd">{payment.providerReference ?? 'Unavailable'}</Box></Box>
+                {payment.confirmedAt && <Box><Box component="dt">Collection confirmed</Box>
+                  <Box component="dd">{dateFormat.format(new Date(payment.confirmedAt))}</Box></Box>}
+                <Box><Box component="dt">Payment ID</Box><Box component="dd">{payment.paymentId}</Box></Box>
+                <Box><Box component="dt">Wallet credit reference</Box><Box component="dd">{payment.walletCreditReference}</Box></Box>
+                {payment.walletLedgerReference && <Box><Box component="dt">Wallet ledger entry</Box>
+                  <Box component="dd">{payment.walletLedgerReference}</Box></Box>}
+              </Box> : <Box component="dl">
                 <Box><Box component="dt">Bank reference</Box><Box component="dd">{deposit.externalBankReference || 'Not provided'}</Box></Box>
                 <Box><Box component="dt">Proof file reference</Box><Box component="dd">{deposit.proofFileUrl || 'Not provided'}</Box></Box>
-              </Box>
+              </Box>}
             </Box>
           </Box>
+          {payment && <Stack spacing={1}>
+            {canCheckPayment(deposit) && <Typography variant="body2" color="text.secondary">
+              Checking with the original provider can credit the wallet if the collection is confirmed.
+            </Typography>}
+            <Stack direction="row" flexWrap="wrap" gap={1}>
+              {canCheckPayment(deposit) && <Button variant="contained" disabled={actionsDisabled}
+                onClick={onCheckPayment}>Check payment status</Button>}
+              <PaymentHistory key={payment.paymentId} depositId={deposit.depositId}
+                paymentId={payment.paymentId} reference={deposit.depositReference} />
+            </Stack>
+          </Stack>}
           <DepositActions key={deposit.depositId} deposit={deposit} disabled={actionsDisabled} onAction={onAction} />
           {deposit.recovery && <DepositRecovery key={JSON.stringify([deposit.depositId, deposit.userId, deposit.depositReference,
-            deposit.status, deposit.amount, deposit.currency, deposit.pricing, deposit.recovery])}
+            deposit.status, deposit.amount, deposit.currency, deposit.pricing, payment, deposit.recovery])}
             deposit={deposit} disabled={actionsDisabled} onConfirm={onRecover} />}
         </>}
       </Stack>
@@ -128,7 +177,7 @@ export default function DepositDetails({ deposit, scale, loading, refreshing, er
   );
 }
 
-/** Show review actions for unapproved deposits and a separate evidence check for pending credits or declined recoveries. */
+/** Restrict approval and rejection to manual funding. Wallet checks can apply to either source. */
 function DepositActions({ deposit, disabled, onAction }: { deposit: Deposit; disabled: boolean; onAction: SubmitAction }) {
   const [amount, setAmount] = useState<string | undefined>(undefined);
   const [note, setNote] = useState('');
@@ -153,7 +202,7 @@ function DepositActions({ deposit, disabled, onAction }: { deposit: Deposit; dis
   if (canCheckCredit(deposit)) {
     return <Box><Button variant="contained" disabled={disabled} onClick={() => onAction('check-credit', {})}>Check credit status</Button></Box>;
   }
-  if (!canApprove) return null;
+  if (deposit.paymentSource === 'PROVIDER' || !canApprove) return null;
 
   return (
     <Box component="section" aria-label="Review actions">
