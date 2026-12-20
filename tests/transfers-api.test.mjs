@@ -122,3 +122,93 @@ test('unexpected refund receipts and route failures require manual reconciliatio
     assert.equal(calls, 1);
   }
 });
+
+const attemptId = '00000000-0000-4000-8000-000000000002';
+const pricing = { currency: 'CAD', transferType: 'THIRD_PARTY_TRANSFER', payoutMethod: 'INTERAC',
+  grossAmount: '100.0000', feeAmount: '2.0000', payoutAmount: '98.0000' };
+const payout = { provider: 'SIMULATED', attemptId, status: 'UNKNOWN', canCheckStatus: true, reviewRequired: false,
+  payoutAmount: pricing.payoutAmount, feeLedgerEntryId: '00000000-0000-4000-8000-000000000003', feeReversalEntryId: null };
+const operation = { ...JSON.parse(item), status: 'PROCESSING', transferType: pricing.transferType,
+  amount: pricing.grossAmount, fee: pricing.feeAmount, totalDebitAmount: pricing.grossAmount, pricing,
+  refundEligible: false, refundPending: false, failureCode: null, failureReason: null, maskedRecipient: 'J***', payout };
+const event = { eventId: id, attemptId, transferId: id, providerReference: null, providerEventId: 'opaque-1',
+  type: 'SUBMISSION_RESULT', status: 'UNKNOWN', code: 'TIMEOUT', message: 'Outcome unknown.', source: 'PROVIDER',
+  providerEventAt: null, recordedAt: '2026-12-20T12:00:03Z', decision: 'UNKNOWN', correlationId: 'trace-1' };
+
+test('only an explicit check resolves the existing attempt, even without a prior provider reference', async () => {
+  const calls = [];
+  const completed = { ...operation, status: 'COMPLETED', providerReference: 'SIM-PAY-1',
+    payout: { ...payout, status: 'SUCCESS', canCheckStatus: false } };
+  globalThis.fetch = async (path, init) => {
+    calls.push([path, init.method ?? 'GET', init.body]);
+    return Response.json(calls.length === 1 ? operation : completed);
+  };
+  const read = await api.getTransfer(id);
+  assert.deepEqual(read, operation);
+  assert.deepEqual(await api.checkPayout(read), completed);
+  await assert.rejects(api.checkPayout(completed), /Refresh/);
+  await assert.rejects(api.checkPayout({ ...operation, payout: { ...payout, reviewRequired: true } }), /Refresh/);
+  assert.deepEqual(calls, [
+    [`/api/v1/admin/transfers/${id}`, 'GET', undefined],
+    [`/api/v1/admin/transfers/${id}/payout/check`, 'POST', undefined],
+  ]);
+});
+
+test('lost or mismatched check replies never redirect, resend or trigger a refund', async () => {
+  for (const reply of [null, { userId: attemptId }, { providerReference: 'unrelated' },
+    { payout: { ...payout, provider: 'B' } }, { payout: { ...payout, attemptId: id } },
+    { payout: { ...payout, payoutAmount: '97.9999' } }, { transferType: 'SELF_WITHDRAWAL' }]) {
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls++;
+      if (reply === null) throw new Error('sensitive diagnostics');
+      return Response.json({ ...operation, providerReference: 'original', ...reply });
+    };
+    await assert.rejects(api.checkPayout({ ...operation, providerReference: 'original' }), error =>
+      /Refresh the transfer.*Reference/.test(error.message) && !error.message.includes('sensitive'));
+    assert.equal(calls, 1);
+  }
+});
+
+test('payout history is read only, keeps receipt order and distinguishes deliveries of one delayed provider event', async () => {
+  const history = [
+    { ...event, eventId: payout.feeLedgerEntryId, attemptId: null, type: 'DEBIT_CONFIRMED', source: 'WALLET' },
+    event, { ...event, eventId: attemptId, providerEventAt: '2026-12-19T23:00:01Z', decision: 'DUPLICATE' },
+  ];
+  let calls = 0;
+  globalThis.fetch = async (path, init) => {
+    calls++;
+    assert.equal(path, `/api/v1/admin/transfers/${id}/payout/history`);
+    assert.equal(init.method ?? 'GET', 'GET');
+    assert.equal(init.body, undefined);
+    return Response.json(history);
+  };
+  assert.deepEqual(await api.getPayoutHistory(id), history);
+  await assert.rejects(api.getPayoutHistory('../other'), /valid transfer ID/);
+  assert.equal(calls, 1);
+  for (const body of [[event, event], [{ ...event, transferId: attemptId }], [{ ...event, message: 'line\nbreak' }],
+    [{ ...event, recordedAt: 'invalid' }], [{ ...event, correlationId: 'Bearer private' }], {}]) {
+    globalThis.fetch = async () => Response.json(body);
+    await assert.rejects(api.getPayoutHistory(id), /read payout history.*Reference/);
+  }
+});
+
+test('no attempt, rejected with a reference, pending refund and reversal stay distinct', async () => {
+  const absent = { ...operation, status: 'PENDING', walletDebitReference: null,
+    payout: { ...payout, attemptId: null, status: 'NOT_ATTEMPTED', feeLedgerEntryId: null, canCheckStatus: false } };
+  const rejected = { ...operation, status: 'FAILED', refundEligible: true, providerReference: 'SIM-PAY-1',
+    payout: { ...payout, status: 'REJECTED', canCheckStatus: false } };
+  for (const row of [absent, rejected, { ...rejected, refundPending: true }, {
+    ...rejected, refunded: true, refundEligible: false, walletRefundReference: 'refund',
+    payout: { ...rejected.payout, feeReversalEntryId: id },
+  }]) {
+    globalThis.fetch = async () => Response.json(row);
+    assert.deepEqual(await api.getTransfer(id), row);
+    await assert.rejects(api.checkPayout(row), /Refresh/);
+  }
+  for (const row of [{ ...operation, refundEligible: true }, { ...operation, maskedRecipient: 'private name' },
+    { ...rejected, payout: { ...rejected.payout, reviewRequired: true } }, { ...absent, payout }]) {
+    globalThis.fetch = async () => Response.json(row);
+    await assert.rejects(api.getTransfer(id), /invalid transfer details/);
+  }
+});

@@ -510,3 +510,22 @@ test('retired dashboard launches cannot silently fall back to development servic
     await assert.rejects(withConfig(mode, {}, {}, assert.fail), /npm run dev:performance/);
   }
 });
+
+test('payout reads and checks require a configured operator and local Transfer target in dev and preview', async () => {
+  const id = 'a0000000-0000-4000-8000-000000000001';
+  const origin = 'http://127.0.0.1:49082';
+  const paths = ['history', 'check'].map(action => `/api/v1/admin/transfers/${id}/payout/${action}`);
+  await withConfig('development', { TRANSFER_API_URL: origin, ADMIN_USER_ID: id }, {}, config => {
+    for (const server of [config.server, config.preview]) {
+      for (const path of paths) assert.deepEqual(target(server.proxy, path), { target: origin, changeOrigin: true });
+    }
+  });
+  for (const env of [{ TRANSFER_API_URL: origin, ADMIN_USER_ID: '' },
+    { TRANSFER_API_URL: 'https://remote.example', ADMIN_USER_ID: id }]) {
+    await withConfig('production', env, {}, config => {
+      for (const server of [config.server, config.preview]) {
+        for (const path of paths) assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(path)), false);
+      }
+    });
+  }
+});
