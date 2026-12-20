@@ -382,6 +382,22 @@ test('Offer recovery proxy requires a configured operator UUID and a loopback Of
   });
 });
 
+test('payment reads and checks use the exact loopback Deposit target in dev and preview', async () => {
+  const id = 'a0000000-0000-4000-8000-000000000001';
+  const origin = 'http://127.0.0.1:49082';
+  const paths = ['history', 'check'].map(action => `/api/v1/admin/deposits/${id}/payment/${action}`);
+  await withConfig('development', { DEPOSIT_API_URL: origin, ADMIN_USER_ID: id }, {}, config => {
+    for (const server of [config.server, config.preview]) {
+      for (const path of paths) assert.deepEqual(target(server.proxy, path), { target: origin, changeOrigin: true });
+    }
+  });
+  await withConfig('production', { DEPOSIT_API_URL: 'https://remote.example', ADMIN_USER_ID: id }, {}, config => {
+    for (const server of [config.server, config.preview]) {
+      for (const path of paths) assert.equal(Object.keys(server.proxy).some(pattern => new RegExp(pattern).test(path)), false);
+    }
+  });
+});
+
 test('deposit recovery exposes only the exact local Deposit route in dev and preview', async () => {
   const path = '/api/v1/admin/deposits/a0000000-0000-4000-8000-000000000001/wallet-credit/recover';
   const origin = 'http://127.0.0.1:49082';

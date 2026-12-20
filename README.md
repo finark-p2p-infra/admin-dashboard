@@ -126,6 +126,9 @@ The local stack supplies Deposit at `http://127.0.0.1:8082` and Transfer at
 `http://127.0.0.1:8087`. Use `DEPOSIT_API_URL` and `TRANSFER_API_URL` only for
 custom development ports. For admin actions the proxy sends the dashboard operator
 as `X-User-Id` with the `ADMIN` role to Deposit and as `X-Admin-Id` to Transfer.
+Deposit payment history and status enquiries use `X-Admin-User-Id` with the same
+role. These are local identity placeholders. The proxy accepts only bodyless
+history GET and status check POST requests for those two operator routes.
 
 Update Wallet, then Deposit, before using **Check credit status**. Older Deposit
 versions send another Wallet credit command on the same admin route. With D19A,
@@ -152,11 +155,18 @@ An uncertain approval or rejection retains its original request identity in brow
 storage. Check the deposit status before resubmitting. Acknowledge an updated
 status to clear the local request. Clearing browser storage loses that record.
 
-Under **Deposits → Create Deposit**, choose an active user and wallet and create
-a pending test deposit. The review link opens that record for approval and
-wallet credit. Creating a deposit does not verify a bank payment. The creation
-request is saved in the current browser session for same-key recovery if its
-response is lost; clearing session storage removes that local recovery record.
+Under **Deposits → Create Deposit**, select a payment source, active user and
+wallet. **Manual** is the default and requires review before credit. **Provider**
+requests an automatic simulated collection in an isolated setup. Enable simulation
+in Deposit first. The dashboard cannot choose the provider or dictate its outcome.
+The browser session retains the original source, amount, pricing and key if the
+response is lost. Use **Retry same request** to recover the original result.
+
+For provider deposits, **View payment history** reads saved events in delivery
+order. **Check payment status** can discover a confirmed collection and initiate
+the first Wallet credit. If the collection succeeded but the credit is pending,
+use **Check credit status** to verify the original receipt. A definitive provider
+refusal ends that deposit. A new attempt requires a new deposit.
 
 Transfers and withdrawals share a list with service-provided refund eligibility.
 Payouts are simulated. A processing status means the payout is still unconfirmed.

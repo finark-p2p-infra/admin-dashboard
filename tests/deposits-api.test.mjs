@@ -8,6 +8,101 @@ const original = globalThis.fetch;
 afterEach(() => {globalThis.fetch = original;});
 const id = '00000000-0000-4000-8000-000000000001';
 const deposit = `{"depositId":"${id}","userId":"${id}","depositReference":"D1","externalBankReference":null,"proofFileUrl":null,"currency":"CAD","amount":12345678901234.1234,"status":"PENDING","createdAt":"2026-01-01T00:00:00Z"}`;
+const paymentId = '00000000-0000-4000-8000-000000000012';
+const timestamp = '2026-01-01T00:00:00Z';
+const payment = {
+  paymentId, provider: 'SIMULATED', providerReference: null, status: 'UNKNOWN', simulated: true,
+  confirmedAt: null, reviewRequired: false, canCheckStatus: true, walletCreditReference: 'deposit-credit-' + id,
+  walletLedgerReference: null, createdAt: timestamp, updatedAt: timestamp,
+};
+const providerDeposit = { ...JSON.parse(deposit), amount: '100.00', paymentSource: 'PROVIDER', paymentMethod: 'INTERAC', payment };
+
+test('provider creation preserves source and original price across replay without selecting a provider or outcome', async () => {
+  const calls = [];
+  const confirmedPricing = { currency: 'CAD', grossAmount: '100.00', feeAmount: '1.00', netAmount: '99.00' };
+  const draft = { userId: id, key: 'same-key', currency: 'CAD', amount: '100.00', confirmedPricing, paymentSource: 'PROVIDER',
+    provider: 'other', outcome: 'SUCCESS', externalBankReference: 'private', proofFileUrl: 'private' };
+  const created = { depositId: id, depositReference: 'D1', paymentSource: 'PROVIDER', status: 'CREDIT_PENDING',
+    simulated: true, paymentStatus: 'SUCCESS', currency: 'CAD', amount: '100.00', pricing: { ...confirmedPricing, posted: false } };
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    if (calls.length === 1) throw new Error('Lost response');
+    return Response.json(created, { status: 201 });
+  };
+  await assert.rejects(createApi.createDeposit(draft, { CAD: 2 }));
+  assert.equal((await createApi.submitSavedDeposit(draft)).paymentStatus, 'SUCCESS');
+  assertSameCommand(...calls);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { currency: 'CAD', amount: '100.00', confirmedPricing, paymentSource: 'PROVIDER' });
+  for (const change of [{ paymentSource: 'MANUAL' }, { simulated: false }, { paymentStatus: 'PAID' }, { paymentStatus: 'PENDING' },
+    { instructions: { account: 'private' } }]) {
+    globalThis.fetch = async () => Response.json({ ...created, ...change }, { status: 201 });
+    await assert.rejects(createApi.submitSavedDeposit(draft), /incomplete/);
+  }
+  assert.equal(createApi.validDepositPrice({ ...draft, paymentSource: 'UNKNOWN' }), false);
+});
+
+test('disabled provider prevents fallback and allows edits only after a definitive first refusal', async () => {
+  const draft = { userId: id, key: 'same-key', currency: 'CAD', amount: '100', paymentSource: 'PROVIDER' };
+  const refusal = { status: 409, path: '/api/v1/deposits', message: 'Provider funding is unavailable. No deposit was created.' };
+  for (const [body, definitive] of [[refusal, true], [{ ...refusal, status: 400 }, false],
+    [{ ...refusal, errorCode: 'IDEMPOTENCY_CONFLICT' }, false], [{ ...refusal, path: '/wrong' }, false]]) {
+    globalThis.fetch = async () => Response.json(body, { status: 409 });
+    await assert.rejects(createApi.submitSavedDeposit(draft), error =>
+      createApi.canRestartDepositCreation(error, false) === definitive && !createApi.canRestartDepositCreation(error, true));
+  }
+});
+
+test('history GET keeps repeated deliveries distinct and checks payment ownership without issuing a command', async () => {
+  const event = { eventId: id, paymentId, providerEventId: 'evt-1', type: 'NOTIFICATION', status: 'PENDING', code: null,
+    message: 'Pending', providerEventAt: null, receivedAt: timestamp, decision: 'RECORDED', correlationId: id };
+  const duplicate = { ...event, eventId: paymentId, decision: 'DUPLICATE' };
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    requests.push([url, init.method ?? 'GET', init.body]);
+    return Response.json(url.endsWith('/history') ? [event, duplicate] : providerDeposit);
+  };
+  const row = await api.getDeposit(id);
+  assert.equal(row.payment.status, 'UNKNOWN');
+  assert.deepEqual(await api.getPaymentHistory(id, paymentId), [event, duplicate]);
+  assert.deepEqual(requests, [[`/api/v1/admin/deposits/${id}`, 'GET', undefined],
+    [`/api/v1/admin/deposits/${id}/payment/history`, 'GET', undefined]]);
+  for (const invalid of [[event, event], [{ ...event, paymentId: id }], [{ ...event, receivedAt: 'invalid' }],
+    [{ ...event, correlationId: 'private token' }]]) {
+    globalThis.fetch = async () => Response.json(invalid);
+    await assert.rejects(api.getPaymentHistory(id, paymentId), /history.*Reference/);
+  }
+});
+
+test('only an explicit unresolved provider check sends the bodyless POST and recognizes separate credit state', async () => {
+  const requests = [];
+  const confirmed = { ...providerDeposit, status: 'CREDIT_PENDING', recovery: { action: 'RECOVER', reference: null, version: '2' },
+    payment: { ...payment, status: 'SUCCESS', providerReference: 'SIM-COL-1', confirmedAt: timestamp, canCheckStatus: false } };
+  const disputed = { ...confirmed, payment: { ...confirmed.payment, reviewRequired: true } };
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url, init });
+    return Response.json(confirmed);
+  };
+  for (const disabled of [{ ...providerDeposit, paymentSource: 'MANUAL' }, confirmed, disputed,
+    { ...providerDeposit, payment: { ...payment, reviewRequired: true } },
+    { ...providerDeposit, payment: { ...payment, canCheckStatus: false } }]) {
+    await assert.rejects(api.checkPayment(disabled), /Refresh/);
+  }
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await api.checkPayment(providerDeposit), confirmed);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, `/api/v1/admin/deposits/${id}/payment/check`);
+  assert.equal(requests[0].init.method, 'POST');
+  assert.equal(requests[0].init.body, undefined);
+  assert.equal(api.canCheckCredit(confirmed), true);
+  assert.equal(api.canRecover(confirmed), true);
+  assert.equal(api.canRecover(disputed), false);
+  assert.equal(api.canCheckCredit(disputed), true);
+  for (const change of [{ paymentId: id }, { provider: 'OTHER' }, { walletCreditReference: 'other' },
+    { simulated: false }, { confirmedAt: null }]) {
+    globalThis.fetch = async () => Response.json({ ...confirmed, payment: { ...confirmed.payment, ...change } });
+    await assert.rejects(api.checkPayment(providerDeposit), /Unable to confirm/);
+  }
+});
 
 test('deposit creation preserves the selected user, exact amount and retry key', async () => {
   const calls = [];

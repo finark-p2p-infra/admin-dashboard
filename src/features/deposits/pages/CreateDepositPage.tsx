@@ -6,12 +6,13 @@ import { currencyMetadataQuery, getAvailability, listUsers } from '../../users-w
 import { fullAmountLabel } from '../../../shared/fullAmount';
 import { amountHint, matchAmountUnits } from '../../../shared/utils/matchAmount';
 import type { UserRecord } from '../../users-wallets/types';
+import { providerUnavailable, type PaymentSource } from '../api/depositsApi';
 import { canRestartDepositCreation, createDeposit, previewDeposit, submitSavedDeposit, validDepositPrice,
   type CreateDepositAttempt, type CreatedDeposit } from '../api/createDepositApi';
 
 const storageKey = 'p2p-admin.pending-deposit-create';
 
-/** Restore a request saved before submission, preserving its idempotency key after reload. */
+/** Restore the selected source, approved price and original request key for an uncertain submission. */
 function readPending(): { attempt: CreateDepositAttempt | null; unavailable: boolean } {
   try {
     const raw = sessionStorage.getItem(storageKey);
@@ -24,7 +25,7 @@ function readPending(): { attempt: CreateDepositAttempt | null; unavailable: boo
   } catch { return { attempt: null, unavailable: true }; }
 }
 
-/** Review and confirm a priced deposit, retaining the original amounts and key for uncertain requests. */
+/** Choose the funding source and review exact amounts before sending or resuming a deposit. */
 export default function CreateDepositPage() {
   const [user, setUser] = useState<UserRecord | null>(null);
   const [input, setInput] = useState('');
@@ -32,6 +33,7 @@ export default function CreateDepositPage() {
   const [currency, setCurrency] = useState('');
   const [amount, setAmount] = useState('');
   const [pendingState, setPendingState] = useState(readPending);
+  const [source, setSource] = useState<PaymentSource>(() => pendingState.attempt?.paymentSource ?? 'MANUAL');
   const [review, setReview] = useState<CreateDepositAttempt | null>(null);
   const [result, setResult] = useState<CreatedDeposit | null>(null);
   const [error, setError] = useState('');
@@ -46,7 +48,7 @@ export default function CreateDepositPage() {
   const scale = metadata.data?.minorUnits[currency];
   const unavailable = !metadata.data || metadata.isError || metadata.isFetching;
 
-  /** Keep the original key through uncertainty. A confirmed price refusal requires a fresh preview and key. */
+  /** Keep the original request through uncertainty. Refresh the wallet after a possible provider credit. */
   async function send(attempt: CreateDepositAttempt) {
     if (busyRef.current) return;
     const hadEarlierAttempt = Boolean(pendingState.attempt);
@@ -60,17 +62,23 @@ export default function CreateDepositPage() {
       const created = await (hadEarlierAttempt ? submitSavedDeposit(attempt) : createDeposit(attempt, metadata.data!.minorUnits));
       sessionStorage.removeItem(storageKey); setPendingState({ attempt: null, unavailable: false });
       setResult(created); void client.invalidateQueries({ queryKey: ['admin-deposits'] });
+      if (created.paymentSource === 'PROVIDER') {
+        for (const key of ['deposit-wallets', 'wallet-availability', 'wallet-history']) {
+          void client.invalidateQueries({ queryKey: [key, attempt.userId] });
+        }
+      }
     } catch (err) {
       if (canRestartDepositCreation(err, hadEarlierAttempt)) {
         try { sessionStorage.removeItem(storageKey); setPendingState({ attempt: null, unavailable: false }); }
         catch { setError('Unable to clear the saved request. Restore session storage and retry.'); return; }
-        setError(err.confirmedRefusal ? 'The deposit fee changed. Preview the new amounts before confirming.' : err.message);
+        setError(err.confirmedRefusal && err.guidance !== providerUnavailable
+          ? 'The deposit fee changed. Preview the new amounts before confirming.' : err.message);
       } else setError(`${err instanceof Error ? err.message : 'The request failed.'} Check the deposit status before retrying this request.`);
     }
     finally { setBusy(false); busyRef.current = false; }
   }
 
-  /** Start a new priced review or send standalone instructions. A priced deposit requires a second, explicit confirmation. */
+  /** Bind the source to the reviewed request so a provider payment cannot replace manual funding on replay. */
   async function submit(event: FormEvent) {
     event.preventDefault(); setError('');
     if (!user || unavailable || !supported.some(w => w.currency === currency) || wallets.isFetching || wallets.isError) {
@@ -79,11 +87,12 @@ export default function CreateDepositPage() {
     if (matchAmountUnits(amount.trim(), scale) === null) { setError(amountHint(currency, scale)); return; }
     if (busyRef.current || pendingState.attempt || pendingState.unavailable) return;
     if (review) {
-      if (review.userId === user.id && review.currency === currency && review.amount === amount.trim()) return send(review);
+      if (review.userId === user.id && review.currency === currency && review.amount === amount.trim()
+        && review.paymentSource === source) return send(review);
       setReview(null); setError('Review the selected wallet and amount again.'); return;
     }
-    const draft = { userId: user.id, userLabel: `${user.name} · ${user.email}`, currency, amount: amount.trim() };
-    // Standalone Deposit accepts instructions only. The development stack installs inclusive pricing.
+    const draft = { userId: user.id, userLabel: `${user.name} · ${user.email}`, currency, amount: amount.trim(), paymentSource: source };
+    // The development stack installs inclusive pricing.
     if (!fullAmountLabel) return send({ ...draft, key: crypto.randomUUID() });
     busyRef.current = true; setBusy(true); setResult(null);
     try { setReview(await previewDeposit(draft, metadata.data.minorUnits)); }
@@ -92,16 +101,26 @@ export default function CreateDepositPage() {
   }
 
   return <Box><Typography variant="h4" component="h1">Create test deposit</Typography>
-    <Typography color="text.secondary" sx={{ mt: 1, mb: 3 }}>Create a pending deposit for a user’s wallet.</Typography>
-    <Alert severity="info" sx={{ mb: 3 }}>This creates a test record. It does not connect to a bank or verify a payment. Approve it from the Deposits queue to credit the wallet.</Alert>
+    <Typography color="text.secondary" sx={{ mt: 1, mb: 3 }}>Choose how to fund a user’s test wallet.</Typography>
     {pendingState.unavailable && <Alert severity="error" sx={{ mb: 2 }}>Recovery storage is unavailable or invalid. Resolve the saved request before creating another deposit.</Alert>}
     {pendingState.attempt && <Alert severity="warning" sx={{ mb: 2, overflowWrap: 'anywhere' }}>
-      {error || <>A previous request for {pendingState.attempt.userLabel} may have created a deposit.</>} {pendingState.attempt.amount} {pendingState.attempt.currency} <Button disabled={busy} onClick={() => void send(pendingState.attempt!)}>Retry same request</Button></Alert>}
+      {error || <>A previous request for {pendingState.attempt.userLabel} may have created a deposit.</>} {pendingState.attempt.amount} {pendingState.attempt.currency} · {pendingState.attempt.paymentSource ?? 'MANUAL'} <Button disabled={busy} onClick={() => void send(pendingState.attempt!)}>Retry same request</Button></Alert>}
     {error && !pendingState.attempt && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-    {result && <Alert severity="success" sx={{ mb: 2 }}>Deposit {result.depositReference} was created with status {result.status}. Deposit ID: {result.depositId}.
+    {result && <Alert severity={result.status === 'REJECTED' ? 'warning' : 'success'} sx={{ mb: 2, overflowWrap: 'anywhere' }}>
+      Deposit {result.depositReference} · {result.status.replaceAll('_', ' ')} · {result.depositId}.
+      {result.paymentSource === 'PROVIDER' && <> Simulated collection · {result.paymentStatus}.
+        {result.status === 'REJECTED' && ' Start a new deposit to try again.'}</>}
       {result.pricing && <> Gross {result.pricing.grossAmount} {result.currency} · Fee {result.pricing.feeAmount} {result.currency} · Net {result.pricing.netAmount} {result.currency}.</>}
       <Button component={Link} to={`/deposits?depositId=${encodeURIComponent(result.depositId)}`}>Review deposit</Button></Alert>}
     <Card variant="outlined" sx={{ p: 3, maxWidth: 760 }}><Box component="form" onSubmit={submit}><Stack spacing={2.5}>
+      <TextField select label="Payment source" value={source}
+        disabled={busy || Boolean(review) || Boolean(pendingState.attempt) || pendingState.unavailable}
+        onChange={event => { setSource(event.target.value as PaymentSource); setError(''); setResult(null); }}
+        helperText={source === 'MANUAL' ? 'Verify the payment and approve the deposit in the review queue.'
+          : 'Requires an isolated simulator. A successful collection credits the test wallet automatically.'}>
+        <MenuItem value="MANUAL">Manual</MenuItem>
+        <MenuItem value="PROVIDER">Provider · Simulated</MenuItem>
+      </TextField>
       <Autocomplete options={input.trim() !== search ? [] : users.data?.content ?? []} value={user} inputValue={input} filterOptions={options => options}
         getOptionLabel={option => `${option.name} · ${option.email}`} isOptionEqualToValue={(a,b) => a.id === b.id}
         onInputChange={(_, value, reason) => { setInput(value); if (reason === 'input' && user) { setUser(null); setCurrency(''); } }}
@@ -117,7 +136,7 @@ export default function CreateDepositPage() {
       <TextField label="Amount" value={amount} onChange={e => { setAmount(e.target.value); setError(''); }} disabled={busy || Boolean(review) || Boolean(pendingState.attempt)}
         slotProps={{ htmlInput: { inputMode: 'decimal' } }} helperText={amountHint(currency, scale)} />
       {review?.confirmedPricing && <Alert severity="info" role="status">
-        Gross deposit · {review.confirmedPricing.grossAmount} {currency} · Included fee · {review.confirmedPricing.feeAmount} {currency} · Net Wallet credit · {review.confirmedPricing.netAmount} {currency}
+        {source === 'PROVIDER' ? 'Simulated collection' : 'Manual deposit'} · Gross deposit · {review.confirmedPricing.grossAmount} {currency} · Included fee · {review.confirmedPricing.feeAmount} {currency} · Net Wallet credit · {review.confirmedPricing.netAmount} {currency}
       </Alert>}
       <Button type="submit" variant="contained" disabled={busy || unavailable || !user || !currency || pendingState.unavailable || Boolean(pendingState.attempt)} startIcon={busy ? <CircularProgress size={18} /> : undefined}>{busy ? 'Checking…' : review ? 'Confirm deposit' : fullAmountLabel ? 'Preview deposit' : 'Create deposit'}</Button>
       {review && <Button disabled={busy} onClick={() => { setReview(null); setError(''); }}>Edit deposit</Button>}
