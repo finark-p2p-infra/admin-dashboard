@@ -209,7 +209,7 @@ export default function AdminLayout() {
               key={item.path} label="Fees" icon={item.icon} compact={compact} active={feesActive} open={openGroup === 'fees'}
               onToggle={() => toggleGroup('fees')} onNavigate={() => { setOpenGroup('fees'); setMenuOpen(false); }}
               items={[
-                { label: 'Fee Configurations', path: '/fees', selected: pathname === '/fees' },
+                { label: 'Fee Settings', path: '/fees', selected: pathname === '/fees' },
                 { label: 'Create Fee', path: '/fees/new', selected: pathname === '/fees/new' },
                 { label: 'Calculation History', path: '/fees/history', selected: pathname === '/fees/history' },
                 { label: 'Revenue', path: '/fees/revenue', selected: pathname === '/fees/revenue' },

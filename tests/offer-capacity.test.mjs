@@ -24,7 +24,7 @@ const fullyClaimed = {
   pendingAmount: '10.0000', remainingAmount: '0.0000', availableAmount: '0.0000',
 };
 
-/** Render the selected offer from independent list and aggregate reads without calling the backend. */
+/** Render the unfiltered operator list and an independent capacity snapshot without calling the backend. */
 async function renderOffers(snapshot, failedRefresh = false) {
   const client = new QueryClient({ defaultOptions: { queries: { refetchOnMount: false, retry: false } } });
   const offer = {
@@ -32,7 +32,8 @@ async function renderOffers(snapshot, failedRefresh = false) {
     totalAmount: '10.0000', filledAmount: snapshot.claimedAmount, remainingAmount: snapshot.remainingAmount,
     rate: '1000.00000000', status: snapshot.status, createdAt: '2026-12-12T14:00:00Z', expiresAt: null,
   };
-  client.setQueryData(['offers', 'All', '', 0], { content: [offer], page: 0, totalPages: 1, totalElements: 1 });
+  client.setQueryData(['offers', 'All', '', { excludeCancelled: false, excludeExpired: false }, 0],
+    { content: [offer], page: 0, totalPages: 1, totalElements: 1 });
   const queryKey = ['offer-match-history', offerId, 'capacity', offer.status, 'CAD', offer.filledAmount, offer.remainingAmount];
   client.setQueryData(queryKey, snapshot);
   try {
@@ -45,6 +46,16 @@ async function renderOffers(snapshot, failedRefresh = false) {
       .replace(/<style[^>]*>.*?<\/style>/gs, '').replace(/ class="[^"]+"/g, '');
   } finally { client.clear(); }
 }
+
+test('admin list starts with two independent unchecked exclusions and retains the server total', async () => {
+  const html = await renderOffers(fullyClaimed);
+  assert.match(html, /aria-label="Offer exclusions"/);
+  assert.match(html, />Exclude cancelled</);
+  assert.match(html, />Exclude expired</);
+  assert.equal(html.match(/<input\b[^>]*type="checkbox"/g)?.length, 2);
+  assert.doesNotMatch(html, /<input\b[^>]*checked=/);
+  assert.match(html, />1 found</);
+});
 
 test('fully claimed capacity with no settlements stays unavailable and directs operators to the offer’s cases', async () => {
   const html = await renderOffers(fullyClaimed);

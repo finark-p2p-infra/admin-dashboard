@@ -10,8 +10,9 @@ import {
   Stack, Tab, Tabs, TextField, Typography,
 } from '@mui/material';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import { activateFeeConfig, feeTypes, FeeApiError, listFeeConfigs, uncertainFeeWrite } from '../api/feesApi';
+import { activateFeeConfig, activationRestriction, feeTypes, FeeApiError, isExchangeFee, listFeeConfigs, uncertainFeeWrite } from '../api/feesApi';
 import FundingPreview from '../components/FundingPreview';
+import RoundingChargeSetting from '../components/RoundingChargeSetting';
 import type { FeeConfiguration, FeeStatus, FeeType } from '../api/feesApi';
 
 const ACTIVATION_KEY = 'p2p-admin.pending-fee-activation';
@@ -29,9 +30,9 @@ function readPendingActivation(): PendingActivation | null {
   } catch { return null; }
 }
 
-/** Describe a flat value in the fee currency without inventing the receiving currency. */
+/** Only historical transaction rules can lack a specific receiving currency. */
 function feeAmountCurrency(config: FeeConfiguration) {
-  if (config.type === 'Transfer' || config.type === 'Withdrawal' || config.type === 'Deposit') return config.currency;
+  if (config.type !== 'Transaction') return config.currency;
   if (!config.feeCurrency) return 'fee currency';
   return config.feeCurrency === 'Receiving currency' ? 'receiving currency' : config.currency;
 }
@@ -62,12 +63,12 @@ function DetailRow({ label, value }: { label: string; value: string | number }) 
   </Stack>;
 }
 
-/** Inspect pricing and manage rules when the gateway permits changes. */
+/** Manage versioned prices by role and currency, with independent global rounding and activation recovery. */
 export default function FeeConfigurationsPage() {
   const location = useLocation();
   const navigation = location.state as { createdFeeId?: string; createdFeeType?: FeeType } | null;
   const [pending, setPending] = useState<PendingActivation | null>(readPendingActivation);
-  const [type, setType] = useState<FeeType>(pending?.type ?? navigation?.createdFeeType ?? 'Transaction');
+  const [type, setType] = useState<FeeType>(pending?.type ?? navigation?.createdFeeType ?? 'Offer creator');
   const [currency, setCurrency] = useState(pending?.currency ?? '');
   const [currencyInput, setCurrencyInput] = useState(pending?.currency ?? '');
   const [currencyError, setCurrencyError] = useState('');
@@ -92,11 +93,10 @@ export default function FeeConfigurationsPage() {
   const configs = result.isSuccess && !result.isPlaceholderData ? result.data.content : [];
   const selected = configs.find((config) => config.id === selectedId) ?? configs[0];
   const updating = result.isFetching || result.isPlaceholderData;
-  const canConfirm = !updating && selected && selected.id === confirmation?.id && selected.status !== 'Active';
+  const restriction = selected && activationRestriction(selected);
+  const canConfirm = !updating && !restriction && selected && selected.id === confirmation?.id
+    && selected.version === confirmation.version && selected.status !== 'Active';
   useEffect(() => { if (result.isError) setConfirmation(null); }, [result.isError]);
-  const invalidParticipantRule = selected?.type === 'Transaction' && (!selected.collection || !selected.feeCurrency
-    || (selected.collection === 'Send amount' && selected.feeCurrency !== 'Sending currency')
-    || (selected.collection === 'Receive amount' && selected.feeCurrency !== 'Receiving currency'));
 
   /** Apply only a complete three-letter currency code to the paginated service filter. */
   function applyCurrency(event: FormEvent<HTMLFormElement>) {
@@ -131,13 +131,13 @@ export default function FeeConfigurationsPage() {
       return;
     }
     try {
-      const activated = await activateFeeConfig(marker.id);
+      const activated = await activateFeeConfig(confirmation);
       sessionStorage.removeItem(ACTIVATION_KEY);
       setConfirmation(null);
       setSelectedId(activated.id);
       setStatus('All');
       setPage(0);
-      setSuccess('Fee configuration activated. Other active configurations for this fee type and currency may have been replaced.');
+      setSuccess(`${activated.type} fee v${activated.version} activated for ${activated.currency}. Other fee types and currencies are unchanged.`);
       await queryClient.invalidateQueries({ queryKey: ['fee-configs'] });
     } catch (error) {
       setConfirmation(null);
@@ -202,8 +202,8 @@ export default function FeeConfigurationsPage() {
   return <Box>
     <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} spacing={2} sx={{ mb: 2.5 }}>
       <Box>
-        <Typography variant="h4" component="h1" sx={{ mb: 0.75 }}>Fee configurations</Typography>
-        <Typography color="text.secondary">Review the fee rules used across the platform.</Typography>
+        <Typography variant="h4" component="h1" sx={{ mb: 0.75 }}>Fee Settings</Typography>
+        <Typography color="text.secondary">Manage each fee by currency and review its versions.</Typography>
       </Box>
       <Button component={RouterLink} to="/fees/new" variant="contained" startIcon={<AddRoundedIcon />}
         sx={{ alignSelf: { xs: 'flex-start', sm: 'center' }, whiteSpace: 'nowrap' }}>Create fee</Button>
@@ -230,17 +230,18 @@ export default function FeeConfigurationsPage() {
       </Box>}
     </Alert>}
 
+    <RoundingChargeSetting />
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) minmax(300px, 360px)' }, gap: 2.5, alignItems: 'start' }}>
       <Card variant="outlined" component="section" aria-label="Fee configurations" sx={{ p: { xs: 2, md: 2.5 }, minWidth: 0 }}>
         <Tabs value={type} onChange={(_, value: FeeType) => { setType(value); setPage(0); setSelectedId(''); }}
           variant="scrollable" scrollButtons="auto" aria-label="Fee type" sx={{ borderBottom: 1, borderColor: 'divider', mb: 2.5 }}>
-          {feeTypes.map((feeType) => <Tab key={feeType} value={feeType} label={feeType} />)}
+          {feeTypes.map((feeType) => <Tab key={feeType} value={feeType} label={feeType === 'Transaction' ? 'Transaction history' : feeType} />)}
         </Tabs>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} sx={{ mb: 2.5 }}>
           <Box component="form" onSubmit={applyCurrency} sx={{ display: 'flex', gap: 1, flex: 1 }}>
-            <TextField size="small" label="Currency" value={currencyInput} fullWidth error={Boolean(currencyError)} helperText={currencyError}
+            <TextField size="small" label={isExchangeFee(type) ? 'Receiving currency' : 'Currency'} value={currencyInput} fullWidth error={Boolean(currencyError)} helperText={currencyError}
               onChange={(event) => { setCurrencyInput(event.target.value.toUpperCase()); setCurrencyError(''); }}
-              slotProps={{ htmlInput: { maxLength: 3, 'aria-label': 'Currency code' } }} />
+              slotProps={{ htmlInput: { maxLength: 3 } }} />
             <Button type="submit">Apply</Button>
           </Box>
           <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 150 } }}>
@@ -305,7 +306,7 @@ export default function FeeConfigurationsPage() {
           <Divider />
           <DetailRow label="Configuration ID" value={selected.id} />
           <DetailRow label="Fee type" value={selected.type} /><DetailRow label="Fee value" value={displayValue(selected)} />
-          <DetailRow label="Currency" value={selected.currency} /><DetailRow label="Method" value={selected.method} />
+          <DetailRow label={isExchangeFee(selected.type) ? 'Receiving currency' : 'Currency'} value={selected.currency} /><DetailRow label="Method" value={selected.method} />
           {selected.type === 'Transaction' && <><DetailRow label="Collection source" value={selected.collection ?? 'Not configured'} />
             <DetailRow label="Fee currency" value={selected.feeCurrency ?? 'Not configured'} /></>}
           <DetailRow label="Minimum fee" value={selected.minFee != null ? `${selected.minFee} ${feeAmountCurrency(selected)}` : 'Not set'} />
@@ -316,17 +317,15 @@ export default function FeeConfigurationsPage() {
           <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ py: 1.2 }}>
             <Typography variant="body2" color="text.secondary">Status</Typography><FeeStatusChip status={selected.status} />
           </Stack>
-          {selected.status !== 'Active' && <Button variant="contained" fullWidth sx={{ mt: 2 }}
-            disabled={Boolean(pending) || updating || busy || invalidParticipantRule} onClick={() => setConfirmation(selected)}>Activate configuration</Button>}
-          {invalidParticipantRule && <Alert severity="warning" sx={{ mt: 2 }}>
-            This transaction rule does not have a valid participant collection source and currency. Create a valid configuration before activating it.
-          </Alert>}
+          {selected.status !== 'Active' && selected.type !== 'Transaction' && <Button variant="contained" fullWidth sx={{ mt: 2 }}
+            disabled={Boolean(pending) || updating || busy || !!restriction} onClick={() => setConfirmation(selected)}>Activate configuration</Button>}
+          {restriction && <Alert severity="info" sx={{ mt: 2 }}>{restriction}</Alert>}
           {selected.status === 'Active' && !updating && result.isSuccess
-            && (selected.type === 'Deposit' || selected.type === 'Withdrawal')
+            && (selected.type === 'Deposit' || selected.type === 'Withdrawal' || selected.type === 'Transfer')
             && <FundingPreview key={selected.id} config={selected} />}
-          {selected.type === 'Transaction' && <Alert severity="info" sx={{ mt: 2 }}>
-            Each participant pays their own fee. The amount shown to each person depends on their fee configuration.
-          </Alert>}
+          {isExchangeFee(selected.type) && <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>
+            Applies once per settled match to the {selected.type.toLowerCase()}’s gross receipt in {selected.currency}.
+          </Typography>}
         </> : <Typography variant="body2" color="text.secondary">Select a configuration to see its details.</Typography>}
       </Card>
     </Box>
@@ -334,8 +333,8 @@ export default function FeeConfigurationsPage() {
     <Dialog open={Boolean(confirmation && result.isSuccess)} onClose={() => { if (!busy) setConfirmation(null); }} fullWidth maxWidth="sm">
       <DialogTitle>Activate fee configuration?</DialogTitle>
       <DialogContent>
-        <Typography>Activating this {confirmation?.type.toLowerCase()} rule for {confirmation?.currency} can replace the active rule for the same fee type and currency. This affects future fee calculations.</Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>A future-dated rule cannot replace an existing active rule early. A rule does not apply until its effective time; settlement requires a valid active rule for both participants.</Typography>
+        <Typography>Activating {confirmation?.type.toLowerCase()} fee v{confirmation?.version} at {confirmation && displayValue(confirmation)} for {confirmation?.currency} replaces any active rule for this fee type and currency.</Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>A future-dated rule cannot replace an existing active rule early. Locked prices remain unchanged.</Typography>
       </DialogContent>
       <DialogActions>
         <Button disabled={busy} onClick={() => setConfirmation(null)}>Cancel</Button>

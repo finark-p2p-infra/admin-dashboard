@@ -1,5 +1,5 @@
 import { apiRequest } from '../../../shared/http/apiErrors';
-import { parseFinancialEvidence, parseLosslessJson } from '../../fees/api/feesApi';
+import { parseFinancialEvidence } from '../../fees/api/feesApi';
 import { sameStoredAmount, validIncludedAmounts } from '../../../shared/utils/matchAmount';
 
 export const transferStatuses = ['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED'] as const;
@@ -19,7 +19,6 @@ export interface AdminTransfer {
   providerReference: string | null; failureCode: string | null; failureReason: string | null;
   walletDebitReference: string | null; walletRefundReference: string | null; refunded: boolean;
   createdAt: string; updatedAt: string; transferType: string; payoutMode: string;
-  retryEligible: boolean; retryUnavailableReason: string | null;
   refundEligible: boolean; refundUnavailableReason: string | null; refundPending: boolean;
 }
 export interface TransferPage { content: AdminTransfer[]; page: number; totalPages: number; totalElements: number; first: boolean; last: boolean }
@@ -28,7 +27,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const money = /^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 /** Check an untrusted JSON object before accessing its properties. */
 function object(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value); }
-/** Bind a priced payout and its refund to the recorded debit. Older transfers may use additive fees. */
+/** Check the recorded debit, payout and refund state, including transfers with additive fees. */
 function transfer(value: unknown): value is AdminTransfer {
   if (!object(value) || !isTransferStatus(value.status)) return false;
   return ['transferId', 'userId', 'walletId'].every(key => typeof value[key] === 'string' && uuid.test(value[key] as string))
@@ -42,13 +41,13 @@ function transfer(value: unknown): value is AdminTransfer {
       && sameStoredAmount(value.amount as string, value.pricing.grossAmount)
       && sameStoredAmount(value.fee as string, value.pricing.feeAmount)
       && validIncludedAmounts(value.pricing.grossAmount, value.pricing.feeAmount, value.pricing.payoutAmount)
-      && (value.transferType === 'SELF_WITHDRAWAL' || (value.transferType === 'THIRD_PARTY_TRANSFER' && sameStoredAmount('0', value.fee)))
+      && (value.transferType === 'SELF_WITHDRAWAL' || value.transferType === 'THIRD_PARTY_TRANSFER')
       && (!value.refunded || (value.status === 'FAILED' && typeof value.walletDebitReference === 'string' && !!value.walletDebitReference.trim()
         && typeof value.walletRefundReference === 'string' && !!value.walletRefundReference.trim()
         && value.walletRefundReference !== value.walletDebitReference))))
-    && ['providerReference', 'failureCode', 'failureReason', 'walletDebitReference', 'walletRefundReference', 'retryUnavailableReason', 'refundUnavailableReason']
+    && ['providerReference', 'failureCode', 'failureReason', 'walletDebitReference', 'walletRefundReference', 'refundUnavailableReason']
       .every(key => value[key] === null || typeof value[key] === 'string')
-    && ['refunded', 'refundPending', 'retryEligible', 'refundEligible'].every(key => typeof value[key] === 'boolean')
+    && ['refunded', 'refundPending', 'refundEligible'].every(key => typeof value[key] === 'boolean')
     && ['createdAt', 'updatedAt'].every(key => typeof value[key] === 'string' && Number.isFinite(Date.parse(value[key] as string)));
 }
 /** Load exact transfer values and retain the trace for incomplete receipts. */
@@ -68,22 +67,24 @@ export async function searchTransfers(filters: TransferFilters): Promise<Transfe
       || typeof result.first !== 'boolean' || typeof result.last !== 'boolean') throw new Error('Transfer service returned an invalid page. Reference ' + correlationId);
   return { content: result.content, page: Number(result.number), totalPages: Number(result.totalPages), totalElements: Number(result.totalElements), first: result.first, last: result.last };
 }
-/** Obtain current server-determined action eligibility for one transfer. */
+/** Obtain current server-determined refund eligibility for one transfer. */
 export async function getTransfer(id: string): Promise<AdminTransfer> {
   if (!uuid.test(id)) throw new Error('Enter a valid transfer ID.');
   const { body: result, correlationId } = await request(`/api/v1/admin/transfers/${id}`);
   if (!transfer(result) || result.transferId !== id) throw new Error('Transfer service returned invalid transfer details. Reference ' + correlationId);
   return result;
 }
-/** Send one operator action; callers must refresh status before any repeat action. */
-export async function actOnTransfer(id: string, action: 'retry' | 'refund', reason: string): Promise<void> {
+/**
+ * Start or resume the same refund. Refresh transfer details after an uncertain response.
+ * @param id Transfer whose original Wallet debit is being refunded.
+ * @param reason Operator's explanation for requesting the refund.
+ * @throws If validation fails or Transfer does not confirm the request with HTTP 204.
+ */
+export async function refundTransfer(id: string, reason: string): Promise<void> {
   if (!uuid.test(id) || !reason.trim() || reason.length > 500) throw new Error('Enter a valid transfer ID and reason of up to 500 characters.');
-  const uncertain = 'The outcome may be unknown. Refresh the transfer before taking further action.';
-  const { body, correlationId } = await apiRequest(`/api/v1/admin/transfers/${id}/${action}`, {
-    service: 'Transfer', parse: parseLosslessJson, expectedStatus: action === 'refund' ? 204 : 200, uncertain,
+  await apiRequest(`/api/v1/admin/transfers/${id}/refund`, {
+    service: 'Transfer', expectedStatus: 204,
+    uncertain: 'The refund outcome may be unknown. Refresh the transfer before taking further action.',
     init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: reason.trim() }) },
   });
-  if (action === 'retry' && (!object(body) || body.transferId !== id || !isTransferStatus(body.status))) {
-    throw new Error(uncertain + ' Reference ' + correlationId);
-  }
 }

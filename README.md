@@ -63,14 +63,18 @@ and sets `ADMIN_USER_ID` for that process. It leaves `.env.local` unchanged.
 
 Use synthetic customers only. Both standard dashboards support full-amount
 testing and simulated payouts. The examples below use a fresh stack's initial
-pricing. Check **Fees → Fee configurations** for existing rules before testing.
+pricing. Check **Fees → Fee Settings** for existing rules before testing.
 Keep unresolved requests in their original dashboard tab. Each origin has its
 own browser storage and service data. Stopping Vite with Ctrl+C leaves the
 services and records intact.
 
-1. Create test users with active wallets in both currencies. Create and
-   approve a test deposit for each. Enter the gross amount for verification.
+1. Create test users with active wallets in both currencies. Preview each
+   deposit and confirm its gross amount, included fee and net Wallet credit.
+   An operator verifies the gross amount separately before approval.
    For example, a 100 CAD deposit credits 99 CAD under the initial policy.
+   When creating an offer, review the creator’s debit, fee and net receipt
+   for the largest permitted match. The selected version applies per match.
+   Several partial fills can incur the same flat fee several times.
 2. In **Transactions → Exchanges**, choose a funded customer, enter a budget,
    find offers and select them in execution order. Fix each row's send or
    receive amount, or choose **Use remaining budget** for one row. Editing
@@ -78,16 +82,19 @@ services and records intact.
    total debit, net receipt and unspent amount before confirming.
 3. With enough capacity at 1,054 NGN per CAD and a 20,000 NGN budget,
    the automatic row buys 18.97 CAD and proposes 5.62 NGN in rounding.
-   A manual 18.97 CAD selection leaves 5.62 NGN unspent. With **Use remaining budget**,
-   Matching automatically collects the authorized charge once all offers settle.
+   A manual 18.97 CAD selection leaves 5.62 NGN unspent. With **Use remaining budget**
+   and collection enabled for the quote, Matching collects the authorized
+   charge once all offers settle. With collection off, the customer keeps it.
    **Transactions → Needs Review → Exchange history** shows the confirmed amount.
    Refresh a pending result before using **Reconcile rounding charge**. If the charge
    was waived, use **Release rounding hold** when available.
-4. In **Transfers**, use **Test withdrawal** with a funded wallet. Preview
-   the included fee and confirm the payout. Select **Simulate payout
-   decline** before preview to exercise a definitive failure. Only use
-   **Refund** when Transfer reports eligibility. The original 100 CAD debit
-   includes the 1 CAD fee and is fully refundable for an eligible failure.
+4. In **Transfers**, open **Test transfer or withdrawal** with a funded wallet.
+   Choose **Self-withdrawal** or **Third-party transfer**. Preview the total
+   debit, included fee and payout. Both destinations are synthetic. For a
+   100 CAD transfer with a 2 CAD fee, the recipient gets 98 CAD. Select
+   **Simulate payout decline** before preview to exercise a definitive
+   failure. Use **Refund** when Transfer reports eligibility. An approved
+   refund restores the original 100 CAD, including the fee.
 5. Use **Fees → Revenue** to reconcile confirmed movements by currency and
    category. Creating or activating fee rules uses the configured dashboard
    operator. Fee reads and calculation history retain their existing access
@@ -106,11 +113,12 @@ correction. The dashboard sends the entered decimal string. A historical hold
 of `0.0001` stays visible. Transfer review shows the payout principal for retry
 and the recorded total debit for refund.
 
-Offer previews use eight decimal places for rates. Transaction fee percentages
-allow six places. Flat participant fees and limits must fit every active
-receiving currency for the selected sending currency. New transaction drafts
-default to deduction from the receipt. Matching and Fee supply the actual
-quote, fees and net amounts.
+Offer previews use eight decimal places for rates. Fee values allow 13 whole
+digits and six fractional digits. Flat fees, monetary limits and preview
+amounts must also fit the selected currency's precision. Rates above 100%
+are valid. For example, a 120% fee capped at CAD 10 leaves CAD 90 on CAD 100.
+Fee rejects the same calculation on CAD 10 because the net must be positive.
+Zero pricing cannot have a positive minimum.
 
 ### Deposits and transfers
 
@@ -150,14 +158,18 @@ wallet credit. Creating a deposit does not verify a bank payment. The creation
 request is saved in the current browser session for same-key recovery if its
 response is lost; clearing session storage removes that local recovery record.
 
-Transfers and withdrawals share a list with service-provided retry and refund
-eligibility. Payout adapters currently simulate transfers and do not send money to
-a bank. Refunds with an uncertain Wallet response remain pending and can be
-resumed with their original Wallet identity; payout retry remains blocked. Before
-upgrading, reconcile any unresolved refunds from older Transfer versions because
+Transfers and withdrawals share a list with service-provided refund eligibility.
+Payouts are simulated. A processing status means the payout is still unconfirmed.
+An operator can refund an eligible failed transfer but cannot resend a payout.
+After a lost refund reply, refresh the transfer. **Resume refund** continues the
+original Wallet operation when Transfer permits it. **Resume withdrawal request**
+and **Resume transfer request** repeat the original instruction with its
+saved price, recipient and key. A confirmed price change before acceptance
+requires a fresh preview. An uncertain result keeps the saved request.
+Before upgrading, reconcile unresolved refunds from older Transfer versions because
 the new refund-intent state cannot infer prior uncertain outcomes. Real payout
 providers require durable payout idempotency and reconciliation before use.
-Transfer action reasons are not yet stored in a durable operator audit history.
+Refund reasons are not yet stored in a durable operator audit history.
 
 Open the local URL printed by Vite. To check and build the application, run
 `npm run build`; run `npm run typecheck` for TypeScript checks alone, or
@@ -209,16 +221,19 @@ page title. Replace that route with the feature's page when implementing it.
 The root route opens `/users-wallets`.
 
 The **Offers** navigation group includes **Offers** (`/offers`), **Create Offers**
-(`/offers/new`), and **Find offers** (`/offers/discover`). The list uses the Offer service's user ID and
-status filters and server-side pagination. Creating an offer requires active
+(`/offers/new`), and **Find offers** (`/offers/discover`). The list starts
+with all statuses. **Exclude cancelled** and **Exclude expired** work
+independently with the user ID and status filters. Offer applies them before
+counting and paging. Selecting an excluded status returns no results.
+Creating an offer requires active
 wallets in both currencies for settlement. It reserves the user's sending funds
 and becomes available for customers to select. Turn on **Expire automatically**
-to require a future date and time. Creating an open-ended offer requires Offer's
-`OFFER_MANUAL_RECOVERY_ENABLED` setting. Cancellation requires an operator
-reason. The dashboard displays a release amount when the cancellation receipt
-confirms it. Find offers uses the live marketplace
-for the selected user and collects an ordered selection in the current screen;
-results are indicative and do not reserve funds or offer capacity. To review a
+to require a future date and time or leave it off for an open-ended offer.
+Cancellation requires an operator reason. Both cancellation and expiry stop
+new matches. Funds stay reserved until a separate recovery returns eligible
+funds to the owner. Find offers uses the live marketplace
+for the selected user and collects an ordered selection in the current screen.
+Results are indicative and do not reserve funds or offer capacity. To review a
 quote and confirm an exchange, use the Exchanges workflow under Transactions.
 
 **Fully claimed** means that Offer has no capacity left for a new match. The
@@ -237,8 +252,8 @@ IDs on the current page. The local read route uses a loopback `MATCHING_API_URL`
 
 Offer creation saves its exact payload and idempotency key in the browser tab
 before sending. If the result is uncertain, retry the same request or review
-the user's offers and wallet; a retry after expiry may not establish the
-original result. Admin cancellation does not replay a completed response. When
+the user's offers and wallet. An exact retry can confirm a committed offer
+after expiry without reopening it. Admin cancellation does not replay a completed response. When
 its result is uncertain, check the current offer status and use only the saved
 key and reason for an explicit retry. Keep the tab and its session storage
 available while reconciling either operation.
@@ -250,25 +265,46 @@ and the service determines the eligible amount. Check a pending operation
 by its ID and resume that operation if Wallet confirmation is still pending.
 
 For local recovery, use a loopback `OFFER_API_URL` and set `ADMIN_USER_ID`
-to your test operator's UUID. In Offer's local profile, enable
-`OFFER_INACTIVE_RECOVERY_ENABLED`. The Vite proxy sets
-`X-Admin-User-Id` for the four recovery requests and requires a same-origin
-request to start or resume recovery. For shared deployments, use an authenticated
+to your test operator's UUID. The Vite proxy sets `X-Admin-User-Id` for the
+admin list, cancellation and the four recovery requests. Writes must come
+from the same origin. For shared deployments, use an authenticated
 gateway that checks operator permissions and applies origin or CSRF controls to writes.
 
-The **Fees** group includes **Fee configurations** (`/fees`), **Create fee**
+### Fee Settings
+
+The **Fees** group includes **Fee Settings** (`/fees`), **Create fee**
 (`/fees/new`), **Calculation history** (`/fees/history`) and **Revenue**
 (`/fees/revenue`). The configuration list uses
-service-side filters and pagination. Creating a draft writes a real Fee Revenue
-record; activation can replace the active rule for the same fee type and
-currency. Review the activation details before proceeding. For exchange
+service-side filters and pagination. **Offer creator** and **Matcher** rules
+apply once per settled match in the selected receiving currency. Historical
+transaction rules are read-only. Deposit, withdrawal and transfer prices
+are independent and use the currency of the gross amount.
+
+Choose a percentage or flat amount and a future effective date. **Preview fee**
+tests the proposed terms with Fee before saving. This preview creates no
+record or price lock. **Save draft** creates a version for that fee type and
+currency. Activation can replace an existing active version only after the
+new effective time. To return a price to zero, save and activate a zero rule.
+Creator, matcher and ordinary transfer prices start at zero. Activate a paid
+version for new instructions without restarting the services. Existing
+accepted offers and locked exchange quotes retain their reviewed prices.
+The creator preview sends only the selected customer header and proposed
+gross amounts to `POST /api/v1/fees/settlements/participant-preview`.
+
+**Collect rounding charge** starts On. Changes affect new quotes and leave
+existing decisions intact. Review the setting and version before confirming.
+If a change conflicts or its result is unknown, the dashboard checks the
+current setting before another edit. The proxy supplies `X-Admin-User-Id`
+for draft previews, writes and rounding reads.
+
+For exchange
 participant fees, history uses the transaction ID and **Exchange participant
-fees** reference type; participant IDs and roles are shown when recorded.
+fees** reference type. The dashboard shows participant IDs and roles when recorded.
 Legacy or non-participant records may not include those fields.
 
 ### Funding and confirmed revenue
 
-Deposit and withdrawal rules have separate tabs. Choose an active rule to
+Deposit, withdrawal and transfer rules have separate tabs. Choose an active rule to
 preview its included fee and net amount. A preview records a calculation in
 Fee without moving money. The dashboard verifies the version, currency and
 gross amount. An unavailable policy or an older additive withdrawal quote

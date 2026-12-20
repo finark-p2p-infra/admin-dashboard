@@ -5,12 +5,12 @@ import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded';
 import SwapHorizRoundedIcon from '@mui/icons-material/SwapHorizRounded';
 import {
-  Alert, Avatar, Box, Button, Card, Chip, CircularProgress, Dialog, DialogActions, DialogContent,
-  DialogTitle, Divider, FormControl, InputLabel, MenuItem, Select, Stack, Table, TableBody, TableCell,
+  Alert, Avatar, Box, Button, Card, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent,
+  DialogTitle, Divider, FormControl, FormControlLabel, FormGroup, InputLabel, MenuItem, Select, Stack, Table, TableBody, TableCell,
   TableContainer, TableHead, TableRow, TextField, Typography,
 } from '@mui/material';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import { OfferApiError, cancelOffer, isPositiveDecimal, listOffers, uncertainOutcome } from '../api/offersApi';
+import { OfferApiError, cancelOffer, listOffers, uncertainOutcome } from '../api/offersApi';
 import type { Offer, OfferStatus } from '../api/offersApi';
 import OfferCapacitySummary from '../components/OfferCapacitySummary';
 import OfferMatchHistoryDialog from '../components/OfferMatchHistoryDialog';
@@ -59,7 +59,7 @@ function Detail({ label, value }: { label: string; value: string }) {
   </Stack>;
 }
 
-/** Browse claimed and settled capacity, open completed match history and coordinate cancellation recovery. */
+/** Filter the operator list on the service and keep cancellation reconciliation independent of list exclusions. */
 export default function OffersPage() {
   const location = useLocation();
   const navigation = location.state as { createdOfferId?: string; createdUserId?: string } | null;
@@ -68,6 +68,7 @@ export default function OffersPage() {
   const [userId, setUserId] = useState(navigation?.createdUserId ?? '');
   const [userError, setUserError] = useState('');
   const [status, setStatus] = useState<'All' | OfferStatus>('All');
+  const [exclusions, setExclusions] = useState({ excludeCancelled: false, excludeExpired: false });
   const [page, setPage] = useState(0);
   const [selectedId, setSelectedId] = useState(navigation?.createdOfferId ?? '');
   const [matchHistoryOffer, setMatchHistoryOffer] = useState<Offer | null>(null);
@@ -82,11 +83,11 @@ export default function OffersPage() {
   const busyRef = useRef(false);
   const queryClient = useQueryClient();
   const result = useQuery({
-    queryKey: ['offers', status, userId, page],
-    queryFn: () => listOffers({ status: status === 'All' ? undefined : status, userId: userId || undefined, page, size: 20 }),
+    queryKey: ['offers', status, userId, exclusions, page],
+    queryFn: () => listOffers({ status: status === 'All' ? undefined : status, userId: userId || undefined, ...exclusions, page, size: 20 }),
     retry: false, placeholderData: keepPreviousData,
   });
-  const offers = result.data?.content ?? [];
+  const offers = result.isPlaceholderData ? [] : result.data?.content ?? [];
   const selected = offers.find((offer) => offer.offerId === selectedId) ?? offers[0];
   const updating = result.isFetching || result.isPlaceholderData;
   const pending = storage.pending;
@@ -101,8 +102,15 @@ export default function OffersPage() {
     setUserError(''); setUserInput(next); setUserId(next); setPage(0); setSelectedId('');
   }
 
-  /** Submit the original cancellation and display the confirmed release in the offer's source currency. */
-  async function sendCancellation(request: PendingCancellation, currency: string) {
+  /** Restart pagination when either exclusion changes, without overriding the other filters. */
+  function changeExclusion(field: keyof typeof exclusions, checked: boolean) {
+    setExclusions(current => ({ ...current, [field]: checked }));
+    setPage(0);
+    setSelectedId('');
+  }
+
+  /** Submit the exact cancellation request. Eligible funds require a separate recovery. */
+  async function sendCancellation(request: PendingCancellation) {
     if (busyRef.current || storage.unavailable) return;
     const wasPending = storage.pending?.offerId === request.offerId;
     busyRef.current = true; setBusy(true); setMessage(''); setSuccess(''); setChecked(null); setCheckedMissing(false);
@@ -116,15 +124,13 @@ export default function OffersPage() {
       busyRef.current = false; setBusy(false); return;
     }
     try {
-      const cancellation = await cancelOffer(request.offerId, request.key, request.reason);
+      await cancelOffer(request.offerId, request.key, request.reason);
       try {
         sessionStorage.removeItem(pendingKey);
         setStorage({ pending: null, unavailable: false });
       } catch { setStorage({ pending: null, unavailable: true }); }
       setConfirmation(null); setReason('');
-      setSuccess(isPositiveDecimal(cancellation.releasedAmount)
-        ? `The offer was cancelled. ${cancellation.releasedAmount} ${currency} was released to the available balance.`
-        : 'The offer was cancelled. Check fund recovery for its reservation status.');
+      setSuccess('Offer cancelled. To return eligible funds, include cancelled offers and open Fund recovery in the offer details.');
     } catch (error) {
       setConfirmation(null);
       // Any uncertain response retains the exact original request; never create a fresh retry key.
@@ -147,7 +153,7 @@ export default function OffersPage() {
     event.preventDefault();
     if (!confirmation || !confirmationIsCurrent || pending || storage.unavailable || busyRef.current || !reason.trim() || reason.trim().length > 500) return;
     try {
-      void sendCancellation({ offerId: confirmation.offerId, userId: confirmation.userId, key: crypto.randomUUID(), reason: reason.trim() }, confirmation.fromCurrency);
+      void sendCancellation({ offerId: confirmation.offerId, userId: confirmation.userId, key: crypto.randomUUID(), reason: reason.trim() });
     } catch { setMessage('Unable to generate a cancellation request ID. No request was sent.'); }
   }
 
@@ -204,7 +210,7 @@ export default function OffersPage() {
       {checked && <Box sx={{ mt: 1 }}>
         <Typography variant="body2">Current status: {statusLabels[checked.status]}. Unclaimed amount: {checked.remainingAmount} {checked.fromCurrency}.</Typography>
         <Typography variant="body2" sx={{ mt: 0.5 }}>Check the wallet ledger separately to confirm any fund movement.</Typography>
-        {(checked.status === 'OPEN' || checked.status === 'PARTIALLY_FILLED') ? <Button size="small" disabled={busy} onClick={() => void sendCancellation(pending, checked.fromCurrency)} sx={{ mt: 1 }}>Retry original request</Button>
+        {(checked.status === 'OPEN' || checked.status === 'PARTIALLY_FILLED') ? <Button size="small" disabled={busy} onClick={() => void sendCancellation(pending)} sx={{ mt: 1 }}>Retry original request</Button>
           : <Button size="small" onClick={acknowledgeReview} disabled={busy} sx={{ mt: 1 }}>I reviewed the current status</Button>}
       </Box>}
     </Alert>}
@@ -213,10 +219,10 @@ export default function OffersPage() {
       <Card component="section" aria-label="Offer list" variant="outlined" sx={{ minWidth: 0 }}>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} justifyContent="space-between" alignItems={{ sm: 'center' }} sx={{ p: 2.5 }}>
           <Box><Typography variant="h6" component="h2">All offers</Typography><Typography variant="body2" color="text.secondary">Select an offer to inspect its details.</Typography></Box>
-          {result.data && <Chip label={`${result.data.totalElements} found`} size="small" variant="outlined" />}
+          {result.data && !result.isPlaceholderData && <Chip label={`${result.data.totalElements} found`} size="small" variant="outlined" />}
         </Stack>
         <Divider />
-        <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} sx={{ p: 2.5 }}>
+        <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} sx={{ p: 2.5, pb: 0 }}>
           <Box component="form" onSubmit={applyUserFilter} sx={{ display: 'flex', gap: 1, flex: 1 }}>
             <TextField size="small" fullWidth label="User ID" value={userInput} error={Boolean(userError)} helperText={userError || 'Filter by exact user ID'} onChange={(event) => { setUserInput(event.target.value); setUserError(''); }} />
             <Button type="submit">Apply</Button>
@@ -226,6 +232,12 @@ export default function OffersPage() {
               <MenuItem value="All">All statuses</MenuItem>{statuses.map((item) => <MenuItem key={item} value={item}>{statusLabels[item]}</MenuItem>)}
             </Select></FormControl>
         </Stack>
+        <FormGroup row role="group" aria-label="Offer exclusions" sx={{ px: 2.5, py: 1 }}>
+          <FormControlLabel label="Exclude cancelled" control={<Checkbox checked={exclusions.excludeCancelled}
+            onChange={(_, checked) => changeExclusion('excludeCancelled', checked)} />} />
+          <FormControlLabel label="Exclude expired" control={<Checkbox checked={exclusions.excludeExpired}
+            onChange={(_, checked) => changeExclusion('excludeExpired', checked)} />} />
+        </FormGroup>
         {result.isError && !result.isFetching && <Alert severity="error" sx={{ mx: 2.5, mb: 2 }}>Unable to load offers. {result.error instanceof Error ? result.error.message : ''} <Button size="small" onClick={() => void result.refetch()}>Retry</Button></Alert>}
         {updating && <Box sx={{ px: 2.5, pb: 2 }}><LoadingStatus label={result.data ? 'Updating offers…' : 'Loading offers…'} /></Box>}
         <TableContainer><Table aria-label="Offers" sx={{ minWidth: 780 }} aria-busy={updating}>
@@ -242,7 +254,7 @@ export default function OffersPage() {
           </TableRow>)}
           {result.isSuccess && !updating && !offers.length && <TableRow><TableCell colSpan={6} align="center" sx={{ py: 5 }}><Typography fontWeight={650}>No offers found</Typography><Typography variant="body2" color="text.secondary">Try a different filter.</Typography></TableCell></TableRow>}
           </TableBody></Table></TableContainer>
-        {result.data && <Stack direction="row" alignItems="center" spacing={1} sx={{ p: 2.5 }}><Button disabled={updating || page === 0} onClick={() => setPage((current) => current - 1)}>Previous</Button>
+        {result.data && !result.isPlaceholderData && <Stack direction="row" alignItems="center" spacing={1} sx={{ p: 2.5 }}><Button disabled={updating || page === 0} onClick={() => setPage((current) => current - 1)}>Previous</Button>
           <Typography variant="body2">Page {result.data.page + 1} of {Math.max(1, result.data.totalPages)}</Typography>
           <Button disabled={updating || page + 1 >= result.data.totalPages} onClick={() => setPage((current) => current + 1)}>Next</Button></Stack>}
       </Card>
@@ -272,7 +284,7 @@ export default function OffersPage() {
       onClose={() => setMatchHistoryOffer(null)} />}
     <Dialog open={Boolean(confirmation)} onClose={() => { if (!busy) setConfirmation(null); }} fullWidth maxWidth="sm" aria-labelledby="cancel-offer-title">
       <Box component="form" onSubmit={confirmCancellation}><DialogTitle id="cancel-offer-title">Cancel offer?</DialogTitle><DialogContent>
-        <Typography sx={{ mb: 2 }}>Cancellation stops new matches for offer {confirmation?.offerId}. The Offer service will report any funds released.</Typography>
+        <Typography sx={{ mb: 2 }}>Cancellation stops new matches for offer {confirmation?.offerId}. Funds stay reserved until you or the owner recover eligible funds separately.</Typography>
         {confirmation && !updating && !confirmationIsCurrent && <Alert severity="warning" sx={{ mb: 2 }}>Close this dialog and review the current offer status.</Alert>}
         <TextField label="Reason" value={reason} onChange={(event) => setReason(event.target.value)} fullWidth required multiline minRows={2}
           helperText={`${reason.length}/500 characters`} slotProps={{ htmlInput: { maxLength: 500 } }} />

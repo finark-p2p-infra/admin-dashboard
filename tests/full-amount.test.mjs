@@ -47,6 +47,23 @@ test('explicit allocation carries the original budget, manual edits remove conse
   }
 });
 
+test('matcher fees reduce only the net receipt and changed or contradictory terms cannot be accepted', async () => {
+  const fee = { ...leg.customerFee, feeAmount: '0.38', netReceiveAmount: '18.59' };
+  const paid = { ...quote, legs: [{ ...leg, customerFee: fee }], quotedTerms: { ...terms, netReceipt: '18.59' } };
+  globalThis.fetch = async () => Response.json(paid);
+  const reviewed = await exchanges.quoteExchange(user, choice, units);
+  assert.equal(reviewed.quotedTerms.netReceipt, '18.59');
+  assert.equal(reviewed.quotedTerms.totalDebit, '20000');
+  assert.equal(reviewed.quotedTerms.proposedCharge, '5.62');
+  for (const change of [{ role: 'CREATOR' }, { feeCurrency: 'NGN' }, { feeAmount: 0.37 }, { netReceiveAmount: 0 },
+    { userId: offer }, { deductionSource: 'SEND' }, { totalSendDebitAmount: '19994.76' }]) {
+    globalThis.fetch = async () => Response.json({ ...paid, legs: [{ ...leg, customerFee: { ...fee, ...change } }] });
+    await assert.rejects(exchanges.quoteExchange(user, choice, units), /invalid quote/);
+  }
+  globalThis.fetch = async () => Response.json({ ...paid, quotedTerms: terms });
+  await assert.rejects(exchanges.quoteExchange(user, choice, units), /verify/);
+});
+
 test('full-amount customer confirmation omits maker IDs and verifies the original quote and payment evidence', async () => {
   const receipt = { ...currencies, batchId: offer, status: 'SETTLED', currentOutcome: 'SETTLED', requestCoverage: 'PARTIALLY_SETTLED',
     requestedAmount: 18.97, remainingAmount: 0, allocatedAmount: 18.97, quotedTerms: terms, payment: held,
@@ -65,6 +82,13 @@ test('full-amount customer confirmation omits maker IDs and verifies the origina
   const settled = await exchanges.confirmExchange(user, 'same-key', id);
   assert.equal(settled.payment.collectedAmount, '5.62');
   assert.equal(history.roundingAction(settled), null);
+  receipt.quotedTerms = { ...terms, netReceipt: '18.59' };
+  assert.equal((await exchanges.confirmExchange(user, 'same-key', id)).quotedTerms.netReceipt, '18.59');
+  for (const netReceipt of [0, 19, '18.59234']) {
+    receipt.quotedTerms = { ...terms, netReceipt };
+    await assert.rejects(exchanges.confirmExchange(user, 'same-key', id), /invalid exchange/);
+  }
+  receipt.quotedTerms = terms;
   await assert.rejects(exchanges.confirmExchange(user, 'same-key', offer), /invalid exchange/);
   receipt.payment = { ...held, collectedAmount: 5.62 };
   await assert.rejects(exchanges.confirmExchange(user, 'same-key', id), /invalid exchange/);
@@ -98,11 +122,11 @@ test('withdrawal confirms only the exact previewed split, persists the decline s
       return Response.json({ ...price, payoutMethod, transferId: id, transferReference: 'TR-1', status: decline ? 'FAILED' : 'PROCESSING' },
         { status: 201 });
     };
-    const order = await withdrawals.previewWithdrawal(draft, 2);
+    const order = await withdrawals.previewPayout(draft, 2);
     assert.equal(sent.length, 1);
     assert.equal(sent[0].url, '/api/v1/transfers/fee-preview');
-    await assert.rejects(withdrawals.submitWithdrawal(order), /Reference/);
-    const result = await withdrawals.submitWithdrawal(JSON.parse(JSON.stringify(order)));
+    await assert.rejects(withdrawals.submitPayout(order), /Reference/);
+    const result = await withdrawals.submitPayout(JSON.parse(JSON.stringify(order)));
     assert.equal(result.status, decline ? 'FAILED' : 'PROCESSING');
     assertSameCommand(sent[1], sent[2]);
     const request = JSON.parse(sent[1].init.body);
@@ -110,13 +134,83 @@ test('withdrawal confirms only the exact previewed split, persists the decline s
     assert.equal(request.amount, '100.00');
     assert.deepEqual(request.confirmedPricing, pricing);
     price.pricing = { ...pricing, feeAmount: '2', payoutAmount: '98' };
-    await assert.rejects(withdrawals.previewWithdrawal(draft, 2), /verified/);
+    await assert.rejects(withdrawals.previewPayout(draft, 2), /verified/);
     price.fee = 2;
-    await assert.rejects(withdrawals.submitWithdrawal(order), /incomplete/);
+    await assert.rejects(withdrawals.submitPayout(order), /incomplete/);
     const stale = { type: 'about:blank', status: 409, detail: 'Withdrawal amounts have changed. Preview and confirm the withdrawal again.' };
     globalThis.fetch = async () => Response.json(stale, { status: 409 });
-    await assert.rejects(withdrawals.submitWithdrawal(order), { confirmedRefusal: true });
+    await assert.rejects(withdrawals.submitPayout(order), { confirmedRefusal: true });
     stale.detail = 'Idempotency-Key was already used with a different request payload.';
-    await assert.rejects(withdrawals.submitWithdrawal(order), { confirmedRefusal: false });
+    await assert.rejects(withdrawals.submitPayout(order), { confirmedRefusal: false });
+  }
+});
+
+test('a third-party transfer debits the confirmed gross once and pays the recipient the reviewed net', async () => {
+  for (const [feeAmount, payoutAmount] of [['0', '100'], ['2', '98'], ['0', '100']]) {
+    const draft = { transferType: 'THIRD_PARTY_TRANSFER', userId: user, walletId: offer, amount: '100.00', currency: 'CAD', decline: false };
+    const pricing = { currency: 'CAD', transferType: draft.transferType, payoutMethod: 'INTERAC', grossAmount: '100.00', feeAmount, payoutAmount };
+    const result = { currency: 'CAD', amount: 100, totalDebitAmount: 100, fee: feeAmount, pricing };
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url, init });
+      if (url.endsWith('fee-preview')) return Response.json(result);
+      if (calls.length === 2) throw Error('lost response');
+      return Response.json({ ...result, payoutMethod: 'INTERAC', transferId: id, transferReference: 'TR-2', status: 'COMPLETED' },
+        { status: 201 });
+    };
+    const order = await withdrawals.previewPayout(draft, 2);
+    assert.equal(JSON.parse(calls[0].init.body).transferType, draft.transferType);
+    assert.equal(order.pricing.payoutAmount, payoutAmount);
+    await assert.rejects(withdrawals.submitPayout(order));
+    assert.equal((await withdrawals.submitPayout(order)).status, 'COMPLETED');
+    assertSameCommand(calls[1], calls[2]);
+    const body = JSON.parse(calls[1].init.body);
+    assert.deepEqual(body.confirmedPricing, pricing);
+    assert.equal(body.amount, '100.00');
+    assert.equal(body.recipient.recipientName, 'Test Recipient');
+    assert.equal(withdrawals.validPayout({ ...order, transferType: 'SELF_WITHDRAWAL' }), false);
+    const stale = { type: 'about:blank', status: 409, detail: 'Transfer amounts have changed. Preview and confirm the transfer again.' };
+    globalThis.fetch = async () => Response.json(stale, { status: 409 });
+    await assert.rejects(withdrawals.submitPayout(order), { confirmedRefusal: true });
+  }
+});
+
+test('a lost stale-price response requires an exact replay refusal before a fresh payout preview', async () => {
+  for (const [transferType, name] of [['THIRD_PARTY_TRANSFER', 'Transfer'], ['SELF_WITHDRAWAL', 'Withdrawal']]) {
+    const draft = { transferType, userId: user, walletId: offer, amount: '100.00', currency: 'CAD', decline: false };
+    const stale = { type: 'about:blank', status: 409, instance: '/api/v1/transfers',
+      detail: name + ' amounts have changed. Preview and confirm the ' + name.toLowerCase() + ' again.' };
+    const calls = [];
+    let fee = 1;
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url, init });
+      const pricing = { transferType, currency: 'CAD', payoutMethod: 'INTERAC', grossAmount: 100, feeAmount: fee, payoutAmount: 100 - fee };
+      const result = { currency: 'CAD', amount: 100, totalDebitAmount: 100, fee, pricing };
+      if (url.endsWith('/fee-preview')) return Response.json(result);
+      if (calls.length === 2) throw Error('lost response');
+      if (calls.length === 3) return Response.json(stale, { status: 409 });
+      return Response.json({ ...result, payoutMethod: 'INTERAC', transferId: id, transferReference: 'TR-2', status: 'COMPLETED' },
+        { status: 201 });
+    };
+    const order = await withdrawals.previewPayout(draft, 2);
+    fee = 2;
+    await assert.rejects(withdrawals.submitPayout(order), err => !withdrawals.canRestartPayout(err, false));
+    await assert.rejects(withdrawals.submitPayout(order), err =>
+      withdrawals.canRestartPayout(err, true) && withdrawals.canRestartPayout(err, false));
+    assertSameCommand(calls[1], calls[2]);
+    const revised = await withdrawals.previewPayout(draft, 2);
+    assert.notEqual(revised.key, order.key);
+    assert.equal(calls.length, 4);
+    assert.equal((await withdrawals.submitPayout(revised)).status, 'COMPLETED');
+    assert.equal(calls[4].init.headers['Idempotency-Key'], revised.key);
+    assert.equal(JSON.parse(calls[4].init.body).confirmedPricing.payoutAmount, '98');
+    for (const [status, body] of [
+      [409, { ...stale, detail: 'Idempotency-Key was already used with a different request payload.' }],
+      [409, { ...stale, code: 'IDEMPOTENCY_CONFLICT' }], [409, { ...stale, instance: '/another' }],
+      [409, { ...stale, status: 400 }], [400, { message: 'Bad request' }],
+    ]) {
+      globalThis.fetch = async () => Response.json(body, { status });
+      await assert.rejects(withdrawals.submitPayout(order), err => !withdrawals.canRestartPayout(err, true));
+    }
   }
 });

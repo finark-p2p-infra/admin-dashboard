@@ -1,6 +1,10 @@
 import { apiRequest, DashboardApiError, uniqueFields } from '../../../shared/http/apiErrors';
 import { decimalUnits, sameStoredAmount, validIncludedAmounts } from '../../../shared/utils/matchAmount';
-export type FeeType = 'Transaction' | 'Transfer' | 'Deposit' | 'Withdrawal' | 'FX spread';
+import { validFeeGross, validateFeeAmounts } from '../feeAmounts';
+
+export const configurableFeeTypes = ['Offer creator', 'Matcher', 'Transfer', 'Deposit', 'Withdrawal'] as const;
+export type ConfigurableFeeType = typeof configurableFeeTypes[number];
+export type FeeType = ConfigurableFeeType | 'Transaction';
 export type FeeMethod = 'Percentage' | 'Flat';
 export type FeeStatus = 'Draft' | 'Active' | 'Inactive';
 export type FeeCollection = 'Send amount' | 'Receive amount' | 'Available wallet balance';
@@ -22,7 +26,9 @@ export interface FeeConfiguration {
   version: number;
 }
 
-export type NewFeeConfiguration = Omit<FeeConfiguration, 'id' | 'version'>;
+export type NewFeeConfiguration = Omit<FeeConfiguration, 'id' | 'version' | 'collection' | 'feeCurrency' | 'type' | 'status'> & {
+  type: ConfigurableFeeType; status: 'Draft';
+};
 export interface FeePage<T> { content: T[]; number: number; size: number; totalElements: number; totalPages: number; }
 export interface FeeCalculation {
   feeCalculationId: string; referenceId: string; referenceType: string; feeType: string; context: string;
@@ -34,12 +40,33 @@ export interface FeeCalculation {
 
 export class FeeApiError extends DashboardApiError {}
 
-const types: Record<FeeType, string> = { Transaction: 'TRANSACTION_FEE', Transfer: 'TRANSFER_FEE', Deposit: 'DEPOSIT_FEE', Withdrawal: 'WITHDRAWAL_FEE', 'FX spread': 'FX_SPREAD' };
-export const feeTypes = Object.keys(types) as FeeType[];
+const types: Record<FeeType, string> = { 'Offer creator': 'OFFER_CREATOR_FEE', Matcher: 'MATCHER_FEE',
+  Transfer: 'TRANSFER_FEE', Deposit: 'DEPOSIT_FEE', Withdrawal: 'WITHDRAWAL_FEE', Transaction: 'TRANSACTION_FEE' };
+export const feeTypes: FeeType[] = [...configurableFeeTypes, 'Transaction'];
 const methods: Record<FeeMethod, string> = { Percentage: 'PERCENTAGE', Flat: 'FLAT' };
 const statuses: Record<FeeStatus, string> = { Draft: 'DRAFT', Active: 'ACTIVE', Inactive: 'INACTIVE' };
 const sources: Record<FeeCollection, string> = { 'Send amount': 'SEND', 'Receive amount': 'RECEIVE', 'Available wallet balance': 'AVAILABLE' };
 const sides: Record<FeeCurrencySide, string> = { 'Sending currency': 'SOURCE', 'Receiving currency': 'TARGET' };
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Both exchange roles are priced independently in the currency the participant receives. */
+export function isExchangeFee(type: FeeType): boolean {
+  return type === 'Offer creator' || type === 'Matcher';
+}
+
+/** Keep historical pricing read-only and reject malformed values before activation. */
+export function activationRestriction(config: Pick<FeeConfiguration, 'type' | 'value'>): string | undefined {
+  if (config.type === 'Transaction') return 'Historical transaction rules are read-only. Choose Offer creator or Matcher for a new rule.';
+  if (!configurableFeeTypes.includes(config.type) || decimalUnits(config.value, 6, 13) === null) {
+    return 'Choose a valid fee configuration.';
+  }
+}
+
+/** Accept offset-aware service instants so effective windows and audit times stay unambiguous. */
+function isInstant(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(value)
+    && Number.isFinite(Date.parse(value));
+}
 
 /** Quote numeric tokens outside strings before parsing, preserving exact decimal text from JSON. */
 export function parseLosslessJson(raw: string): unknown {
@@ -77,19 +104,10 @@ export function parseFinancialEvidence(raw: string): unknown {
   return parseLosslessJson(raw);
 }
 
-/** Keep decimal parsing local and use safe, traceable errors for both reads and writes. */
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const result = await apiRequest(url, { service: 'Fee', init, error: FeeApiError, parse: init ? parseLosslessJson : parseFinancialEvidence,
-    expectedStatus: init?.method === 'POST' ? 201 : 200 });
-  if (init?.method === 'POST' || init?.method === 'PATCH') {
-    const config = result.body as Partial<ApiFeeConfiguration> | null;
-    const activation = init.method === 'PATCH';
-    if (!config || typeof config.id !== 'string' || !config.id
-        || config.status !== (activation ? 'ACTIVE' : 'DRAFT')
-        || (activation && !url.endsWith('/' + encodeURIComponent(config.id) + '/activate'))) {
-      throw new FeeApiError('Check fee configurations before continuing.', undefined, undefined, undefined, result.correlationId, true);
-    }
-  }
+/** Read exact financial records directly from Fee, including after an uncertain write. */
+async function request<T>(url: string): Promise<T> {
+  const result = await apiRequest(url, { service: 'Fee', init: { cache: 'no-store' }, error: FeeApiError,
+    parse: parseFinancialEvidence, expectedStatus: 200 });
   return result.body as T;
 }
 
@@ -112,13 +130,21 @@ interface ApiFeeConfiguration {
   effectiveFrom: string; effectiveTo: string | null; version: string;
 }
 
-/** Map a service configuration without converting financial decimals to floating point. */
+/** Validate the identity, version, amounts and receipt-side collection of a stored rule before rendering it. */
 function mapConfiguration(config: ApiFeeConfiguration): FeeConfiguration {
-  if (decimalUnits(config.value, 6, 13) === null
+  if (!config || typeof config.id !== 'string' || !uuid.test(config.id) || typeof config.currency !== 'string'
+      || !/^[A-Z]{3}$/.test(config.currency) || typeof config.version !== 'string'
+      || !/^[1-9]\d*$/.test(config.version) || !Number.isSafeInteger(Number(config.version))
+      || !isInstant(config.effectiveFrom) || (config.effectiveTo != null && !isInstant(config.effectiveTo))
+      || decimalUnits(config.value, 6, 13) === null
       || [config.minFee, config.maxFee].some(value => value != null && decimalUnits(value, 6, 13) === null)) {
-    throw new FeeApiError('Fee configuration amounts are unavailable.');
+    throw new FeeApiError('Fee configuration details are unavailable.');
   }
-  return { id: config.id, type: fromEnum(types, config.feeType), method: fromEnum(methods, config.calculationMethod),
+  const type = fromEnum(types, config.feeType);
+  if (isExchangeFee(type) && (config.deductionSource !== 'RECEIVE' || config.deductionSide !== 'TARGET')) {
+    throw new FeeApiError('The exchange rule does not use the receiving currency.');
+  }
+  return { id: config.id, type, method: fromEnum(methods, config.calculationMethod),
     currency: config.currency, value: config.value, minFee: config.minFee ?? undefined, maxFee: config.maxFee ?? undefined,
     collection: config.deductionSource ? fromEnum(sources, config.deductionSource) : undefined,
     feeCurrency: config.deductionSide ? fromEnum(sides, config.deductionSide) : undefined,
@@ -146,7 +172,7 @@ function mapPage<T, U>(response: RawPage<T>, map: (value: T) => U): FeePage<U> {
   return { content: response.content.map(map), number, size, totalElements, totalPages };
 }
 
-/** Fetch one page of fee rules with service-side filters and deterministic ordering. */
+/** Keep reconciliation and activation scoped to the requested page, fee type, currency and filters. */
 export async function listFeeConfigs(filters: { feeType?: FeeType; currency?: string; status?: FeeStatus; calculationMethod?: FeeMethod; page?: number; size?: number }): Promise<FeePage<FeeConfiguration>> {
   const query = new URLSearchParams({ page: String(filters.page ?? 0), size: String(filters.size ?? 20) });
   query.append('sort', 'createdAt,desc');
@@ -157,7 +183,15 @@ export async function listFeeConfigs(filters: { feeType?: FeeType; currency?: st
   if (filters.status) query.set('status', statuses[filters.status]);
   if (filters.calculationMethod) query.set('calculationMethod', methods[filters.calculationMethod]);
   const page = await request<RawPage<ApiFeeConfiguration>>(`/api/v1/admin/fees/configs?${query}`);
-  return mapPage(page, mapConfiguration);
+  const result = mapPage(page, mapConfiguration);
+  if (result.number !== (filters.page ?? 0) || result.size !== (filters.size ?? 20)
+      || result.content.some(config => (filters.feeType && config.type !== filters.feeType)
+        || (filters.currency && config.currency !== filters.currency)
+        || (filters.status && config.status !== filters.status)
+        || (filters.calculationMethod && config.method !== filters.calculationMethod))) {
+    throw new FeeApiError('Fee returned configurations outside the requested filters. Refresh before continuing.');
+  }
+  return result;
 }
 
 export interface FundingPreview {
@@ -166,18 +200,26 @@ export interface FundingPreview {
 
 /** Preview an effective funding rule once. Reject legacy additive pricing and changes of active version. */
 export async function previewFunding(config: FeeConfiguration, amount: string): Promise<FundingPreview> {
-  if (config.status !== 'Active' || !['Deposit', 'Withdrawal'].includes(config.type)) {
-    throw new FeeApiError('Select an active deposit or withdrawal fee.');
+  if (config.status !== 'Active' || (config.type !== 'Deposit' && config.type !== 'Withdrawal' && config.type !== 'Transfer')) {
+    throw new FeeApiError('Select an active deposit, withdrawal or transfer fee.');
   }
+  return previewIncludedFee(config.type, config.currency, amount, config);
+}
+
+/** Verify the exact included fee and current version for a customer review or a selected active rule. */
+export async function previewIncludedFee(type: 'Deposit' | 'Transfer' | 'Withdrawal', currency: string, amount: string,
+  selected?: FeeConfiguration): Promise<FundingPreview> {
+  const context = type === 'Transfer' ? 'SEND' : type.toUpperCase();
   const { body, correlationId } = await apiRequest('/api/v1/fees/preview', {
-    service: 'Fee', parse: parseLosslessJson, expectedStatus: 200, error: FeeApiError, uncertain: '',
+    service: 'Fee', parse: parseFinancialEvidence, expectedStatus: 200, error: FeeApiError, uncertain: '',
     init: { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ context: config.type.toUpperCase(), feeType: types[config.type], sourceCurrency: config.currency, amount }) },
+      body: JSON.stringify({ context, feeType: types[type], sourceCurrency: currency, amount }) },
   });
   const preview = body as (FundingPreview & { feeCurrency: string; feeType: string; deductionSide: string;
     feeConfigId: string; feeConfigVersion: string }) | null;
-  if (!preview || preview.feeConfigId !== config.id || preview.feeConfigVersion !== String(config.version)
-      || preview.feeType !== types[config.type] || preview.feeCurrency !== config.currency || preview.deductionSide !== 'SOURCE'
+  if (!preview || (selected ? preview.feeConfigId !== selected.id || preview.feeConfigVersion !== String(selected.version)
+      : !uuid.test(preview.feeConfigId) || !/^[1-9]\d*$/.test(preview.feeConfigVersion))
+      || preview.feeType !== types[type] || preview.feeCurrency !== currency || preview.deductionSide !== 'SOURCE'
       || !sameStoredAmount(amount, preview.grossAmount) || !sameStoredAmount(amount, preview.totalDebitAmount)
       || !validIncludedAmounts(preview.grossAmount, preview.feeAmount, preview.netAmount)) {
     throw new FeeApiError('Included fee preview unavailable. Check the active version and pricing policy.',
@@ -186,21 +228,112 @@ export async function previewFunding(config: FeeConfiguration, amount: string): 
   return preview;
 }
 
-/** Create a draft using exact decimal strings; the local bridge supplies the development admin ID. */
-export async function createFeeConfig(input: NewFeeConfiguration): Promise<FeeConfiguration> {
-  const body = { feeType: types[input.type], calculationMethod: methods[input.method], currency: input.currency,
+/** Share the exact proposed terms between preview and creation. Collection follows the fee type. */
+function draftBody(input: NewFeeConfiguration, scale: number) {
+  if (!configurableFeeTypes.includes(input.type) || !Object.hasOwn(methods, input.method)
+      || input.status !== 'Draft' || !/^[A-Z]{3}$/.test(input.currency)
+      || !isInstant(input.effectiveFrom) || Date.parse(input.effectiveFrom) <= Date.now()
+      || (input.effectiveTo != null && (!isInstant(input.effectiveTo) || Date.parse(input.effectiveTo) <= Date.parse(input.effectiveFrom)))) {
+    throw new FeeApiError('Review the fee type, currency and effective dates.', 400);
+  }
+  const problem = Object.values(validateFeeAmounts(input, { [input.currency]: scale }))[0];
+  if (problem) throw new FeeApiError(problem, 400);
+  const exchange = isExchangeFee(input.type);
+  return { feeType: types[input.type], calculationMethod: methods[input.method], currency: input.currency,
     value: input.value, minFee: input.minFee ?? null, maxFee: input.maxFee ?? null,
-    deductionSide: input.feeCurrency ? sides[input.feeCurrency] : null,
-    deductionSource: input.type === 'Transaction' && input.collection ? sources[input.collection] : null,
+    deductionSide: exchange ? 'TARGET' : 'SOURCE', deductionSource: exchange ? 'RECEIVE' : null,
     effectiveFrom: input.effectiveFrom, effectiveTo: input.effectiveTo ?? null, status: 'DRAFT' };
-  return mapConfiguration(await request<ApiFeeConfiguration>('/api/v1/admin/fees/configs', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  }));
 }
 
-/** Activate a fee configuration; an uncertain response must be reconciled before another activation. */
-export async function activateFeeConfig(id: string): Promise<FeeConfiguration> {
-  return mapConfiguration(await request<ApiFeeConfiguration>(`/api/v1/admin/fees/configs/${encodeURIComponent(id)}/activate`, { method: 'PATCH' }));
+export interface DraftPreview {
+  currency: string; grossAmount: string; feeAmount: string; netAmount: string; activationSupported: boolean;
+}
+
+/** Preview one proposed fee without saving or locking it. Reject any missing, mismatched or nonpositive receipt. */
+export async function previewFeeConfig(input: NewFeeConfiguration, gross: string, scale: number): Promise<DraftPreview> {
+  const config = draftBody(input, scale);
+  if (!validFeeGross(gross, scale)) throw new FeeApiError('Enter a valid gross amount.', 400);
+  // The wire value is a number. Only validated decimal digits enter this token, never a JS float.
+  const amount = gross.replace(/^0+(?=\d)/, '');
+  const { body, correlationId } = await apiRequest('/api/v1/admin/fees/configs/preview', {
+    service: 'Fee', error: FeeApiError, expectedStatus: 200, parse: parseLosslessJson, uncertain: '',
+    init: { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: '{"config":' + JSON.stringify(config) + ',"grossAmount":' + amount + '}' },
+  });
+  const result = body as DraftPreview | null;
+  if (!result || result.currency !== input.currency || typeof result.activationSupported !== 'boolean'
+      || !sameStoredAmount(gross, result.grossAmount)
+      || decimalUnits(result.feeAmount, scale, 13) === null || decimalUnits(result.netAmount, scale, 13) === null
+      || !validIncludedAmounts(result.grossAmount, result.feeAmount, result.netAmount)) {
+    throw new FeeApiError('Fee preview unavailable. Check the currency and gross amount.', undefined, undefined, undefined, correlationId);
+  }
+  return result;
+}
+
+/** Confirm the exact version or draft terms before clearing the operator's recovery marker. */
+async function writeConfiguration(input: NewFeeConfiguration | FeeConfiguration, draft?: ReturnType<typeof draftBody>): Promise<FeeConfiguration> {
+  const activation = !draft && 'id' in input;
+  const path = '/api/v1/admin/fees/configs' + (activation ? '/' + encodeURIComponent(input.id) + '/activate' : '');
+  const { body, correlationId } = await apiRequest(path, { service: 'Fee', error: FeeApiError,
+    expectedStatus: activation ? 200 : 201, parse: parseLosslessJson,
+    init: activation ? { method: 'PATCH' } : {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft),
+    },
+  });
+  try {
+    const config = mapConfiguration(body as ApiFeeConfiguration);
+    if (config.type === input.type && config.currency === input.currency && config.method === input.method
+        && config.feeCurrency === (isExchangeFee(input.type) ? 'Receiving currency' : 'Sending currency')
+        && config.collection === (isExchangeFee(input.type) ? 'Receive amount' : undefined)
+        && (['value', 'minFee', 'maxFee'] as const).every(key =>
+          decimalUnits(config[key], 6, 13) === decimalUnits(input[key], 6, 13))
+        && Date.parse(config.effectiveFrom) === Date.parse(input.effectiveFrom)
+        && (config.effectiveTo === input.effectiveTo || (config.effectiveTo && input.effectiveTo
+          && Date.parse(config.effectiveTo) === Date.parse(input.effectiveTo)))
+        && (activation ? config.id === input.id && config.version === input.version && config.status === 'Active'
+          : config.status === 'Draft')) return config;
+  } catch { /* An incomplete or contradictory write receipt requires reconciliation. */ }
+  throw new FeeApiError('Check fee configurations before continuing.', undefined, undefined, undefined, correlationId, true);
+}
+
+/** Save the reviewed terms once and preserve exact decimal strings on the wire. */
+export async function createFeeConfig(input: NewFeeConfiguration, scale: number): Promise<FeeConfiguration> {
+  return writeConfiguration(input, draftBody(input, scale));
+}
+
+/** Activate a supported rule and require confirmation of the exact reviewed version. */
+export async function activateFeeConfig(config: FeeConfiguration): Promise<FeeConfiguration> {
+  const restriction = activationRestriction(config);
+  if (restriction || !uuid.test(config.id) || config.status === 'Active') {
+    throw new FeeApiError(restriction ?? 'Select an inactive configuration or draft.', 400);
+  }
+  return writeConfiguration(config);
+}
+
+export interface RoundingSetting { enabled: boolean; version: number; changedAt: string; changedBy: string | null }
+export interface RoundingChange { enabled: boolean; expectedVersion: number }
+
+/** Read or change the global policy. Never infer an initial value from a failed read or replay a stale edit. */
+export async function roundingSetting(change?: RoundingChange): Promise<RoundingSetting> {
+  if (change && (!Number.isSafeInteger(change.expectedVersion) || change.expectedVersion < 1 || typeof change.enabled !== 'boolean')) {
+    throw new FeeApiError('Refresh the rounding setting before saving.', 400);
+  }
+  const { body, correlationId } = await apiRequest('/api/v1/admin/fees/rounding', {
+    service: 'Fee', error: FeeApiError, expectedStatus: 200,
+    // The only numeric field is an integer version. Refuse fractional tokens before JS can round them.
+    parse: raw => uniqueFields(raw) && !/:\s*-?\d+[.eE]/.test(raw) ? JSON.parse(raw) : null,
+    init: change ? { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: change.enabled, expectedVersion: change.expectedVersion }) }
+      : { method: 'GET', cache: 'no-store' },
+  });
+  const result = body as RoundingSetting | null;
+  if (!result || typeof result.enabled !== 'boolean' || !Number.isSafeInteger(result.version) || result.version < 1
+      || !isInstant(result.changedAt) || !(result.changedBy === null && result.version === 1
+        || typeof result.changedBy === 'string' && uuid.test(result.changedBy))
+      || (change && (change.enabled !== result.enabled || result.version !== change.expectedVersion + 1))) {
+    throw new FeeApiError('Refresh the rounding setting to check its current value.', undefined, undefined, undefined, correlationId, !!change);
+  }
+  return result;
 }
 
 /** Look up a page of saved calculation snapshots by their exact reference. */

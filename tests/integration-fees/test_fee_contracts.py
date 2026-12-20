@@ -12,6 +12,11 @@ import uuid
 
 FEE_URL = os.environ['FEE_URL']
 ADMIN_ID = str(uuid.uuid4())
+ADMIN = {'X-Admin-User-Id': ADMIN_ID}
+CONFIGS = '/api/v1/admin/fees/configs'
+ROUNDING = '/api/v1/admin/fees/rounding'
+CREATOR = 'OFFER_CREATOR_FEE'
+MATCHER = 'MATCHER_FEE'
 
 
 def call(method, path, body=None, headers=None):
@@ -62,83 +67,115 @@ class FeeContracts(unittest.TestCase):
     def request(self, expected, method, path, body=None, headers=None):
         """Assert the expected HTTP status and return the decoded response body."""
         status, response = call(method, path, body, headers)
-        self.assertEqual(expected, status, f'{method} {path}: {response}')
+        self.assertEqual(expected, status, f'{method} {path}')
         return response
 
+    def draft(self, **overrides):
+        """Build an exchange rule in its receipt currency, or a funding rule in its source currency."""
+        role = overrides.get('feeType', CREATOR) in (CREATOR, MATCHER)
+        return {'feeType': CREATOR, 'calculationMethod': 'PERCENTAGE', 'currency': 'CAD',
+                'value': '0', 'deductionSource': 'RECEIVE' if role else None,
+                'deductionSide': 'TARGET' if role else 'SOURCE', 'status': 'DRAFT',
+                'effectiveFrom': future(), **overrides}
+
     def create_config(self, **overrides):
-        """Create a test configuration with a unique request and placeholder admin ID."""
-        body = {'feeType': 'TRANSACTION_FEE', 'calculationMethod': 'PERCENTAGE', 'currency': 'CAD',
-                'value': 1, 'deductionSource': 'SEND', 'effectiveFrom': future(), **overrides}
-        return self.request(201, 'POST', '/api/v1/admin/fees/configs', body, {'X-Admin-User-Id': ADMIN_ID})
+        """Save one draft without reusing another request's version."""
+        return self.request(201, 'POST', CONFIGS, self.draft(**overrides), ADMIN)
+
+    def active(self, kind, currency='CAD'):
+        """Require a single active rule for this fee type and currency."""
+        page = self.request(200, 'GET', f'{CONFIGS}?feeType={kind}&currency={currency}&status=ACTIVE')
+        self.assertEqual(1, page['page']['totalElements'])
+        return page['content'][0]
 
     def test_01_draft_filters_versions_and_activation(self):
-        """Check draft creation, filtering, activation, and future-replacement safeguards."""
-        first = self.create_config(feeType='FX_SPREAD', currency='cad', deductionSource=None,
-                                   deductionSide='SOURCE', effectiveFrom=future(5))
-        self.assertEqual('DRAFT', first['status'])
-        self.assertEqual('CAD', first['currency'])
-        self.assertEqual(1, first['version'])
-        second = self.create_config(feeType='FX_SPREAD', currency='CAD', deductionSource=None,
-                                    deductionSide='SOURCE', effectiveFrom=future(10))
-        self.assertEqual(2, second['version'])
-        page = self.request(200, 'GET', '/api/v1/admin/fees/configs?feeType=FX_SPREAD&currency=CAD&status=DRAFT&calculationMethod=PERCENTAGE&page=0&size=20')
-        self.assertEqual({first['id'], second['id']}, {item['id'] for item in page['content']})
-        self.assertEqual({'size': 20, 'number': 0, 'totalElements': 2, 'totalPages': 1}, page['page'])
-        activated = self.request(200, 'PATCH', f"/api/v1/admin/fees/configs/{first['id']}/activate", headers={'X-Admin-User-Id': ADMIN_ID})
-        self.assertEqual('ACTIVE', activated['status'])
-        # A scheduled rule cannot displace an already active rule before its effective time.
-        self.request(400, 'PATCH', f"/api/v1/admin/fees/configs/{second['id']}/activate", headers={'X-Admin-User-Id': ADMIN_ID})
-        active = self.request(200, 'GET', '/api/v1/admin/fees/configs?feeType=FX_SPREAD&currency=CAD&status=ACTIVE')
-        self.assertEqual([first['id']], [item['id'] for item in active['content']])
-        # Once eligible, activation replaces the previous active rule for the same type and currency.
+        """Check role and currency scope, explicit zero seeds, method changes and activation timing."""
+        seed = self.active(CREATOR)
+        others = {(kind, code): self.active(kind, code) for kind in (CREATOR, MATCHER, 'TRANSFER_FEE')
+                  for code in ('CAD', 'NGN') if (kind, code) != (CREATOR, 'CAD')}
+        for rule in [seed, *others.values()]:
+            self.assertEqual(0, rule['value'])
+        # This draft must remain in the future even on a cold, resource-constrained service.
+        first = self.create_config(currency='cad', effectiveFrom=future(3600))
+        second = self.create_config(calculationMethod='FLAT', effectiveFrom=future(3))
+        self.assertEqual(('CAD', 'DRAFT', seed['version'] + 1), (first['currency'], first['status'], first['version']))
+        self.assertEqual(first['version'] + 1, second['version'])
+        page = self.request(200, 'GET', f'{CONFIGS}?feeType={CREATOR}&currency=CAD&status=DRAFT&calculationMethod=PERCENTAGE&page=0&size=20')
+        self.assertEqual([first['id']], [item['id'] for item in page['content']])
+        self.assertEqual({'size': 20, 'number': 0, 'totalElements': 1, 'totalPages': 1}, page['page'])
+        self.request(400, 'PATCH', f"{CONFIGS}/{first['id']}/activate", headers=ADMIN)
+        self.assertEqual(seed['id'], self.active(CREATOR)['id'])
         starts = datetime.fromisoformat(second['effectiveFrom'].replace('Z', '+00:00'))
         time.sleep(max(0, (starts - datetime.now(timezone.utc)).total_seconds() + 0.2))
-        replacement = self.request(200, 'PATCH', f"/api/v1/admin/fees/configs/{second['id']}/activate", headers={'X-Admin-User-Id': ADMIN_ID})
-        self.assertEqual('ACTIVE', replacement['status'])
-        active = self.request(200, 'GET', '/api/v1/admin/fees/configs?feeType=FX_SPREAD&currency=CAD&status=ACTIVE')
-        self.assertEqual([second['id']], [item['id'] for item in active['content']])
-        inactive = self.request(200, 'GET', '/api/v1/admin/fees/configs?feeType=FX_SPREAD&currency=CAD&status=INACTIVE')
-        self.assertEqual([first['id']], [item['id'] for item in inactive['content']])
+        activated = self.request(200, 'PATCH', f"{CONFIGS}/{second['id']}/activate", headers=ADMIN)
+        self.assertEqual('ACTIVE', activated['status'])
+        self.assertEqual(second['id'], self.active(CREATOR)['id'])
+        inactive = self.request(200, 'GET', f'{CONFIGS}?feeType={CREATOR}&currency=CAD&status=INACTIVE')
+        self.assertIn(seed['id'], [item['id'] for item in inactive['content']])
+        for key, rule in others.items():
+            self.assertEqual(rule['id'], self.active(*key)['id'])
 
-    def test_02_transaction_fee_side_defaults_and_validation(self):
-        """Verify available-balance currency defaults and reject inconsistent sides."""
-        source = self.create_config(currency='NGN', deductionSource='AVAILABLE', deductionSide=None)
-        self.assertEqual('SOURCE', source['deductionSide'])
-        self.assertEqual('AVAILABLE', source['deductionSource'])
-        target = self.create_config(currency='NGN', deductionSource='AVAILABLE', deductionSide='TARGET')
-        self.assertEqual('TARGET', target['deductionSide'])
-        invalid = {'feeType': 'TRANSACTION_FEE', 'currency': 'CAD', 'calculationMethod': 'PERCENTAGE',
-                   'value': 1, 'deductionSource': 'SEND', 'deductionSide': 'TARGET', 'effectiveFrom': future()}
-        self.request(400, 'POST', '/api/v1/admin/fees/configs', invalid, {'X-Admin-User-Id': ADMIN_ID})
-        self.request(400, 'POST', '/api/v1/admin/fees/configs', invalid)
+    def test_02_validate_rules(self):
+        """Reject invalid precision, legacy writes, contradictory collection and bounds before saving."""
+        for invalid in ({'deductionSource': 'SEND'}, {'deductionSide': 'SOURCE'}, {'feeType': 'TRANSACTION_FEE'},
+                        {'calculationMethod': 'FLAT', 'value': '1.001'}, {'value': '-1'}, {'value': '1.0000001'},
+                        {'value': '10000000000000'}, {'minFee': '0.01'}, {'value': '1', 'minFee': '2', 'maxFee': '1'},
+                        {'minFee': '0.001'}, {'maxFee': '1.001'}, {'feeType': 'TRANSFER_FEE', 'maxFee': '1.001'}):
+            self.request(400, 'POST', CONFIGS, self.draft(**invalid), ADMIN)
+        self.request(400, 'POST', CONFIGS, self.draft())
 
     def test_02b_configuration_accepts_precise_decimal_strings(self):
-        """Ensure the write contract preserves decimal amounts beyond JavaScript float precision."""
+        """Preserve percentages beyond binary precision and compare exact stored monetary bounds."""
         precise = '9007199254740.123456'
-        created = self.create_config(feeType='WITHDRAWAL_FEE', currency='CAD', calculationMethod='FLAT',
-                                     value=precise, deductionSource=None, deductionSide='SOURCE')
-        self.assertEqual(Decimal(precise), Decimal(str(created['value'])))
-        page = self.request(200, 'GET', '/api/v1/admin/fees/configs?feeType=WITHDRAWAL_FEE&currency=CAD')
+        created = self.create_config(feeType='WITHDRAWAL_FEE', value=precise, maxFee='10.00')
+        self.assertEqual(Decimal(precise), created['value'])
+        page = self.request(200, 'GET', CONFIGS + '?feeType=WITHDRAWAL_FEE&currency=CAD')
         saved = next(item for item in page['content'] if item['id'] == created['id'])
-        self.assertEqual(Decimal(precise), Decimal(str(saved['value'])))
+        self.assertEqual(Decimal(precise), saved['value'])
+        self.assertEqual(10, saved['maxFee'])
 
-    def test_02c_participant_amounts_and_percentage(self):
-        """Require exact receiving-currency limits without reducing percentage precision."""
-        terms = dict(deductionSource='RECEIVE', deductionSide='TARGET')
-        fee = self.create_config(**terms, value='1.123456', minFee='0.0100')
-        self.assertEqual(Decimal('1.123456'), fee['value'])
-        self.assertEqual(Decimal('0.01'), fee['minFee'])
-        for invalid in ({'calculationMethod': 'FLAT', 'value': '1.001'}, {'minFee': '0.001'}, {'maxFee': '1.001'}):
-            body = {'feeType': 'TRANSACTION_FEE', 'currency': 'CAD', 'calculationMethod': 'PERCENTAGE',
-                    'value': 1, 'effectiveFrom': future(), **terms, **invalid}
-            self.request(400, 'POST', '/api/v1/admin/fees/configs', body, {'X-Admin-User-Id': ADMIN_ID})
+    def test_02c_preview_and_paid_activation(self):
+        """Verify paid activation, positive net, one rounding step and a return to zero without a restart."""
+        for kind in ('DEPOSIT_FEE', 'WITHDRAWAL_FEE', 'TRANSFER_FEE', CREATOR, MATCHER):
+            config = self.draft(feeType=kind, value='120', maxFee='10')
+            preview = self.request(200, 'POST', CONFIGS + '/preview', {'config': config, 'grossAmount': 100}, ADMIN)
+            self.assertEqual(('CAD', 100, 10, 90), tuple(preview[k] for k in ('currency', 'grossAmount', 'feeAmount', 'netAmount')))
+            self.assertTrue(preview['activationSupported'])
+            self.request(400, 'POST', CONFIGS + '/preview', {'config': config, 'grossAmount': 10}, ADMIN)
+            self.request(400, 'POST', CONFIGS + '/preview', {'config': {**config, 'maxFee': None}, 'grossAmount': 100}, ADMIN)
+            if kind in ('TRANSFER_FEE', CREATOR, MATCHER):
+                prior = self.active(kind)
+                self.assertEqual(0, prior['value'])
+                paid = self.create_config(feeType=kind, value='120', maxFee='10', effectiveFrom=future(3))
+                zero = self.create_config(feeType=kind, value='0', effectiveFrom=future(3))
+                starts = datetime.fromisoformat(zero['effectiveFrom'].replace('Z', '+00:00'))
+                time.sleep(max(0, (starts - datetime.now(timezone.utc)).total_seconds() + 0.2))
+                for rule in (paid, zero):
+                    self.request(200, 'PATCH', f"{CONFIGS}/{rule['id']}/activate", headers=ADMIN)
+                    self.assertEqual(rule['id'], self.active(kind)['id'])
+                    self.assertEqual(0, self.active(kind, 'NGN')['value'])
+                    self.assertGreater(rule['version'], prior['version'])
+                    prior = rule
+        half = self.request(200, 'POST', CONFIGS + '/preview', {'config': self.draft(value='0.5'), 'grossAmount': 1}, ADMIN)
+        self.assertEqual((Decimal('0.01'), Decimal('0.99')), (half['feeAmount'], half['netAmount']))
+
+    def test_02d_rounding_changes_are_versioned(self):
+        """Use the current rounding version, reject stale edits and restore collection."""
+        current = self.request(200, 'GET', ROUNDING, headers=ADMIN)
+        self.assertTrue(current['enabled'])
+        self.assertIsNone(current['changedBy'])
+        for enabled in (False, True):
+            patch = {'enabled': enabled, 'expectedVersion': current['version']}
+            saved = self.request(200, 'PATCH', ROUNDING, patch, ADMIN)
+            self.assertEqual(current['version'] + 1, saved['version'])
+            self.assertEqual((enabled, ADMIN_ID), (saved['enabled'], saved['changedBy']))
+            self.assertTrue(datetime.fromisoformat(saved['changedAt'].replace('Z', '+00:00')).tzinfo)
+            self.request(409, 'PATCH', ROUNDING, patch, ADMIN)
+            self.assertEqual(saved, self.request(200, 'GET', ROUNDING, headers=ADMIN))
+            current = saved
 
     def test_03_history_contains_both_locked_participant_fees(self):
-        """Check receive-side fees, unaltered debits, net receipts and the locked history."""
-        for currency in ('CAD', 'NGN'):
-            created = self.create_config(currency=currency, deductionSource='RECEIVE', status='ACTIVE', effectiveFrom=future(3))
-            self.assertEqual('TARGET', created['deductionSide'])
-        time.sleep(4)
+        """Check the role-specific zero previews, unchanged debits, receipts and locked history."""
         transaction = str(uuid.uuid4())
         body = {'transactionId': transaction, 'matchId': str(uuid.uuid4()), 'participants': [
             {'role': 'CREATOR', 'userId': str(uuid.uuid4()), 'sendCurrency': 'CAD', 'receiveCurrency': 'NGN',
@@ -146,20 +183,27 @@ class FeeContracts(unittest.TestCase):
             {'role': 'MATCHER', 'userId': str(uuid.uuid4()), 'sendCurrency': 'NGN', 'receiveCurrency': 'CAD',
              'sendAmount': 100000, 'receiveAmount': 100},
         ]}
+        for participant in body['participants']:
+            terms = {key: value for key, value in participant.items() if key != 'userId'}
+            preview = self.request(200, 'POST', '/api/v1/fees/settlements/participant-preview', terms,
+                                   {'X-User-Id': participant['userId']})
+            rule = self.active(CREATOR if terms['role'] == 'CREATOR' else MATCHER, terms['receiveCurrency'])
+            self.assertEqual(rule['id'], preview['feeConfigId'])
+            self.assertEqual(0, preview['feeAmount'])
         headers = {'Idempotency-Key': str(uuid.uuid4()), 'X-Service-Name': 'transaction-settlement-api'}
         quoted = self.request(200, 'POST', '/internal/api/v1/fees/settlements/calculate-participants', body, headers)
         participants = quoted['participants']
         self.assertEqual(2, len(participants))
         self.assertEqual({'CAD', 'NGN'}, {item['feeCurrency'] for item in participants})
-        self.assertEqual([Decimal('1000'), Decimal('1')], [item['feeAmount'] for item in participants])
+        self.assertEqual([0, 0], [item['feeAmount'] for item in participants])
         self.assertEqual([Decimal('100'), Decimal('100000')], [item['totalSendDebitAmount'] for item in participants])
-        self.assertEqual([Decimal('99000'), Decimal('99')], [item['netReceiveAmount'] for item in participants])
+        self.assertEqual([100000, 100], [item['netReceiveAmount'] for item in participants])
         history = f'/api/v1/admin/fees/calculations?referenceId={transaction}&referenceType=TRANSACTION_PARTICIPANT&page=0&size=20'
         self.request(403, 'GET', history)
         self.request(400, 'GET', '/api/v1/admin/fees/calculations?referenceType=TRANSACTION_PARTICIPANT', headers={'X-Admin-User': 'true'})
         snapshots = self.request(200, 'GET', history, headers={'X-Admin-User': 'true'})
-        self.assertEqual(2, len(snapshots['content']), f'History response: {snapshots}')
-        self.assertIn('page', snapshots, f'History response: {snapshots}')
+        self.assertEqual(2, len(snapshots['content']))
+        self.assertIn('page', snapshots)
         self.assertEqual({'size': 20, 'number': 0, 'totalElements': 2, 'totalPages': 1}, snapshots['page'])
         self.assertEqual({'CAD', 'NGN'}, {item['feeCurrency'] for item in snapshots['content']})
         self.assertTrue(all(item['status'] == 'LOCKED' for item in snapshots['content']))
@@ -179,11 +223,8 @@ class FeeContracts(unittest.TestCase):
         self.assertNotEqual(first['id'], second['id'])
         self.assertEqual(first['version'] + 1, second['version'])
 
-    def test_05_transfer_history_has_nullable_participant_fields(self):
-        """Keep legacy transfer history compatible with the participant-aware response."""
-        self.create_config(feeType='TRANSFER_FEE', currency='CAD', calculationMethod='FLAT', value=2,
-                           deductionSource=None, deductionSide='SOURCE', status='ACTIVE', effectiveFrom=future(3))
-        time.sleep(4)
+    def test_05_transfer_history_has_no_participant_role(self):
+        """Confirm the seeded zero transfer rule leaves a calculation with a payer and no exchange role."""
         transfer_id = str(uuid.uuid4())
         request = {'transferId': transfer_id, 'userId': str(uuid.uuid4()), 'feeType': 'TRANSFER_FEE',
                    'currency': 'CAD', 'amount': 100, 'transferMethod': 'BANK_TRANSFER'}
@@ -194,8 +235,9 @@ class FeeContracts(unittest.TestCase):
         self.assertEqual(1, history['page']['totalElements'])
         row = history['content'][0]
         self.assertEqual('TRANSFER', row['referenceType'])
-        self.assertEqual('PREVIEWED', row['status'])
-        self.assertIsNone(row['payerUserId'])
+        self.assertEqual('CALCULATED', row['status'])
+        self.assertEqual(request['userId'], row['payerUserId'])
+        self.assertEqual(0, row['feeAmount'])
         self.assertIsNone(row['participantRole'])
 
 

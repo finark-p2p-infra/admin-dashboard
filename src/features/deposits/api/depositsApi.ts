@@ -18,7 +18,7 @@ export interface DepositAttempt { depositId: string; action: 'approve' | 'reject
 export type DepositCommand = DepositAttempt | { depositId: string; action: 'check-credit' };
 export type DepositAction = DepositCommand['action'];
 export type DepositOutcome = 'CREDIT_PENDING' | 'COMPLETED' | 'FAILED_REQUIRES_REVIEW' | 'REJECTED';
-/** Deposit refusals keep exact amount-mismatch evidence separate from display text. */
+/** Deposit refusals keep service decisions separate from display text. */
 export class DepositApiError extends DashboardApiError {}
 /** Distinguish a first-request validation rejection from a potentially committed write. */
 export function isDefinitiveFirstRejection(error: unknown, hadEarlierAttempt: boolean): boolean {
@@ -34,8 +34,10 @@ function object(value: unknown): value is Record<string, unknown> { return value
 export async function depositRequest(path: string, init?: RequestInit) {
   return apiRequest(path, { service: 'Deposit', init, parse: init ? parseLosslessJson : parseFinancialEvidence, error: DepositApiError, uncertain: '',
     expectedStatus: path === '/api/v1/deposits' ? 201 : 200,
-    confirmsRefusal: (body, status) => path.endsWith('/approve') && status === 409 && body.message === 'Confirmed amount does not match deposit amount'
-      && !('detail' in body || 'errorCode' in body || 'code' in body),
+    confirmsRefusal: (body, status) => status === 409 && !('detail' in body || 'errorCode' in body || 'code' in body)
+      && ((path.endsWith('/approve') && body.message === 'Confirmed amount does not match deposit amount')
+        || (path === '/api/v1/deposits' && body.status === 409 && body.path === path
+          && body.message === 'Deposit amounts have changed. Preview and confirm the deposit again.')),
   });
 }
 /** Keep older deposits viewable, but accept a recovery only with its server-issued version and reference. */

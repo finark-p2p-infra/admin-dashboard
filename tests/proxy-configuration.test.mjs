@@ -127,7 +127,7 @@ function checkRoute(config, hook, method, url, overrides = {}, remoteAddress = '
   return forwarded ?? response.statusCode;
 }
 
-/** Check the proxy's forwarded identities including the fee administration headers. */
+/** Check the proxy's forwarded identities for Offer and Fee alongside the other admin routes. */
 function checkIdentities(config, hook, admin, port) {
   const customer = 'b0000000-0000-4000-8000-000000000003';
   const supplied = { 'x-user-id': customer, 'x-user-role': 'CUSTOMER', 'x-admin-id': customer,
@@ -136,7 +136,8 @@ function checkIdentities(config, hook, admin, port) {
   const requests = [
     ['GET', '/api/v1/admin/deposits', { 'x-user-id': admin, 'x-user-role': 'ADMIN' }],
     ['GET', '/api/v1/admin/transfers', { 'x-admin-id': admin }],
-    ['GET', '/api/v1/admin/offers', { 'x-admin-id': admin }],
+    ['GET', '/api/v1/admin/offers?excludeCancelled=true&excludeExpired=true', { 'x-admin-user-id': admin }],
+    ['POST', '/api/v1/admin/offers/' + customer + '/cancel', { 'x-admin-user-id': admin }],
     ['GET', '/api/v1/admin/wallets/revenue', { 'x-admin-user-id': admin }],
     ['GET', casePath, { 'x-admin-user-id': admin }],
     ['GET', '/api/v1/admin/fees/configs', {}],
@@ -144,6 +145,9 @@ function checkIdentities(config, hook, admin, port) {
     ['POST', '/api/v1/deposits', { 'x-user-id': customer }],
     ['POST', '/api/v1/exchanges', { 'x-user-id': customer }],
     ['POST', '/api/v1/admin/fees/configs', { 'x-admin-user-id': admin }],
+    ['POST', '/api/v1/admin/fees/configs/preview', { 'x-admin-user-id': admin }],
+    ['GET', '/api/v1/admin/fees/rounding', { 'x-admin-user-id': admin }],
+    ['PATCH', '/api/v1/admin/fees/rounding', { 'x-admin-user-id': admin }],
     ['PATCH', '/api/v1/admin/fees/configs/' + customer + '/activate', { 'x-admin-user-id': admin }],
   ];
   for (const [method, path, expected] of requests) {
@@ -180,12 +184,43 @@ test('missing or invalid admin UUID refuses protected operations while fee reads
       }
       assert.equal(check('GET', casePath), 503);
       assert.equal(check('POST', '/api/v1/admin/fees/configs'), 503);
+      assert.equal(check('POST', '/api/v1/admin/fees/configs/preview'), 503);
+      assert.equal(check('GET', '/api/v1/admin/fees/rounding'), 503);
+      assert.equal(check('PATCH', '/api/v1/admin/fees/rounding'), 503);
       const configHeaders = check('GET', '/api/v1/admin/fees/configs');
       assert.equal(typeof configHeaders, 'object');
       assert.equal(configHeaders['x-admin-user-id'], undefined);
       assert.equal(check('GET', '/api/v1/admin/fees/calculations')['x-admin-user'], 'true');
     });
   }
+});
+
+test('Offer filters, cancellation, fee draft previews and rounding use exact local routes and safe headers', async () => {
+  const operator = 'a0000000-0000-4000-8000-000000000001';
+  const customer = 'b0000000-0000-4000-8000-000000000003';
+  const list = '/api/v1/admin/offers?excludeCancelled=true&excludeExpired=true&page=2';
+  const cancel = '/api/v1/admin/offers/' + customer + '/cancel';
+  const preview = '/api/v1/admin/fees/configs/preview';
+  const rounding = '/api/v1/admin/fees/rounding';
+  await withConfig('development', { ADMIN_USER_ID: operator }, {}, config => {
+    for (const [server, hook] of [[config.server, 'configureServer'], [config.preview, 'configurePreviewServer']]) {
+      const check = checkRoute.bind(null, config, hook);
+      for (const [method, url] of [['GET', list], ['POST', cancel], ['POST', preview], ['GET', rounding], ['PATCH', rounding]]) {
+        assert.equal(destination(server.proxy, url), 'http://127.0.0.1:' + (url.includes('offers') ? 8083 : 8085));
+        const headers = check(method, url, { 'x-admin-id': customer, 'x-user-id': customer, 'idempotency-key': customer });
+        assert.equal(headers['x-admin-user-id'], operator);
+        assert.equal(headers['idempotency-key'], url === cancel ? customer : undefined);
+        for (const key of ['authorization', 'cookie', 'x-admin-id', 'x-user-id', 'x-service-name']) assert.equal(headers[key], undefined);
+        assert.equal(check(method, url, { origin: 'http://localhost:5123' }), 403);
+        assert.equal(check(method, url, {}, '192.0.2.1'), 403);
+        if (method === 'GET') assert.equal(check(method, url, { 'content-length': '1' }), 400);
+        else assert.equal(check(method, url, { 'content-type': 'text/plain' }), 415);
+        if (url !== list) assert.equal(check(method, url + '?extra=1'), 404);
+      }
+      for (const [method, url] of [['POST', list], ['GET', cancel], ['GET', preview], ['POST', rounding],
+        ['PATCH', rounding + '/extra'], ['GET', '/internal/api/v1/fees/rounding']]) assert.equal(check(method, url), 404);
+    }
+  });
 });
 
 test('the shared admin UUID cannot be forwarded to non-loopback services', async () => {
@@ -207,6 +242,7 @@ test('revenue and preview forward only their intended methods to loopback servic
   const admin = 'a0000000-0000-4000-8000-000000000001';
   const report = '/api/v1/admin/wallets/revenue?currency=CAD';
   const preview = '/api/v1/fees/preview';
+  const participant = '/api/v1/fees/settlements/participant-preview';
   await withConfig('development', { ADMIN_USER_ID: admin }, {}, config => {
     for (const [server, hook] of [[config.server, 'configureServer'], [config.preview, 'configurePreviewServer']]) {
       assert.equal(target(server.proxy, report).target, 'http://127.0.0.1:8080');
@@ -223,6 +259,19 @@ test('revenue and preview forward only their intended methods to loopback servic
       assert.equal(check('GET', report, { 'content-length': '1' }), 400);
       assert.equal(check('POST', preview, { 'content-type': 'text/plain' }), 415);
       assert.equal(check('POST', preview + '?other=1'), 404);
+      const identity = { 'x-user-id': '00000000-0000-4000-8000-000000000001' };
+      assert.equal(target(server.proxy, participant).target, 'http://127.0.0.1:8085');
+      const headers = check('POST', participant, { ...identity, 'idempotency-key': 'ignored' });
+      assert.equal(headers['x-user-id'], identity['x-user-id']);
+      for (const key of ['x-admin-user-id', 'x-service-name', 'idempotency-key', 'authorization', 'cookie']) {
+        assert.equal(headers[key], undefined);
+      }
+      assert.equal(check('POST', preview, identity)['x-user-id'], undefined);
+      assert.equal(check('POST', participant), 400);
+      assert.equal(check('POST', participant, { 'x-user-id': 'invalid' }), 400);
+      assert.equal(check('POST', participant, { ...identity, origin: 'https://other.example' }), 403);
+      assert.equal(check('POST', participant + '?other=1', identity), 404);
+      assert.equal(check('GET', participant, identity), 404);
     }
   });
   for (const env of [{}, { ADMIN_USER_ID: 'invalid' },

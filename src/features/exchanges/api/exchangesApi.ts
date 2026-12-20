@@ -144,13 +144,14 @@ export function editAllocation(rows: Allocation[], edit: Allocation, quote?: Exc
   });
 }
 
-/** A full-amount quote must preserve all manual instructions and reconcile to the authorized debit. */
+/** Verify every gross allocation against the matcher’s own receipt and the total authorized debit. */
 function matchesSelections(quote: ExchangeQuote, rows: Allocation[]): boolean {
   const terms = quote.quotedTerms;
   if (!isObject(terms) || terms.quoteId !== quote.quoteId || terms.sourceCurrency !== quote.sourceCurrency
       || terms.targetCurrency !== quote.targetCurrency || typeof terms.roundingEnabled !== 'boolean'
       || typeof terms.reason !== 'string' || !sameStoredAmount(quote.sourceAmount, terms.principal)
-      || !sameStoredAmount(quote.targetAmount, terms.netReceipt)
+      || quote.legs.reduce((sum, leg) => sum + (decimalUnits(leg.customerFee.netReceiveAmount, 4, 15) ?? 0n), 0n)
+         !== decimalUnits(terms.netReceipt, 4, 15)
       || !validIncludedAmounts(terms.totalDebit, terms.proposedCharge, terms.principal)
       || !validIncludedAmounts(quote.requestedSourceAmount, terms.unspentSourceAmount, terms.totalDebit)
       || !validIncludedAmounts(quote.requestedSourceAmount, quote.unallocatedSourceAmount, quote.sourceAmount)
@@ -163,10 +164,7 @@ function matchesSelections(quote: ExchangeQuote, rows: Allocation[]): boolean {
   }
   return rows.every((row, index) => {
     const leg = quote.legs[index];
-    if (row.offerId !== leg.offerId || matchAmountUnits(leg.targetAmount, 4) === null || matchAmountUnits(leg.sourceAmount, 4) === null
-        || !sameStoredAmount('0', leg.customerFee.feeAmount)
-        || !sameStoredAmount(leg.sourceAmount, leg.customerFee.totalSendDebitAmount)
-        || !sameStoredAmount(leg.targetAmount, leg.customerFee.netReceiveAmount)) return false;
+    if (row.offerId !== leg.offerId || matchAmountUnits(leg.targetAmount, 4) === null || matchAmountUnits(leg.sourceAmount, 4) === null) return false;
     if ('sendAmount' in row) return leg.instruction === 'SEND' && sameStoredAmount(row.sendAmount, leg.sourceAmount);
     if ('receiveAmount' in row) return leg.instruction === 'RECEIVE' && sameStoredAmount(row.receiveAmount, leg.targetAmount);
     return leg.instruction === 'USE_REMAINING_BUDGET';
@@ -205,7 +203,11 @@ export async function quoteExchange(userId: string, input: ExchangeQuoteInput, m
       || typeof value.partialCompletionPossible !== 'boolean' || !Array.isArray(value.legs) || !value.legs.length
       || value.legs.length > input.offerIds.length || !value.legs.every((leg) => isObject(leg)
         && typeof leg.offerId === 'string' && input.offerIds.includes(leg.offerId)
-        && isDecimal(leg.rate) && isDecimal(leg.sourceAmount) && isDecimal(leg.targetAmount) && validFee(leg.customerFee, userId))) {
+        && isDecimal(leg.rate) && isDecimal(leg.sourceAmount) && isDecimal(leg.targetAmount) && validFee(leg.customerFee, userId)
+        && leg.customerFee.role === 'MATCHER' && leg.customerFee.deductionSource === 'RECEIVE'
+        && leg.customerFee.feeCurrency === target && decimalUnits(leg.customerFee.feeAmount, minorUnits[target], 15) !== null
+        && sameStoredAmount(leg.sourceAmount, leg.customerFee.totalSendDebitAmount)
+        && validIncludedAmounts(leg.targetAmount, leg.customerFee.feeAmount, leg.customerFee.netReceiveAmount))) {
     throw new ExchangeApiError(`The Matching service returned an invalid quote. Reference ${reference}`);
   }
   const quote = value as unknown as ExchangeQuote;

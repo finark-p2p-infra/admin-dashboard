@@ -1,19 +1,14 @@
-import { decimalUnits, isCurrencyScale, type MinorUnits } from '../../shared/utils/matchAmount';
+import { decimalUnits, isCurrencyScale, matchAmountUnits, type MinorUnits } from '../../shared/utils/matchAmount';
 import type { NewFeeConfiguration } from './api/feesApi';
 
-type FeeTerms = Pick<NewFeeConfiguration, 'type' | 'method' | 'currency' | 'value' | 'minFee' | 'maxFee'>;
+type FeeTerms = Pick<NewFeeConfiguration, 'method' | 'currency' | 'value' | 'minFee' | 'maxFee'>;
 type FeeErrors = Partial<Record<'currency' | 'value' | 'minFee' | 'maxFee', string>>;
 
-/**
- * Check draft amounts against Fee's configuration column and the applicable funding or receipt currency.
- * A transaction rule is selected by the currency sent. Percentages remain rates at all times.
- */
+/** Check exact amounts in the selected currency. Percentage rates use Fee's full six-place scale. */
 export function validateFeeAmounts(values: FeeTerms, units: MinorUnits): FeeErrors {
   const errors: FeeErrors = {};
-  if (!isCurrencyScale(units[values.currency])) errors.currency = 'Choose an active currency.';
-  const receivers = values.type === 'Transaction'
-    ? Object.entries(units).filter(([code]) => code !== values.currency)
-    : Object.entries(units).filter(([code]) => code === values.currency && ['Deposit', 'Withdrawal'].includes(values.type));
+  const scale = units[values.currency];
+  if (!isCurrencyScale(scale)) errors.currency = 'Choose an active currency.';
   const amounts: Partial<Record<'value' | 'minFee' | 'maxFee', bigint>> = {};
   for (const field of ['value', 'minFee', 'maxFee'] as const) {
     const text = values[field]?.trim();
@@ -21,18 +16,26 @@ export function validateFeeAmounts(values: FeeTerms, units: MinorUnits): FeeErro
     const amount = decimalUnits(text, 6, 13);
     if (amount === null) {
       errors[field] = 'Enter up to 13 whole digits and six decimal places.';
-    } else if (field === 'value' && values.method === 'Percentage') {
-      if (amount > 100_000_000n) errors.value = 'Percentage must not exceed 100.';
-    } else {
-      const invalid = receivers.find(([, scale]) => decimalUnits(text, scale, 13) === null);
-      if (invalid) errors[field] = 'Use up to ' + invalid[1] + ' decimal places for ' + invalid[0] + ' receipts.';
-      else amounts[field] = amount;
-    }
+    } else if ((field !== 'value' || values.method === 'Flat') && isCurrencyScale(scale)
+        && decimalUnits(text, scale, 13) === null) {
+      errors[field] = 'Use up to ' + scale + ' decimal places for ' + values.currency + '.';
+    } else amounts[field] = amount;
   }
   if (amounts.minFee !== undefined && amounts.maxFee !== undefined && amounts.minFee > amounts.maxFee) {
     errors.maxFee = 'Maximum fee must be at least the minimum fee.';
   }
-  if (['Deposit', 'Withdrawal'].includes(values.type) && decimalUnits(values.value.trim(), 6, 13) === 0n
-      && amounts.minFee && amounts.minFee > 0n) errors.minFee = 'A zero fee cannot have a positive minimum.';
+  if (amounts.value === 0n && (amounts.minFee ?? 0n) > 0n) errors.minFee = 'A zero fee cannot have a positive minimum.';
   return errors;
+}
+
+/** Apply the principal minimum, currency scale and Fee's narrower 13-digit storage limit before preview. */
+export function validFeeGross(value: string, scale: number | undefined): boolean {
+  return matchAmountUnits(value, scale) !== null && decimalUnits(value, 6, 13) !== null;
+}
+
+/** Explain the effective lower bound and the narrower storage limit for both kinds of Fee preview. */
+export function feeGrossHint(scale: number | undefined): string {
+  if (!isCurrencyScale(scale)) return 'Currency precision unavailable.';
+  const minimum = scale === 0 ? '1' : scale === 1 ? '0.1' : '0.01';
+  return 'At least ' + minimum + ', up to 13 whole digits and ' + scale + ' decimal places.';
 }

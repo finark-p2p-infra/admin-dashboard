@@ -32,6 +32,26 @@ export function indicativeRate(values: OfferAmounts, minorUnits: MinorUnits): st
   return `${rate / RATE_SCALE}.${String(rate % RATE_SCALE).padStart(8, '0')}`;
 }
 
+/** Compute the gross value of one permitted match at the exact eight-place V2 rate. */
+function grossUnits(principal: bigint, rate: bigint, receiveScale: number): bigint {
+  const increment = 10n ** BigInt(4 - receiveScale);
+  return halfUp(principal * rate, RATE_SCALE * increment) * increment;
+}
+
+/** Quote the largest allowed single match. Fee remains authoritative for the deduction and net. */
+export function creatorExample(values: OfferAmounts, minorUnits: MinorUnits) {
+  const sendAmount = values.maximum || values.amount;
+  const sendScale = minorUnits[values.fromCurrency], receiveScale = minorUnits[values.toCurrency];
+  const principal = matchAmountUnits(sendAmount, sendScale);
+  const amount = matchAmountUnits(values.amount, sendScale);
+  const expected = matchAmountUnits(values.receiveAmount, receiveScale);
+  const rate = amount && expected && offerRate(amount, expected);
+  if (!rate || !principal || !amount || principal > amount) throw new Error('Check the offer amounts before reviewing the fee.');
+  const gross = grossUnits(principal, rate, receiveScale);
+  const receiveAmount = `${gross / 10_000n}.${String(gross % 10_000n).padStart(4, '0')}`;
+  return { sendAmount, receiveAmount };
+}
+
 /** Check new V2 terms using Wallet's active scales. Both match limits are in the maker's sending currency. */
 export function validateOfferAmounts(values: OfferAmounts, minorUnits: MinorUnits): Partial<Record<keyof OfferAmounts, string>> {
   const errors: Partial<Record<keyof OfferAmounts, string>> = {};
@@ -61,8 +81,7 @@ export function validateOfferAmounts(values: OfferAmounts, minorUnits: MinorUnit
     return errors;
   }
   // Offer prices the largest permitted leg once at the receiving scale. Inputs are in ten-thousandths.
-  const increment = 10n ** BigInt(4 - receiveScale);
-  const gross = halfUp(maximum * rate, RATE_SCALE * increment) * increment;
+  const gross = grossUnits(maximum, rate, receiveScale);
   const field = values.maximum ? 'maximum' : 'receiveAmount';
   if (gross >= 10n ** 19n) {
     errors[field] = 'The largest permitted match exceeds the receiving amount limit.';
