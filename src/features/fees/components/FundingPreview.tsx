@@ -2,16 +2,16 @@ import { useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Alert, Button, Divider, Stack, TextField, Typography } from '@mui/material';
 import { currencyMetadataQuery } from '../../users-wallets/api/usersApi';
-import { amountHint, matchAmountUnits } from '../../../shared/utils/matchAmount';
+import { feeGrossHint, validFeeGross } from '../feeAmounts';
 import { previewFunding, type FeeConfiguration } from '../api/feesApi';
 
-/** Use only the selected active version. A preview can create calculation history but never posts funds. */
+/** Preview the active version at Fee's storage precision. A preview may record history but never posts funds. */
 export default function FundingPreview({ config }: { config: FeeConfiguration }) {
   const [amount, setAmount] = useState('');
   const busy = useRef(false);
   const catalogue = useQuery(currencyMetadataQuery);
   const scale = catalogue.isSuccess ? catalogue.data.minorUnits[config.currency] : undefined;
-  const valid = matchAmountUnits(amount.trim(), scale) !== null;
+  const valid = validFeeGross(amount.trim(), scale);
   const result = useMutation({ mutationFn: (text: string) => previewFunding(config, text), retry: false });
 
   /** Send once on explicit request and clear stale results when the amount changes. */
@@ -28,7 +28,7 @@ export default function FundingPreview({ config }: { config: FeeConfiguration })
     <TextField label={'Gross amount (' + config.currency + ')'} size="small" value={amount}
       onChange={event => { setAmount(event.target.value); result.reset(); }}
       slotProps={{ htmlInput: { inputMode: 'decimal' } }} disabled={result.isPending}
-      error={!!amount && !valid} helperText={amountHint(config.currency, scale)} />
+      error={!!amount && !valid} helperText={feeGrossHint(scale)} />
     <Button variant="outlined" type="submit" disabled={!valid || result.isPending}>Preview fee</Button>
     {result.isError && <Alert severity="warning">{result.error.message}</Alert>}
     {result.isSuccess && <Stack role="status" spacing={0.5}>

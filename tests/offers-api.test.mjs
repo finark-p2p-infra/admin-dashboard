@@ -154,6 +154,36 @@ test('offer listing uses admin filters and preserves decimal precision', async (
   assert.equal(result.content[0].expectedReceiveAmount, undefined);
 });
 
+test('admin exclusions are independent and preserve server sorting, page counts and contradictory filters', async () => {
+  const userId = JSON.parse(offer).userId;
+  let query;
+  globalThis.fetch = async url => {
+    const request = new URL(url, 'http://localhost');
+    assert.equal(request.pathname, '/api/v1/admin/offers');
+    query = request.searchParams;
+    return query.get('status') === 'CANCELLED' ? pageResponse('', '"page":0,"size":20,"totalElements":0')
+      : pageResponse(offer.replace('"OPEN"', '"FULLY_FILLED"'), '"page":1,"size":1,"totalElements":3');
+  };
+  for (const excludeCancelled of [false, true]) {
+    for (const excludeExpired of [false, true]) {
+      const result = await api.listOffers({ excludeCancelled, excludeExpired, userId, status: 'FULLY_FILLED', page: 1, size: 1 });
+      assert.equal(query.get('excludeCancelled'), excludeCancelled ? 'true' : null);
+      assert.equal(query.get('excludeExpired'), excludeExpired ? 'true' : null);
+      assert.equal(query.get('userId'), userId);
+      assert.equal(query.get('status'), 'FULLY_FILLED');
+      assert.equal(query.get('page'), '1');
+      assert.equal(query.get('size'), '1');
+      assert.deepEqual(query.getAll('sort'), ['createdAt,desc', 'id,asc']);
+      assert.equal(result.totalPages, 3);
+      assert.equal(result.content[0].status, 'FULLY_FILLED');
+    }
+  }
+  const empty = await api.listOffers({ status: 'CANCELLED', excludeCancelled: true });
+  assert.equal(query.get('excludeCancelled'), 'true');
+  assert.equal(empty.totalElements, 0);
+  assert.deepEqual(empty.content, []);
+});
+
 test('malformed metadata and unsupported statuses do not appear to be complete offer pages', async () => {
   globalThis.fetch = async () => pageResponse(offer, '"page":0,"size":0,"totalElements":1');
   await assert.rejects(api.listOffers(), /invalid pagination/);
@@ -252,14 +282,19 @@ test('an uncertain historical offer retains its key and all four-place terms unt
   assert.deepEqual(JSON.parse(attempts[0].init.body), saved);
 });
 
-test('cancellation uses the supplied key and reason and parses the released amount exactly', async () => {
+test('cancellation keeps the supplied key and reason and leaves release to separate recovery', async () => {
   let request;
-  globalThis.fetch = async (url, init) => { request = { url, init }; return new Response('{"offerId":"ae86aa75-1c52-4e1e-a93f-70966bed7714","adminId":"00000000-0000-4000-8000-000000000001","status":"CANCELLED","releasedAmount":12345678901234.1233,"reason":"Operator request","cancelledAt":"2030-01-01T00:00:00Z"}'); };
+  const receipt = '{"offerId":"ae86aa75-1c52-4e1e-a93f-70966bed7714","adminId":"00000000-0000-4000-8000-000000000001","status":"CANCELLED","releasedAmount":0.0000,"reason":"Operator request","cancelledAt":"2030-01-01T00:00:00Z"}';
+  globalThis.fetch = async (url, init) => { request = { url, init }; return new Response(receipt); };
   const result = await api.cancelOffer('ae86aa75-1c52-4e1e-a93f-70966bed7714', 'cancel-key', 'Operator request');
   assert.equal(request.url, '/api/v1/admin/offers/ae86aa75-1c52-4e1e-a93f-70966bed7714/cancel');
   assert.equal(request.init.headers['Idempotency-Key'], 'cancel-key');
   assert.deepEqual(JSON.parse(request.init.body), { reason: 'Operator request' });
-  assert.equal(result.releasedAmount, '12345678901234.1233');
+  assert.equal(result.releasedAmount, '0.0000');
+  for (const invalid of [receipt.replace('0.0000', '0.0001'), receipt.replace('Operator request', 'Other reason')]) {
+    globalThis.fetch = async () => new Response(invalid);
+    await assert.rejects(api.cancelOffer(matchedOfferId, 'cancel-key', 'Operator request'), api.uncertainOutcome);
+  }
 });
 
 test('cancel responses for another offer are treated as unknown results', async () => {
@@ -346,6 +381,18 @@ test('admin and marketplace reads accept explicit no-expiry and reject a malform
   assert.equal(page.content[0].remainingAmount, '12.3456');
   globalThis.fetch = async () => pageResponse(openEnded.replace('"expiresAt":null', '"expiresAt":"unknown"'));
   await assert.rejects(api.listOffers(), /invalid offer/);
+});
+
+test('expired terms are refused before a new request but an interrupted creation replays exactly', async () => {
+  const expired = { ...payload, autoExpire: true, expiresAt: '2020-01-01T00:00:00Z' };
+  const userId = JSON.parse(offer).userId;
+  let sent;
+  globalThis.fetch = async (url, init) => { sent = init; return offerReceipt(expired); };
+  await assert.rejects(api.createOffer(userId, 'new', expired, units), { code: 'INVALID_OFFER_EXPIRY' });
+  assert.equal(sent, undefined);
+  await api.submitSavedOffer(userId, 'original', expired);
+  assert.equal(sent.headers['Idempotency-Key'], 'original');
+  assert.deepEqual(JSON.parse(sent.body), expired);
 });
 
 test('open-ended creation sends the original key without a timestamp', async () => {
@@ -513,4 +560,42 @@ test('routing and server failures cannot impersonate a local identity refusal', 
     globalThis.fetch = async () => Response.json({ code: 'ADMIN_IDENTITY_NOT_CONFIGURED' }, { status });
     await assert.rejects(api.cancelOffer(matchedOfferId, 'key', 'reviewed'), api.uncertainOutcome);
   }
+});
+
+test('review the largest permitted match for the creator and preserve the approved rule on replay', async () => {
+  const owner = JSON.parse(offer).userId;
+  const terms = { amount: '100', receiveAmount: '100000', minimum: '', maximum: '50', fromCurrency: 'CAD', toCurrency: 'NGN' };
+  const preview = { feeConfigId: matchedOfferId, feeConfigVersion: 4, feeCurrency: 'NGN', deductionSource: 'RECEIVE',
+    totalSendDebitAmount: 50, feeAmount: 500, netReceiveAmount: 49500 };
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    if (url === '/api/v1/fees/settlements/participant-preview') return Response.json(preview);
+    if (calls.length === 2) throw Error('lost');
+    return offerReceipt(JSON.parse(init.body));
+  };
+  const price = await api.previewCreatorFee(owner, terms, units);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].init.headers['X-User-Id'], owner);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { role: 'CREATOR', sendCurrency: 'CAD', receiveCurrency: 'NGN',
+    sendAmount: '50', receiveAmount: '50000.0000' });
+  assert.equal(price.netReceiveAmount, '49500');
+  const reviewed = { ...payload, amount: '100', expectedReceiveAmount: '100000', maxMatchAmount: '50',
+    creatorFeeConfigId: price.feeConfigId };
+  await assert.rejects(api.createOffer(owner, 'approved-key', reviewed, units));
+  await api.submitSavedOffer(owner, 'approved-key', reviewed);
+  assertSameCommand(calls[1], calls[2]);
+  assert.equal(JSON.parse(calls[1].init.body).creatorFeeConfigId, matchedOfferId);
+  for (const change of [{ feeConfigId: null }, { feeAmount: 501 }, { totalSendDebitAmount: 51 },
+    { feeCurrency: 'CAD' }, { deductionSource: 'SEND' }, { netReceiveAmount: 0 }]) {
+    globalThis.fetch = async () => Response.json({ ...preview, ...change });
+    await assert.rejects(api.previewCreatorFee(owner, terms, units), /verified/);
+  }
+  globalThis.fetch = async () => Response.json({ ...preview, feeAmount: 0, netReceiveAmount: 50000 });
+  assert.equal((await api.previewCreatorFee(owner, terms, units)).feeAmount, '0');
+  const stale = { errorCode: 'CREATOR_PRICE_CHANGED', message: 'The creator fee changed. Review the new price before creating an offer.' };
+  globalThis.fetch = async () => Response.json(stale, { status: 409 });
+  await assert.rejects(api.createOffer(owner, 'fresh-key', reviewed, units), { confirmedRefusal: true });
+  stale.errorCode = 'IDEMPOTENCY_CONFLICT';
+  await assert.rejects(api.createOffer(owner, 'fresh-key', reviewed, units), { confirmedRefusal: false });
 });

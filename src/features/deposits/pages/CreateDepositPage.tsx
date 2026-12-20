@@ -3,10 +3,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { Alert, Autocomplete, Box, Button, Card, CircularProgress, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { currencyMetadataQuery, getAvailability, listUsers } from '../../users-wallets/api/usersApi';
+import { fullAmountLabel } from '../../../shared/fullAmount';
 import { amountHint, matchAmountUnits } from '../../../shared/utils/matchAmount';
 import type { UserRecord } from '../../users-wallets/types';
-import { createDeposit, submitSavedDeposit, type CreateDepositAttempt, type CreatedDeposit } from '../api/createDepositApi';
-import { isDefinitiveFirstRejection } from '../api/depositsApi';
+import { canRestartDepositCreation, createDeposit, previewDeposit, submitSavedDeposit, validDepositPrice,
+  type CreateDepositAttempt, type CreatedDeposit } from '../api/createDepositApi';
 
 const storageKey = 'p2p-admin.pending-deposit-create';
 
@@ -18,12 +19,12 @@ function readPending(): { attempt: CreateDepositAttempt | null; unavailable: boo
     const value = JSON.parse(raw) as CreateDepositAttempt;
     if (!value || !/^[0-9a-f-]{36}$/i.test(value.userId) || !/^[0-9a-f-]{36}$/i.test(value.key)
       || typeof value.userLabel !== 'string' || typeof value.currency !== 'string' || !/^[A-Z]{3}$/.test(value.currency)
-      || matchAmountUnits(value.amount, 4) === null) throw new Error('Invalid pending request');
+      || !validDepositPrice(value) || matchAmountUnits(value.amount, 4) === null) throw new Error('Invalid pending request');
     return { attempt: value, unavailable: false };
   } catch { return { attempt: null, unavailable: true }; }
 }
 
-/** Create a test deposit and show the server-confirmed split before the separate admin decision. */
+/** Review and confirm a priced deposit, retaining the original amounts and key for uncertain requests. */
 export default function CreateDepositPage() {
   const [user, setUser] = useState<UserRecord | null>(null);
   const [input, setInput] = useState('');
@@ -31,6 +32,7 @@ export default function CreateDepositPage() {
   const [currency, setCurrency] = useState('');
   const [amount, setAmount] = useState('');
   const [pendingState, setPendingState] = useState(readPending);
+  const [review, setReview] = useState<CreateDepositAttempt | null>(null);
   const [result, setResult] = useState<CreatedDeposit | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -44,7 +46,7 @@ export default function CreateDepositPage() {
   const scale = metadata.data?.minorUnits[currency];
   const unavailable = !metadata.data || metadata.isError || metadata.isFetching;
 
-  /** Persist the exact request before sending and retain it if the outcome is unknown. */
+  /** Keep the original key through uncertainty. A confirmed price refusal requires a fresh preview and key. */
   async function send(attempt: CreateDepositAttempt) {
     if (busyRef.current) return;
     const hadEarlierAttempt = Boolean(pendingState.attempt);
@@ -52,28 +54,41 @@ export default function CreateDepositPage() {
     try {
       sessionStorage.setItem(storageKey, JSON.stringify(attempt));
       setPendingState({ attempt, unavailable: false });
+      setReview(null);
     } catch { setError('Unable to save recovery details. No deposit was sent.'); setBusy(false); busyRef.current = false; return; }
     try {
       const created = await (hadEarlierAttempt ? submitSavedDeposit(attempt) : createDeposit(attempt, metadata.data!.minorUnits));
       sessionStorage.removeItem(storageKey); setPendingState({ attempt: null, unavailable: false });
       setResult(created); void client.invalidateQueries({ queryKey: ['admin-deposits'] });
     } catch (err) {
-      if (isDefinitiveFirstRejection(err, hadEarlierAttempt)) {
-        try { sessionStorage.removeItem(storageKey); setPendingState({ attempt: null, unavailable: false }); } catch { /* Keep the recovery record if storage cannot be changed. */ }
-        setError(err instanceof Error ? err.message : 'The deposit was rejected.');
+      if (canRestartDepositCreation(err, hadEarlierAttempt)) {
+        try { sessionStorage.removeItem(storageKey); setPendingState({ attempt: null, unavailable: false }); }
+        catch { setError('Unable to clear the saved request. Restore session storage and retry.'); return; }
+        setError(err.confirmedRefusal ? 'The deposit fee changed. Preview the new amounts before confirming.' : err.message);
       } else setError(`${err instanceof Error ? err.message : 'The request failed.'} Check the deposit status before retrying this request.`);
     }
     finally { setBusy(false); busyRef.current = false; }
   }
 
-  /** Validate the chosen user, active wallet and exact amount before creating the request. */
-  function submit(event: FormEvent) {
+  /** Start a new priced review or send standalone instructions. A priced deposit requires a second, explicit confirmation. */
+  async function submit(event: FormEvent) {
     event.preventDefault(); setError('');
     if (!user || unavailable || !supported.some(w => w.currency === currency) || wallets.isFetching || wallets.isError) {
       setError('Select a user and a supported active wallet.'); return;
     }
     if (matchAmountUnits(amount.trim(), scale) === null) { setError(amountHint(currency, scale)); return; }
-    if (!pendingState.attempt && !pendingState.unavailable) void send({ userId: user.id, userLabel: `${user.name} · ${user.email}`, key: crypto.randomUUID(), currency, amount: amount.trim() });
+    if (busyRef.current || pendingState.attempt || pendingState.unavailable) return;
+    if (review) {
+      if (review.userId === user.id && review.currency === currency && review.amount === amount.trim()) return send(review);
+      setReview(null); setError('Review the selected wallet and amount again.'); return;
+    }
+    const draft = { userId: user.id, userLabel: `${user.name} · ${user.email}`, currency, amount: amount.trim() };
+    // Standalone Deposit accepts instructions only. The development stack installs inclusive pricing.
+    if (!fullAmountLabel) return send({ ...draft, key: crypto.randomUUID() });
+    busyRef.current = true; setBusy(true); setResult(null);
+    try { setReview(await previewDeposit(draft, metadata.data.minorUnits)); }
+    catch (err) { setError(err instanceof Error ? err.message : 'Unable to verify the deposit fee.'); }
+    finally { busyRef.current = false; setBusy(false); }
   }
 
   return <Box><Typography variant="h4" component="h1">Create test deposit</Typography>
@@ -91,16 +106,20 @@ export default function CreateDepositPage() {
         getOptionLabel={option => `${option.name} · ${option.email}`} isOptionEqualToValue={(a,b) => a.id === b.id}
         onInputChange={(_, value, reason) => { setInput(value); if (reason === 'input' && user) { setUser(null); setCurrency(''); } }}
         onChange={(_, value) => { setUser(value); setCurrency(''); }} loading={users.isFetching}
-        disabled={busy || Boolean(pendingState.attempt) || pendingState.unavailable}
+        disabled={busy || Boolean(review) || Boolean(pendingState.attempt) || pendingState.unavailable}
         renderInput={params => <TextField {...params} label="User" helperText={users.isError ? users.error.message : 'Search active users by name or email.'} error={users.isError} />} />
       {wallets.isError && <Alert severity="error" action={<Button onClick={() => void wallets.refetch()}>Retry</Button>}>{wallets.error.message}</Alert>}
       {metadata.isError && !pendingState.attempt && <Alert severity="error" action={<Button onClick={() => void metadata.refetch()}>Retry</Button>}>{metadata.error.message}</Alert>}
       {user && wallets.isSuccess && !unavailable && supported.length === 0 && <Alert severity="warning">This user needs an active wallet in a supported currency.</Alert>}
-      <TextField select label="Wallet currency" value={currency} onChange={e => { setCurrency(e.target.value); setError(''); }} disabled={!user || unavailable || wallets.isFetching || wallets.isError || busy || Boolean(pendingState.attempt)}>
+      <TextField select label="Wallet currency" value={currency} onChange={e => { setCurrency(e.target.value); setError(''); }} disabled={!user || unavailable || wallets.isFetching || wallets.isError || busy || Boolean(review) || Boolean(pendingState.attempt)}>
         {supported.map(w => <MenuItem key={w.currency} value={w.currency}>{w.currency}</MenuItem>)}
       </TextField>
-      <TextField label="Amount" value={amount} onChange={e => { setAmount(e.target.value); setError(''); }} disabled={busy || Boolean(pendingState.attempt)}
+      <TextField label="Amount" value={amount} onChange={e => { setAmount(e.target.value); setError(''); }} disabled={busy || Boolean(review) || Boolean(pendingState.attempt)}
         slotProps={{ htmlInput: { inputMode: 'decimal' } }} helperText={amountHint(currency, scale)} />
-      <Button type="submit" variant="contained" disabled={busy || unavailable || !user || !currency || pendingState.unavailable || Boolean(pendingState.attempt)} startIcon={busy ? <CircularProgress size={18} /> : undefined}>{busy ? 'Creating…' : 'Create deposit'}</Button>
+      {review?.confirmedPricing && <Alert severity="info" role="status">
+        Gross deposit · {review.confirmedPricing.grossAmount} {currency} · Included fee · {review.confirmedPricing.feeAmount} {currency} · Net Wallet credit · {review.confirmedPricing.netAmount} {currency}
+      </Alert>}
+      <Button type="submit" variant="contained" disabled={busy || unavailable || !user || !currency || pendingState.unavailable || Boolean(pendingState.attempt)} startIcon={busy ? <CircularProgress size={18} /> : undefined}>{busy ? 'Checking…' : review ? 'Confirm deposit' : fullAmountLabel ? 'Preview deposit' : 'Create deposit'}</Button>
+      {review && <Button disabled={busy} onClick={() => { setReview(null); setError(''); }}>Edit deposit</Button>}
     </Stack></Box></Card></Box>;
 }

@@ -4,7 +4,7 @@ import { loadApi } from './load-api.mjs';
 
 const users = await loadApi('users-wallets/api/usersApi');
 const { matchAmountUnits, sameStoredAmount, displayAmount } = await loadApi('shared/utils/matchAmount');
-const { validateFeeAmounts } = await loadApi('fees/feeAmounts');
+const { validateFeeAmounts, validFeeGross } = await loadApi('fees/feeAmounts');
 const { safeMessage } = await loadApi('shared/http/apiErrors');
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
@@ -54,17 +54,34 @@ test('balances and confirmations retain historical fractions and never round awa
   assert.equal(sameStoredAmount('999999999999999.9998', '999999999999999.9999'), false);
 });
 
-test('participant fees use receipt precision, percentages retain six places and bounds compare exactly', () => {
-  const terms = { type:'Transaction', method:'Percentage', currency:'AAA', value:'2.123456', minFee:'0.0100' };
+test('receipt and source fees use only their selected currency, with six-place rates and exact bounds', () => {
+  const terms = { type:'Offer creator', method:'Percentage', currency:'CAD', value:'120.123456', minFee:'0.0100' };
   const units = { AAA: 0, CAD: 2, BBB: 3 };
-  assert.deepEqual(validateFeeAmounts(terms, units), {});
-  assert.match(validateFeeAmounts({...terms, method:'Flat'}, units).value, /2 decimal places for CAD/);
-  assert.match(validateFeeAmounts({...terms, currency:'CAD'}, units).minFee, /0 decimal places for AAA/);
-  assert.match(validateFeeAmounts({...terms, maxFee:'0.019'}, units).maxFee, /2 decimal places/);
-  assert.match(validateFeeAmounts({...terms, value:'100.000001'}, units).value, /exceed 100/);
-  assert.match(validateFeeAmounts({...terms, value:'1.0000001'}, units).value, /six decimal/);
-  assert.match(validateFeeAmounts({...terms, minFee:'9999999999999.99', maxFee:'9999999999999.98'}, units).maxFee, /minimum/);
+  for (const type of ['Offer creator', 'Matcher', 'Transfer', 'Deposit', 'Withdrawal']) {
+    const rule = { ...terms, type };
+    assert.deepEqual(validateFeeAmounts(rule, units), {});
+    assert.match(validateFeeAmounts({...rule, method:'Flat'}, units).value, /2 decimal places for CAD/);
+    assert.match(validateFeeAmounts({...rule, currency:'AAA'}, units).minFee, /0 decimal places for AAA/);
+    assert.match(validateFeeAmounts({...rule, maxFee:'0.019'}, units).maxFee, /2 decimal places/);
+    assert.deepEqual(validateFeeAmounts({...rule, value:'9999999999999.999999'}, units), {});
+    assert.deepEqual(validateFeeAmounts({...rule, method:'Flat', value:'0.019', currency:'BBB'}, units), {});
+    for (const value of ['1.0000001', '10000000000000', '-1', '1e3']) {
+      assert.match(validateFeeAmounts({...rule, value}, units).value, /six decimal/);
+    }
+    assert.match(validateFeeAmounts({...rule, minFee:'9999999999999.99', maxFee:'9999999999999.98'}, units).maxFee, /minimum/);
+    assert.match(validateFeeAmounts({...rule, value:'0.000000'}, units).minFee, /positive minimum/);
+    assert.deepEqual(validateFeeAmounts({...rule, value:'0', minFee:'0'}, units), {});
+  }
   assert.match(validateFeeAmounts(terms, {}).currency, /active/);
+});
+
+test('draft previews require the currency precision, 13 whole digits and a positive gross amount', () => {
+  assert.equal(validFeeGross('0.01', 2), true);
+  assert.equal(validFeeGross('9999999999999.99', 2), true);
+  assert.equal(validFeeGross('10000000000000', 2), false);
+  assert.equal(validFeeGross('0.001', 3), false);
+  assert.equal(validFeeGross('0.019', 2), false);
+  assert.equal(validFeeGross('1', undefined), false);
 });
 
 test('only documented precision errors reach the dashboard', () => {

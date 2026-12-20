@@ -1,7 +1,7 @@
-import { parseLosslessJson } from '../../fees/api/feesApi';
+import { parseFinancialEvidence, parseLosslessJson } from '../../fees/api/feesApi';
 import { apiRequest, DashboardApiError, isSafeReference } from '../../../shared/http/apiErrors';
-import { amountHint, decimalUnits, isCurrencyScale, matchAmountUnits, sameStoredAmount, type MinorUnits } from '../../../shared/utils/matchAmount';
-import { validateOfferAmounts } from '../offerAmounts';
+import { amountHint, decimalUnits, isCurrencyScale, matchAmountUnits, sameStoredAmount, validIncludedAmounts, type MinorUnits } from '../../../shared/utils/matchAmount';
+import { creatorExample, validateOfferAmounts, type OfferAmounts } from '../offerAmounts';
 
 export type OfferStatus = 'OPEN' | 'PARTIALLY_FILLED' | 'FULLY_FILLED' | 'EXPIRED' | 'CANCELLED';
 
@@ -43,7 +43,7 @@ export interface MarketplaceSearch {
 export interface CreateOfferPayload {
   fromCurrency: string; toCurrency: string; amount: string; expectedReceiveAmount: string;
   minMatchAmount: string | null; maxMatchAmount: string | null;
-  expiresAt?: string | null; autoExpire?: boolean;
+  expiresAt?: string | null; autoExpire?: boolean; creatorFeeConfigId?: string;
 }
 export interface CancelOfferResponse {
   offerId: string; adminId: string; status: 'CANCELLED'; releasedAmount: string; reason: string; cancelledAt: string;
@@ -205,19 +205,24 @@ function mapOffer(value: unknown): Offer {
   return offer as unknown as Offer;
 }
 
-/** Fetch a page of admin offers, forwarding only the filters the service supports. */
-export async function listOffers(filters: { status?: OfferStatus; userId?: string; page?: number; size?: number } = {}): Promise<OfferPage> {
+/** Let Offer apply effective status and independent exclusions before counting and paging. */
+export async function listOffers(filters: {
+  status?: OfferStatus; userId?: string; excludeCancelled?: boolean; excludeExpired?: boolean; page?: number; size?: number;
+} = {}): Promise<OfferPage> {
   const query = new URLSearchParams({ page: String(filters.page ?? 0), size: String(filters.size ?? 20) });
   // Stable sorting makes paginated navigation deterministic when timestamps tie.
   query.append('sort', 'createdAt,desc');
   query.append('sort', 'id,asc');
   if (filters.status) query.set('status', filters.status);
   if (filters.userId) query.set('userId', filters.userId);
+  if (filters.excludeCancelled) query.set('excludeCancelled', 'true');
+  if (filters.excludeExpired) query.set('excludeExpired', 'true');
   const result = await request(`/api/v1/admin/offers?${query}`) as { content?: unknown; page?: unknown; size?: unknown; totalElements?: unknown } | null;
   const raw = [result?.page, result?.size, result?.totalElements];
   const [page, size, totalElements] = raw.map(Number);
   if (!Array.isArray(result?.content) || !raw.every((v) => typeof v === 'string' && /^\d+$/.test(v))
       || ![page, size, totalElements].every(Number.isSafeInteger) || page < 0 || size < 1 || totalElements < 0
+      || page !== (filters.page ?? 0) || size !== (filters.size ?? 20)
       || result.content.length > size || result.content.length > totalElements) {
     throw new OfferApiError('The Offer service returned invalid pagination information.');
   }
@@ -293,7 +298,7 @@ export async function listOfferMatches(offerId: string, page = 0): Promise<Offer
     totalElements, totalPages, first: result.first, last: result.last };
 }
 
-/** Verify new V2 terms against the active currency scales without rewriting the reviewed payload. */
+/** Validate new V2 terms and expiry here so exact replays remain possible after the original deadline. */
 export async function createOffer(userId: string, key: string, payload: CreateOfferPayload, minorUnits: MinorUnits): Promise<Offer> {
   const errors = validateOfferAmounts({
     fromCurrency: payload.fromCurrency, toCurrency: payload.toCurrency, amount: payload.amount,
@@ -301,11 +306,46 @@ export async function createOffer(userId: string, key: string, payload: CreateOf
   }, minorUnits);
   const message = Object.values(errors)[0];
   if (message) throw new OfferApiError(message, 400, 'INVALID_OFFER_AMOUNT');
+  if ((payload.autoExpire === true || payload.expiresAt != null)
+      && (!payload.expiresAt || Date.parse(payload.expiresAt) <= Date.now())) {
+    throw new OfferApiError('Select a future expiry date and time.', 400, 'INVALID_OFFER_EXPIRY');
+  }
   return submitSavedOffer(userId, key, payload);
 }
 
-/** Submit the saved key and terms unchanged. A contradictory receipt must leave recovery available. */
+/**
+ * Preview only the creator’s receiving fee for one match. Never infer an unavailable fee or debit.
+ * @returns The reviewed fee version and amounts to show before reserving the sender’s funds.
+ */
+export async function previewCreatorFee(userId: string, values: OfferAmounts, minorUnits: MinorUnits) {
+  const { fromCurrency, toCurrency } = values;
+  if (!uuidPattern.test(userId) || fromCurrency === toCurrency || Object.keys(validateOfferAmounts(values, minorUnits)).length) {
+    throw new OfferApiError('Review the offer details before pricing.', 400);
+  }
+  const sample = creatorExample(values, minorUnits);
+  const { body, correlationId } = await apiRequest('/api/v1/fees/settlements/participant-preview', {
+    service: 'Fee', parse: parseFinancialEvidence, expectedStatus: 200, uncertain: '',
+    init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': userId },
+      body: JSON.stringify({ role: 'CREATOR', sendCurrency: fromCurrency, receiveCurrency: toCurrency, ...sample }) },
+  });
+  const price = body as Record<string, unknown> | null;
+  if (!price || typeof price.feeConfigId !== 'string' || !uuidPattern.test(price.feeConfigId)
+      || typeof price.feeConfigVersion !== 'string' || !/^[1-9]\d*$/.test(price.feeConfigVersion)
+      || price.feeCurrency !== toCurrency || price.deductionSource !== 'RECEIVE'
+      || !sameStoredAmount(sample.sendAmount, price.totalSendDebitAmount)
+      || typeof price.feeAmount !== 'string' || decimalUnits(price.feeAmount, minorUnits[toCurrency], 15) === null
+      || typeof price.netReceiveAmount !== 'string' || !validIncludedAmounts(sample.receiveAmount, price.feeAmount, price.netReceiveAmount)) {
+    throw new Error('The creator fee could not be verified. Reference ' + correlationId);
+  }
+  return { ...sample, feeConfigId: price.feeConfigId, version: price.feeConfigVersion,
+    feeAmount: price.feeAmount, netReceiveAmount: price.netReceiveAmount };
+}
+
+/** Submit the reviewed rule, saved key and amounts unchanged. A contradictory receipt leaves recovery available. */
 export async function submitSavedOffer(userId: string, key: string, payload: CreateOfferPayload): Promise<Offer> {
+  if (payload.creatorFeeConfigId !== undefined && !uuidPattern.test(payload.creatorFeeConfigId)) {
+    throw new OfferApiError('Review the creator fee before submitting.', 400);
+  }
   const amounts = [payload.amount, payload.expectedReceiveAmount, payload.minMatchAmount, payload.maxMatchAmount];
   if (typeof payload.amount !== 'string' || typeof payload.expectedReceiveAmount !== 'string'
       || !amounts.every((value) => value === null || decimalUnits(value, 4, 15) !== null)) {
@@ -320,9 +360,11 @@ export async function submitSavedOffer(userId: string, key: string, payload: Cre
   const body: CreateOfferPayload = { fromCurrency: payload.fromCurrency, toCurrency: payload.toCurrency,
     amount: payload.amount, expectedReceiveAmount: payload.expectedReceiveAmount,
     minMatchAmount: payload.minMatchAmount, maxMatchAmount: payload.maxMatchAmount,
-    expiresAt: payload.expiresAt, autoExpire: payload.autoExpire };
+    expiresAt: payload.expiresAt, autoExpire: payload.autoExpire, creatorFeeConfigId: payload.creatorFeeConfigId };
   const receipt = await apiRequest('/api/v2/offers', { service: 'Offer', error: OfferApiError,
-    parse: parseLosslessJson, expectedStatus: 201, init: {
+    confirmsRefusal: (error, status) => status === 409 && error.errorCode === 'CREATOR_PRICE_CHANGED'
+      && error.message === 'The creator fee changed. Review the new price before creating an offer.',
+    parse: parseFinancialEvidence, expectedStatus: 201, init: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-User-ID': userId, 'Idempotency-Key': key },
     body: JSON.stringify(body) } });
@@ -337,15 +379,16 @@ export async function submitSavedOffer(userId: string, key: string, payload: Cre
   throw new OfferApiError('Check the offer and wallet before proceeding.', undefined, undefined, undefined, receipt.correlationId, true);
 }
 
-/** Cancel an offer; a lost response must be reconciled because successful replays are not stored. */
+/** Confirm cancellation only with the original reason and no release. Fund recovery is a separate operation. */
 export async function cancelOffer(offerId: string, key: string, reason: string): Promise<CancelOfferResponse> {
   const { body: value, correlationId } = await apiRequest(`/api/v1/admin/offers/${encodeURIComponent(offerId)}/cancel`, {
     service: 'Offer', error: OfferApiError, parse: parseLosslessJson, expectedStatus: 200, init: { method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify({ reason }) } });
   const result = value as Record<string, unknown> | null;
   if (!result || result.offerId !== offerId || result.status !== 'CANCELLED'
-      || typeof result.adminId !== 'string' || typeof result.reason !== 'string' || typeof result.cancelledAt !== 'string'
-      || !isNonnegativeDecimal(result.releasedAmount)) {
+      || typeof result.adminId !== 'string' || !uuidPattern.test(result.adminId)
+      || result.reason !== reason.trim() || !isOffsetTimestamp(result.cancelledAt)
+      || !sameStoredAmount('0', result.releasedAmount)) {
     throw new OfferApiError('The Offer service returned an invalid cancellation response.', undefined, undefined, undefined, correlationId, true);
   }
   return result as unknown as CancelOfferResponse;

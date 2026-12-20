@@ -1,63 +1,60 @@
 import { useEffect, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { currencyMetadataQuery } from '../../users-wallets/api/usersApi';
-import { validateFeeAmounts } from '../feeAmounts';
+import { feeGrossHint, validFeeGross, validateFeeAmounts } from '../feeAmounts';
 import type { MinorUnits } from '../../../shared/utils/matchAmount';
 import type { FormEvent } from 'react';
 import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
-import AccountBalanceWalletOutlinedIcon from '@mui/icons-material/AccountBalanceWalletOutlined';
-import ArrowOutwardRoundedIcon from '@mui/icons-material/ArrowOutwardRounded';
-import SouthWestRoundedIcon from '@mui/icons-material/SouthWestRounded';
 import {
-  Alert, Box, Button, Card, Chip, CircularProgress, Divider, FormControl, FormControlLabel, FormLabel,
-  MenuItem, Radio, RadioGroup, Stack, Step, StepLabel, Stepper, TextField, Typography,
+  Alert, Box, Button, Card, Chip, CircularProgress, Divider, MenuItem, Stack, Step, StepLabel, Stepper,
+  TextField, Typography,
 } from '@mui/material';
-import { createFeeConfig, feeTypes, FeeApiError, uncertainFeeWrite } from '../api/feesApi';
-import type { FeeType, NewFeeConfiguration } from '../api/feesApi';
+import {
+  activationRestriction, configurableFeeTypes, createFeeConfig, FeeApiError, isExchangeFee,
+  previewFeeConfig, uncertainFeeWrite, type ConfigurableFeeType, type FeeConfiguration,
+  type FeeMethod, type NewFeeConfiguration,
+} from '../api/feesApi';
 import DateTimeField from '../../../shared/components/DateTimeField';
 
-type FeeMethod = 'Percentage' | 'Flat';
-type Collection = 'Send amount' | 'Receive amount' | 'Available wallet balance';
-type CurrencySide = 'Sending currency' | 'Receiving currency';
-
 interface FormValues {
-  type: FeeType;
+  type: ConfigurableFeeType;
   currency: string;
   method: FeeMethod;
   value: string;
   minFee: string;
   maxFee: string;
-  collection: Collection;
-  feeCurrency: CurrencySide;
   effectiveFrom: string;
   effectiveTo: string;
 }
 
 type FormErrors = Partial<Record<'currency' | 'value' | 'minFee' | 'maxFee' | 'effectiveFrom' | 'effectiveTo', string>>;
 
-const steps = ['Fee details', 'Collection', 'Review'];
+const steps = ['Fee details', 'Review and preview'];
 const pendingFeeKey = 'p2p-admin.pending-fee-config.v1';
 const initialValues: FormValues = {
-  type: 'Transaction', currency: '', method: 'Percentage', value: '', minFee: '', maxFee: '',
-  collection: 'Receive amount', feeCurrency: 'Receiving currency', effectiveFrom: '', effectiveTo: '',
+  type: 'Offer creator', currency: '', method: 'Percentage', value: '', minFee: '', maxFee: '',
+  effectiveFrom: '', effectiveTo: '',
 };
-const collections: { value: Collection; description: string; icon: typeof ArrowOutwardRoundedIcon }[] = [
-  { value: 'Send amount', description: 'Add the fee to the amount the participant sends.', icon: ArrowOutwardRoundedIcon },
-  { value: 'Receive amount', description: 'Deduct the fee from the amount the participant receives.', icon: SouthWestRoundedIcon },
-  { value: 'Available wallet balance', description: 'Collect the fee from the participant’s available wallet balance.', icon: AccountBalanceWalletOutlinedIcon },
-];
+
+/** Build the same exact draft for pricing and creation after the local dates have been validated. */
+function reviewedDraft(values: FormValues): NewFeeConfiguration {
+  return { type: values.type, currency: values.currency, method: values.method, value: values.value.trim(),
+    minFee: values.minFee.trim() || undefined, maxFee: values.maxFee.trim() || undefined, status: 'Draft',
+    effectiveFrom: new Date(values.effectiveFrom).toISOString(),
+    effectiveTo: values.effectiveTo ? new Date(values.effectiveTo).toISOString() : undefined };
+}
 
 /** Summarize the saved command so an operator can find it after a reload. */
 function describePending(raw: string): string {
   try {
-    const item = JSON.parse(raw) as Partial<NewFeeConfiguration>;
+    const item = JSON.parse(raw) as Partial<FeeConfiguration>;
     if (typeof item.type === 'string' && typeof item.currency === 'string' && typeof item.method === 'string'
         && typeof item.value === 'string' && typeof item.effectiveFrom === 'string') {
       return [
         `Type: ${item.type}`, `Rule currency: ${item.currency}`, `Method: ${item.method}`, `Value: ${item.value}`,
         `Minimum: ${item.minFee ?? 'not set'}`, `Maximum: ${item.maxFee ?? 'not set'}`,
-        `Collection: ${item.collection ?? 'not applicable'}`, `Fee currency: ${item.feeCurrency ?? 'not set'}`,
+        ...(item.collection ? [`Collection: ${item.collection}`, `Fee currency: ${item.feeCurrency}`] : []),
         `Status: ${item.status ?? 'Draft'}`, `Effective from: ${item.effectiveFrom}`,
         `Effective to: ${item.effectiveTo ?? 'not set'}`,
       ].join(' · ');
@@ -79,14 +76,23 @@ function validate(values: FormValues, units: MinorUnits): FormErrors {
   return errors;
 }
 
-/** Create a draft using active currencies and keep unresolved submissions available for reconciliation. */
+/** Preview and save a draft for one fee type and currency. Preserve interrupted submissions for review. */
 export default function CreateFeePage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const catalogue = useQuery(currencyMetadataQuery);
   const metadata = catalogue.isError ? undefined : catalogue.data;
   const [step, setStep] = useState(0);
   const [values, setValues] = useState<FormValues>(initialValues);
   const [errors, setErrors] = useState<FormErrors>({});
+  const [gross, setGross] = useState('');
+  const scale = metadata?.minorUnits[values.currency];
+  const validGross = validFeeGross(gross.trim(), scale);
+  const preview = useMutation({
+    mutationFn: (request: { config: NewFeeConfiguration; gross: string; scale: number }) =>
+      previewFeeConfig(request.config, request.gross, request.scale),
+    retry: false,
+  });
   const [saveError, setSaveError] = useState('');
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -102,40 +108,36 @@ export default function CreateFeePage() {
     return () => { mountedRef.current = false; };
   }, []);
 
-  /** Update one form field and remove its previous validation message. */
+  /** Clear dependent precision messages and old estimates when the terms change. */
   function updateField<K extends keyof FormValues>(field: K, value: FormValues[K]) {
     setValues((current) => ({ ...current, [field]: value }));
-    setErrors((current) => ({ ...current, [field]: undefined }));
+    setErrors((current) => ({ ...current, [field]: undefined,
+      ...(['currency', 'value', 'method', 'minFee'].includes(field) && { value: undefined, minFee: undefined, maxFee: undefined }),
+    }));
+    setSaveError('');
+    preview.reset();
   }
 
-  /** Advance only with current currency metadata, valid fee terms and no uncertain write. */
+  /** Advance to review or request an estimate. Pressing Enter can never save a draft. */
   function handleContinue(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (savingRef.current || pending || !metadata) return;
-    if (step === 0) {
-      const next = validate(values, metadata.minorUnits);
-      setErrors(next);
-      if (Object.keys(next).length) return;
-    }
-    setStep((current) => Math.min(current + 1, steps.length - 1));
+    if (savingRef.current || pending || !metadata || preview.isPending) return;
+    const next = validate(values, metadata.minorUnits);
+    setErrors(next);
+    if (Object.keys(next).length) { setStep(0); return; }
+    if (step === 0) setStep(1);
+    else if (validGross && scale !== undefined) preview.mutate({ config: reviewedDraft(values), gross: gross.trim(), scale });
   }
 
   /** Recheck current precision and persist once. Reconcile uncertain writes manually. */
   async function saveDraft() {
-    if (savingRef.current || pending || !metadata) return;
+    if (savingRef.current || pending || !metadata || preview.isPending) return;
     const next = validate(values, metadata.minorUnits);
     if (Object.keys(next).length) { setErrors(next); setStep(0); return; }
     savingRef.current = true;
     setSaving(true);
     setSaveError('');
-    const input: NewFeeConfiguration = {
-      type: values.type, currency: values.currency, method: values.method, value: values.value.trim(),
-      minFee: values.minFee.trim() || undefined, maxFee: values.maxFee.trim() || undefined,
-      collection: values.type === 'Transaction' ? values.collection : undefined,
-      feeCurrency: values.type === 'Transaction' ? values.feeCurrency : 'Sending currency', status: 'Draft',
-      effectiveFrom: new Date(values.effectiveFrom).toISOString(),
-      effectiveTo: values.effectiveTo ? new Date(values.effectiveTo).toISOString() : undefined,
-    };
+    const input = reviewedDraft(values);
     try {
       // There is no idempotency key for this endpoint; record the exact command before sending.
       sessionStorage.setItem(pendingFeeKey, JSON.stringify(input));
@@ -146,7 +148,8 @@ export default function CreateFeePage() {
       return;
     }
     try {
-      const result = await createFeeConfig(input);
+      const result = await createFeeConfig(input, metadata.minorUnits[input.currency]);
+      void queryClient.invalidateQueries({ queryKey: ['fee-configs'] });
       sessionStorage.removeItem(pendingFeeKey);
       if (mountedRef.current) navigate('/fees', { state: { createdFeeId: result.id, createdFeeType: result.type } });
     } catch (cause) {
@@ -175,29 +178,25 @@ export default function CreateFeePage() {
     catch { setSaveError('Browser session storage is unavailable. Enable it before continuing.'); }
   }
 
-  /** Keep the fee-currency side consistent with the selected transaction collection source. */
-  function chooseCollection(collection: Collection) {
-    setValues((current) => ({ ...current, collection,
-      feeCurrency: collection === 'Receive amount' ? 'Receiving currency'
-        : collection === 'Send amount' ? 'Sending currency' : current.collection === 'Available wallet balance' ? current.feeCurrency : 'Sending currency' }));
-  }
-
-  // A transaction rule is selected by the sending currency, which may differ
-  // from the receiving currency used to collect a flat fee or its limits.
+  const exchange = isExchangeFee(values.type);
+  const currencyLabel = exchange ? 'Receiving currency' : 'Rule currency';
+  const currency = values.currency || 'currency';
+  const restriction = activationRestriction({ type: values.type, value: values.value.trim() });
+  const description = exchange ? 'Deduct this fee once from the ' + values.type.toLowerCase() + '’s gross receipt per settled match.'
+    : values.type === 'Deposit' ? 'Deduct this fee from the gross deposit before the Wallet credit.'
+    : 'The entered amount is the full Wallet debit. Deduct this fee once before payout.';
   const summary = [
-    ['Fee type', values.type], [values.type === 'Transaction' ? 'Rule currency (participant sends)' : 'Rule currency', values.currency], ['Calculation method', values.method],
-    ['Value', values.value ? `${values.value} ${values.method === 'Percentage' ? '%' : '(fee currency)'}` : 'Not set'],
-    ['Minimum fee', values.minFee ? `${values.minFee} (fee currency)` : 'Not set'],
-    ['Maximum fee', values.maxFee ? `${values.maxFee} (fee currency)` : 'Not set'],
-    ...(values.type === 'Transaction' ? [['Collection', values.collection]] : []),
-    ['Fee currency', values.type === 'Transaction' ? values.feeCurrency : 'Rule currency'],
+    ['Fee type', values.type], [currencyLabel, values.currency || 'Not set'], ['Calculation method', values.method],
+    ['Value', values.value ? values.value + (values.method === 'Percentage' ? '%' : ' ' + currency) : 'Not set'],
+    ['Minimum fee', values.minFee ? values.minFee + ' ' + currency : 'Not set'],
+    ['Maximum fee', values.maxFee ? values.maxFee + ' ' + currency : 'Not set'],
     ['Effective from', values.effectiveFrom ? new Date(values.effectiveFrom).toLocaleString() : 'Not set'],
     ['Effective to', values.effectiveTo ? new Date(values.effectiveTo).toLocaleString() : 'No end date'],
   ];
 
   return (
     <Box>
-      <Button component={RouterLink} to="/fees" startIcon={<ArrowBackRoundedIcon />} sx={{ mb: 2, ml: -1 }}>Back to fee configurations</Button>
+      <Button component={RouterLink} to="/fees" startIcon={<ArrowBackRoundedIcon />} sx={{ mb: 2, ml: -1 }}>Back to Fee Settings</Button>
       <Typography component="h1" variant="h4" sx={{ mb: 0.75 }}>Create fee configuration</Typography>
       <Typography color="text.secondary" sx={{ mb: 2 }}>Set up a fee rule and review it before saving a draft.</Typography>
       {catalogue.isPending && <Typography role="status">Loading currencies…</Typography>}
@@ -211,7 +210,7 @@ export default function CreateFeePage() {
           <Button size="small" onClick={acknowledgePending}>I checked the configurations</Button>
         </Stack>
       </Alert>}
-      {saveError && !pending && step !== 2 && <Alert severity="error" sx={{ mb: 3 }}>{saveError}</Alert>}
+      {saveError && !pending && step === 0 && <Alert severity="error" sx={{ mb: 3 }}>{saveError}</Alert>}
 
       <Stepper activeStep={step} alternativeLabel sx={{ mb: 3, maxWidth: 800, mx: 'auto', '& .MuiStepLabel-label': { fontSize: { xs: 12, sm: 14 } } }}>
         {steps.map((label) => <Step key={label}><StepLabel>{label}</StepLabel></Step>)}
@@ -225,25 +224,25 @@ export default function CreateFeePage() {
               <Typography component="h2" variant="h6">Fee details</Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2.5 }}>Choose the fee type, amount and effective period.</Typography>
               <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 2.5 }}>
-                <TextField select label="Fee type" value={values.type} onChange={(event) => updateField('type', event.target.value as FeeType)} fullWidth>
-                  {feeTypes.map((type) => <MenuItem key={type} value={type}>{type}</MenuItem>)}
+                <TextField select label="Fee type" value={values.type} onChange={(event) => updateField('type', event.target.value as ConfigurableFeeType)} fullWidth>
+                  {configurableFeeTypes.map((type) => <MenuItem key={type} value={type}>{type}</MenuItem>)}
                 </TextField>
-                <TextField select label={values.type === 'Transaction' ? 'Participant’s sending currency' : 'Rule currency'} value={values.currency}
+                <TextField select label={currencyLabel} value={values.currency}
                   error={Boolean(errors.currency)}
-                  helperText={errors.currency || (values.type === 'Transaction' ? 'Flat fees and limits must fit every receiving currency.' : undefined)}
+                  helperText={errors.currency || (exchange ? 'Applies only to this role and receipt currency.' : undefined)}
                   onChange={(event) => updateField('currency', event.target.value)} fullWidth>
                   {metadata?.currencies.map((currency) => <MenuItem key={currency} value={currency}>{currency}</MenuItem>)}
                 </TextField>
                 <TextField select label="Calculation method" value={values.method} onChange={(event) => updateField('method', event.target.value as FeeMethod)} fullWidth>
                   {(['Percentage', 'Flat'] as const).map((method) => <MenuItem key={method} value={method}>{method}</MenuItem>)}
                 </TextField>
-                <TextField required label={values.method === 'Percentage' ? 'Value (%)' : 'Value (fee currency)'} value={values.value}
+                <TextField required label={values.method === 'Percentage' ? 'Value (%)' : 'Flat fee (' + currency + ')'} value={values.value}
                   onChange={(event) => updateField('value', event.target.value)} error={Boolean(errors.value)}
-                  helperText={errors.value || (values.method === 'Flat' ? 'The fee currency is selected in the next step.' : undefined)} fullWidth
+                  helperText={errors.value || 'Enter 0 for free pricing.'} fullWidth
                   slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
-                <TextField label="Minimum fee (fee currency)" value={values.minFee} onChange={(event) => updateField('minFee', event.target.value)}
+                <TextField label={'Minimum fee (' + currency + ')'} value={values.minFee} onChange={(event) => updateField('minFee', event.target.value)}
                   error={Boolean(errors.minFee)} helperText={errors.minFee || 'Optional'} fullWidth slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
-                <TextField label="Maximum fee (fee currency)" value={values.maxFee} onChange={(event) => updateField('maxFee', event.target.value)}
+                <TextField label={'Maximum fee (' + currency + ')'} value={values.maxFee} onChange={(event) => updateField('maxFee', event.target.value)}
                   error={Boolean(errors.maxFee)} helperText={errors.maxFee || 'Optional'} fullWidth slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
                 <DateTimeField required label="Effective from" value={values.effectiveFrom} onChange={(value) => updateField('effectiveFrom', value)}
                   disabled={saving || Boolean(pending)} error={Boolean(errors.effectiveFrom)} helperText={errors.effectiveFrom || 'Your local time'} />
@@ -252,54 +251,29 @@ export default function CreateFeePage() {
               </Box>
             </>}
 
-            {step === 1 && <>
-              <Stack direction="row" flexWrap="wrap" gap={1} sx={{ mb: 2.5 }}>
-                <Chip label={`${values.type} fee`} size="small" /> <Chip label={`${values.type === 'Transaction' ? 'Participant sends' : 'Rule currency'}: ${values.currency}`} size="small" />
-                <Chip label={`${values.value} ${values.method === 'Percentage' ? '%' : '(fee currency)'}`} size="small" />
-              </Stack>
-              {values.type === 'Transaction' ? <>
-                <Typography component="h2" variant="h6">Collection method</Typography>
-                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>Choose how each participant’s fee is collected.</Typography>
-                <FormControl component="fieldset" fullWidth>
-                  <FormLabel component="legend" sx={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>Collection method</FormLabel>
-                  <RadioGroup value={values.collection} onChange={(event) => chooseCollection(event.target.value as Collection)} sx={{ gap: 1.25 }}>
-                    {collections.map(({ value, description, icon: Icon }) => <Box key={value} sx={{ border: '1px solid', borderColor: values.collection === value ? 'primary.main' : 'divider', borderRadius: 2,
-                      bgcolor: values.collection === value ? (theme) => theme.palette.mode === 'dark' ? '#302f50' : '#f2f1ff' : 'transparent' }}>
-                      <FormControlLabel value={value} control={<Radio />} sx={{ m: 0, p: 1.5, width: '100%', alignItems: 'flex-start' }} label={
-                        <Stack direction="row" spacing={1.5} alignItems="center"><Icon color="primary" /><Box><Typography fontWeight={700}>{value}</Typography><Typography variant="body2" color="text.secondary">{description}</Typography></Box></Stack>
-                      } />
-                    </Box>)}
-                  </RadioGroup>
-                </FormControl>
-                {values.collection === 'Available wallet balance' && <Alert severity="info" sx={{ mt: 2 }}>The available balance must cover the fee before settlement.</Alert>}
-                <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>Each participant pays their own separately calculated fee.</Typography>
-              </> : <>
-                <Typography component="h2" variant="h6">Fee currency</Typography>
-                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>
-                  {values.type === 'Deposit' ? 'The fee is deducted from the gross deposit before Wallet credit.'
-                    : values.type === 'Withdrawal' ? 'With fee-inclusive pricing, the fee is deducted from the withdrawal before payout.'
-                    : 'This rule uses its configured currency.'}
-                </Typography>
-              </>}
-              {values.type === 'Transaction' && values.collection === 'Available wallet balance' && <FormControl component="fieldset" sx={{ mt: 2.5 }}>
-                <FormLabel component="legend" sx={{ color: 'text.primary', fontWeight: 700 }}>Fee currency</FormLabel>
-                {values.type === 'Transaction' && <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                  The receiving currency depends on the participant’s exchange.
-                </Typography>}
-                <RadioGroup value={values.feeCurrency} onChange={(event) => updateField('feeCurrency', event.target.value as CurrencySide)}>
-                  <FormControlLabel value="Sending currency" control={<Radio />} label="Sending currency" />
-                  <FormControlLabel value="Receiving currency" control={<Radio />} label="Receiving currency" />
-                </RadioGroup>
-              </FormControl>}
-            </>}
-
-            {step === 2 && <>
+            {step === 1 && <Stack spacing={2}>
               <Typography component="h2" variant="h6">Review draft</Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>Check the configuration before saving it.</Typography>
-              {values.type === 'Transaction' && <Alert severity="info" sx={{ mb: 2 }}>Each participant is charged separately. {values.collection === 'Send amount' ? 'The fee is added to the participant’s send debit.' : values.collection === 'Receive amount' ? 'The fee is deducted from the participant’s received amount.' : 'The available balance must cover the fee before settlement.'}</Alert>}
-              <Typography variant="body2" color="text.secondary">Saving creates a draft in the Fee service; it does not activate the rule.</Typography>
-              {saveError && !pending && <Alert severity="error" sx={{ mt: 2 }}>{saveError}</Alert>}
-            </>}
+              <Typography variant="body2">{description} The net amount must stay positive.</Typography>
+              {restriction && <Alert severity="info">{restriction}</Alert>}
+              <Divider />
+              <Typography component="h3" variant="subtitle1" fontWeight={700}>Preview this fee</Typography>
+              <TextField label={(exchange ? 'Gross receipt' : values.type === 'Deposit' ? 'Gross deposit' : 'Full debit') + ' (' + currency + ')'}
+                value={gross} onChange={event => { setGross(event.target.value); preview.reset(); }}
+                error={!!gross && !validGross} disabled={preview.isPending} slotProps={{ htmlInput: { inputMode: 'decimal' } }}
+                helperText={feeGrossHint(scale)} />
+              <Button variant="outlined" type="submit" disabled={!validGross || preview.isPending}>
+                {preview.isPending ? <span role="status">Calculating…</span> : 'Preview fee'}
+              </Button>
+              {preview.isError && <Alert severity="warning">{preview.error.message}</Alert>}
+              {preview.isSuccess && <Box role="status" sx={{ p: 2, bgcolor: 'action.hover', borderRadius: 2 }}>
+                <Typography variant="body2">Gross amount · {preview.data.grossAmount} {currency}</Typography>
+                <Typography variant="body2">Included fee · {preview.data.feeAmount} {currency}</Typography>
+                <Typography fontWeight={700}>{exchange ? 'Net receipt' : values.type === 'Deposit' ? 'Net Wallet credit' : 'Net payout'} · {preview.data.netAmount} {currency}</Typography>
+                {!preview.data.activationSupported && !restriction && <Typography variant="body2">Activation is unavailable for this draft.</Typography>}
+              </Box>}
+              <Typography variant="body2" color="text.secondary">A preview moves no funds and locks no price. Saving creates a draft for separate activation.</Typography>
+              {saveError && !pending && <Alert severity="error">{saveError}</Alert>}
+            </Stack>}
           </Card>
 
           <Card variant="outlined" sx={{ p: { xs: 2.5, md: 3 }, minWidth: 0 }}>
@@ -315,8 +289,8 @@ export default function CreateFeePage() {
         </Box>
 
         <Stack direction="row" justifyContent="space-between" spacing={2} sx={{ mt: 3 }}>
-          {step === 0 ? <Button component={RouterLink} to="/fees">Cancel</Button> : <Button onClick={() => setStep((current) => current - 1)}>Back</Button>}
-          {step < 2 ? <Button type="submit" variant="contained">Continue</Button> : <Button variant="contained" disabled={saving || Boolean(pending)}
+          {step === 0 ? <Button component={RouterLink} to="/fees">Cancel</Button> : <Button disabled={preview.isPending} onClick={() => { preview.reset(); setStep(0); }}>Back</Button>}
+          {step === 0 ? <Button type="submit" variant="contained">Continue</Button> : <Button type="button" variant="contained" disabled={saving || Boolean(pending) || preview.isPending}
             sx={saving ? { '&.Mui-disabled': { bgcolor: 'primary.main', color: 'primary.contrastText' } } : undefined}
             startIcon={saving ? <CircularProgress size={16} color="inherit" aria-hidden="true" /> : undefined}
             onClick={() => void saveDraft()}>{saving ? <span role="status" aria-live="polite">Saving…</span> : 'Save draft'}</Button>}

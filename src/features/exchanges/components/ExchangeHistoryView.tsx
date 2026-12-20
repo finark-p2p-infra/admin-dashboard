@@ -270,7 +270,7 @@ function HistoryAmounts({ exchange }: { exchange: AdminExchange }) {
       ['Remaining budget at quote', `${quotedTerms.unspentSourceAmount} ${sourceCurrency}`],
       ['Quoted net receipt', `${quotedTerms.netReceipt} ${targetCurrency}`],
       ['Principal exchanged', `${amounts.settledSourceAmount} ${sourceCurrency}`],
-      ['Net receipt on settled trades', `${amounts.settledTargetAmount} ${targetCurrency}`],
+      ['Gross receipt on settled trades', `${amounts.settledTargetAmount} ${targetCurrency}`],
       ['Rounding decision', payment.status === 'WAIVED' ? 'Permanently waived' : readableCaseCode(payment.status)],
       ['Rounding hold', payment.holdStatus ? readableCaseCode(payment.holdStatus) : 'Not recorded'],
       ['Confirmed collection', `${payment.collectedAmount} ${sourceCurrency}`],

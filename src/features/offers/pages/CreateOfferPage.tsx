@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
 import PersonOutlineRoundedIcon from '@mui/icons-material/PersonOutlineRounded';
@@ -13,7 +13,7 @@ import DateTimeField from '../../../shared/components/DateTimeField';
 import { amountHint, displayAmount, type MinorUnits } from '../../../shared/utils/matchAmount';
 import { currencyMetadataQuery, getAvailability, listUsers } from '../../users-wallets/api/usersApi';
 import type { UserRecord } from '../../users-wallets/types';
-import { createOffer, OfferApiError, submitSavedOffer, uncertainOutcome, type CreateOfferPayload } from '../api/offersApi';
+import { createOffer, OfferApiError, previewCreatorFee, submitSavedOffer, uncertainOutcome, type CreateOfferPayload } from '../api/offersApi';
 import { indicativeRate, validateOfferAmounts, type OfferAmounts } from '../offerAmounts';
 
 interface OfferForm extends OfferAmounts {
@@ -44,6 +44,7 @@ function readPendingOffer(): { pending: PendingOffer | null; unavailable: boolea
       typeof saved.payload.fromCurrency !== 'string' || !/^[A-Z]{3}$/.test(saved.payload.fromCurrency) || typeof saved.payload.toCurrency !== 'string' || !/^[A-Z]{3}$/.test(saved.payload.toCurrency) ||
       typeof saved.payload.amount !== 'string' || typeof saved.payload.expectedReceiveAmount !== 'string' ||
       !validSavedExpiry(saved.payload) ||
+      (saved.payload.creatorFeeConfigId !== undefined && !uuid.test(saved.payload.creatorFeeConfigId)) ||
       !(saved.payload.minMatchAmount === null || typeof saved.payload.minMatchAmount === 'string') ||
       !(saved.payload.maxMatchAmount === null || typeof saved.payload.maxMatchAmount === 'string')) throw new Error('Invalid saved request');
     // A reload may interrupt a request after it was sent, regardless of its previous flag.
@@ -73,6 +74,11 @@ export default function CreateOfferPage() {
   const [search, setSearch] = useState('');
   const [errors, setErrors] = useState<FieldErrors>({});
   const [reviewOpen, setReviewOpen] = useState(false);
+  const price = useMutation({
+    mutationFn: ({ owner, terms, units }: { owner: string; terms: OfferForm; units: MinorUnits }) =>
+      previewCreatorFee(owner, terms, units),
+    retry: false,
+  });
   const [recovery, setRecovery] = useState(readPendingOffer);
   const pending = recovery.pending;
   const setPending = (next: PendingOffer | null) => setRecovery({ pending: next, unavailable: false });
@@ -104,7 +110,7 @@ export default function CreateOfferPage() {
     }));
   }
 
-  /** Require current Wallet metadata and eligible wallets before opening the review. */
+  /** Require eligible wallets and load a fresh private creator price for each review. */
   function reviewOffer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (availability.isError || availability.isFetching || currencies.isError || currencies.isFetching) {
@@ -116,7 +122,11 @@ export default function CreateOfferPage() {
     if (!supported.includes(values.toCurrency)) next.toCurrency = 'Choose a supported receiving currency.';
     else if (!activeWallets.some((wallet) => wallet.currency === values.toCurrency)) next.toCurrency = 'An active receiving wallet is required for settlement.';
     setErrors(next);
-    if (Object.keys(next).length === 0 && !pending && !recovery.unavailable) setReviewOpen(true);
+    if (Object.keys(next).length === 0 && values.user && !pending && !recovery.unavailable) {
+      setMessage('');
+      setReviewOpen(true);
+      price.mutate({ owner: values.user.id, terms: values, units: minorUnits });
+    }
   }
 
   /** Persist before sending. Only the explicit recovery action reuses the prior key without new terms. */
@@ -141,7 +151,9 @@ export default function CreateOfferPage() {
       await queryClient.invalidateQueries({ queryKey: ['offers'] });
       if (mountedRef.current) navigate('/offers', { state: { createdOfferId: result.offerId, createdUserId: attempt.userId } });
     } catch (error) {
-      const ambiguous = attempt.uncertain || uncertainOutcome(error) || (error instanceof OfferApiError && error.status === 409);
+      // A confirmed price change rejects a fresh instruction before any reservation. Preserve uncertain replays.
+      const changed = error instanceof OfferApiError && !error.ambiguous && error.confirmedRefusal;
+      const ambiguous = attempt.uncertain || (!changed && uncertainOutcome(error));
       if (ambiguous) {
         const saved = { ...attempt, uncertain: true };
         try { sessionStorage.setItem(PENDING_KEY, JSON.stringify(saved)); } catch { /* Keep the original marker if storage becomes unavailable. */ }
@@ -150,8 +162,7 @@ export default function CreateOfferPage() {
       } else {
         try { sessionStorage.removeItem(PENDING_KEY); setPending(null); }
         catch { setPending({ ...attempt, uncertain: true }); }
-        setMessage(attempt.payload.autoExpire === false && error instanceof OfferApiError && error.validationErrors?.expiresAt
-          ? 'The Offer service requires an expiry date. Select automatic expiry and choose a date and time.' + (error.correlationId ? ' Reference ' + error.correlationId : '')
+        setMessage(changed ? 'The creator fee changed. Review the new price before creating an offer.'
           : error instanceof Error ? error.message : 'Unable to create the offer.');
       }
     } finally { busyRef.current = false; setBusy(false); }
@@ -159,7 +170,7 @@ export default function CreateOfferPage() {
 
   /** Refresh wallet eligibility and precision, then submit the unchanged reviewed amounts with a new key. */
   async function confirmOffer() {
-    if (!values.user || pending || recovery.unavailable || busyRef.current) return;
+    if (!values.user || !price.isSuccess || price.variables.terms !== values || pending || recovery.unavailable || busyRef.current) return;
     busyRef.current = true; setBusy(true);
     let submission: { attempt: PendingOffer; precision: MinorUnits } | null = null;
     try {
@@ -168,6 +179,8 @@ export default function CreateOfferPage() {
       if (!mountedRef.current) return;
       const currentWallets = walletResult.data?.wallets ?? [];
       if (walletResult.isError || currencyResult.isError || walletResult.data?.userId !== values.user.id ||
+        currencyResult.data?.minorUnits[values.fromCurrency] !== price.variables.units[values.fromCurrency] ||
+        currencyResult.data?.minorUnits[values.toCurrency] !== price.variables.units[values.toCurrency] ||
         !currentWallets.some((wallet) => wallet.status === 'ACTIVE' && wallet.currency === values.fromCurrency) ||
         !currentWallets.some((wallet) => wallet.status === 'ACTIVE' && wallet.currency === values.toCurrency) ||
         !currencyResult.data?.currencies.includes(values.fromCurrency) || !currencyResult.data.currencies.includes(values.toCurrency) ||
@@ -179,7 +192,7 @@ export default function CreateOfferPage() {
       const expiry = values.autoExpire ? { expiresAt: new Date(values.expiresAt).toISOString() } : { autoExpire: false };
       const payload: CreateOfferPayload = { fromCurrency: values.fromCurrency, toCurrency: values.toCurrency,
         amount: values.amount, expectedReceiveAmount: values.receiveAmount, minMatchAmount: values.minimum || null,
-        maxMatchAmount: values.maximum || null, ...expiry };
+        maxMatchAmount: values.maximum || null, creatorFeeConfigId: price.data.feeConfigId, ...expiry };
       const attempt = { userId: values.user.id, userLabel: `${values.user.name} · ${values.user.email}`, key: crypto.randomUUID(), payload, uncertain: false };
       submission = { attempt, precision: currencyResult.data.minorUnits };
     } catch {
@@ -198,7 +211,7 @@ export default function CreateOfferPage() {
   const summary = [
     ['User', values.user ? `${values.user.name} · ${values.user.email}` : 'Not selected'],
     ['Sending', values.amount ? `${values.amount} ${values.fromCurrency}` : 'Not set'],
-    ['Receiving', values.receiveAmount ? `${values.receiveAmount} ${values.toCurrency}` : 'Not set'],
+    ['Gross receipt', values.receiveAmount ? `${values.receiveAmount} ${values.toCurrency}` : 'Not set'],
     ['Indicative rate', rate === '—' ? rate : `1 ${values.fromCurrency} = ${rate} ${values.toCurrency}`],
     ['Minimum match', values.minimum ? `${values.minimum} ${values.fromCurrency}` : 'Not set'],
     ['Maximum match', values.maximum ? `${values.maximum} ${values.fromCurrency}` : 'Not set'],
@@ -215,7 +228,7 @@ export default function CreateOfferPage() {
       <Typography fontWeight={700}>{busy ? 'Creating offer…' : 'Offer creation needs review'}</Typography>
       {message && <Typography sx={{ overflowWrap: 'anywhere' }}>{message}</Typography>}
       <Typography variant="body2">{busy ? 'Waiting for the Offer service to respond.' : 'The request may have created an offer or reserved funds. Retry with this original request and key, or check the user’s offers and wallet before clearing it.'}</Typography>
-      {!busy && pending.payload.expiresAt && <Typography variant="body2">After the expiry time, check the user’s offers and wallet to establish the outcome.</Typography>}
+      {!busy && pending.payload.expiresAt && <Typography variant="body2">You can retry the original request after expiry to check for a committed offer. This cannot reopen an expired offer.</Typography>}
       <Typography variant="body2" sx={{ mt: 1 }}>User: {pending.userLabel || pending.userId} ({pending.userId}) · Sending: {pending.payload.amount} {pending.payload.fromCurrency} · Receiving: {pending.payload.expectedReceiveAmount} {pending.payload.toCurrency} · Expiry: {pending.payload.expiresAt ? new Date(pending.payload.expiresAt).toLocaleString() : 'No expiry'}</Typography>
       <Typography variant="body2">Minimum: {pending.payload.minMatchAmount ?? 'None'} · Maximum: {pending.payload.maxMatchAmount ?? 'None'}</Typography>
       <Stack direction={{ xs: 'column', sm: 'row' }} gap={1} sx={{ mt: 1.5 }}>
@@ -246,7 +259,7 @@ export default function CreateOfferPage() {
             {availability.isError && <Alert severity="error" sx={{ mb: 2 }} action={<Button size="small" onClick={() => void availability.refetch()}>Retry</Button>}>{availability.error.message}</Alert>}
             {currencies.isError && <Alert severity="error" sx={{ mb: 2 }} action={<Button size="small" onClick={() => void currencies.refetch()}>Retry</Button>}>{currencies.error.message}</Alert>}
             {values.user && availability.data && currencies.isSuccess && activeWallets.length < 2 && <Alert severity="info" sx={{ mb: 2 }}>The user needs active wallets for both currencies to settle an exchange. <Button size="small" component={RouterLink} to={`/users-wallets/${values.user.id}`}>View user wallets</Button></Alert>}
-            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1fr) 160px' }, gap: 2, mb: 2.5 }}>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1fr) 194px' }, gap: 2, mb: 2.5 }}>
               <TextField required fullWidth label="Amount to send" value={values.amount} onChange={(event) => updateField('amount', event.target.value)}
                 error={Boolean(errors.amount)} helperText={errors.amount || (values.fromCurrency ? amountHint(values.fromCurrency, minorUnits[values.fromCurrency]) : 'Funds are reserved from the sending wallet.')}
                 disabled={Boolean(pending) || busy} slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
@@ -294,7 +307,16 @@ export default function CreateOfferPage() {
     <Dialog open={reviewOpen} onClose={() => setReviewOpen(false)} fullWidth maxWidth="sm" aria-labelledby="review-offer-title"><DialogTitle id="review-offer-title">Review offer</DialogTitle><DialogContent>
       <Alert severity="warning" sx={{ mb: 2 }}>Creating this offer reserves the sending amount and makes the offer available for customers to select. The new exchange flow uses a quote and confirmation before settlement.</Alert>
       {summary.map(([label, value]) => <Stack key={label} direction="row" justifyContent="space-between" spacing={2} sx={{ py: 1, borderBottom: '1px solid', borderColor: 'divider' }}><Typography variant="body2" color="text.secondary">{label}</Typography><Typography variant="body2" fontWeight={650} sx={{ textAlign: 'right', overflowWrap: 'anywhere' }}>{value}</Typography></Stack>)}
-      <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>The displayed rate is indicative. Participant fees are calculated separately when matching.</Typography>
-    </DialogContent><DialogActions><Button disabled={busy} onClick={() => setReviewOpen(false)}>Back to editing</Button><Button disabled={busy} onClick={() => void confirmOffer()} variant="contained">{busy ? <CircularProgress size={20} /> : 'Create offer'}</Button></DialogActions></Dialog>
+      {price.isPending && <Typography role="status" sx={{ mt: 2 }}>Checking the creator fee…</Typography>}
+      {price.isError && <Alert severity="error" sx={{ mt: 2 }}>{price.error.message} Return to editing and review again.</Alert>}
+      {price.isSuccess && <Stack role="status" spacing={0.5} sx={{ mt: 2 }}>
+        <Typography fontWeight={650}>Largest single match · Fee version {price.data.version}</Typography>
+        <Typography>Wallet debit · {price.data.sendAmount} {values.fromCurrency}</Typography>
+        <Typography>Gross receipt · {displayAmount(price.data.receiveAmount, minorUnits[values.toCurrency])} {values.toCurrency}</Typography>
+        <Typography>Creator fee · {price.data.feeAmount} {values.toCurrency}</Typography>
+        <Typography fontWeight={700}>Net receipt · {price.data.netReceiveAmount} {values.toCurrency}</Typography>
+        <Typography variant="body2" color="text.secondary">This rule applies to each settled match. A flat fee applies again for each partial fill, so the total may vary.</Typography>
+      </Stack>}
+    </DialogContent><DialogActions><Button disabled={busy} onClick={() => setReviewOpen(false)}>Back to editing</Button><Button disabled={busy || !price.isSuccess || price.variables.terms !== values} onClick={() => void confirmOffer()} variant="contained">{busy ? <CircularProgress size={20} /> : 'Create offer'}</Button></DialogActions></Dialog>
   </Box>;
 }

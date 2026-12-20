@@ -202,3 +202,76 @@ test('only a validated first amount mismatch clears a review attempt, independen
     });
   }
 });
+
+test('priced deposit confirms the reviewed split and replays it without a fresh preview', async () => {
+  const calls = [];
+  const preview = { feeType: 'DEPOSIT_FEE', feeConfigId: id, feeConfigVersion: 3, feeCurrency: 'CAD',
+    deductionSide: 'SOURCE', grossAmount: 100, totalDebitAmount: 100, feeAmount: 1, netAmount: 99 };
+  const priced = { depositId: id, depositReference: 'D1', status: 'PENDING', currency: 'CAD', amount: 100,
+    pricing: { currency: 'CAD', grossAmount: 100, feeAmount: 1, netAmount: 99, posted: false } };
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    if (url === '/api/v1/fees/preview') return Response.json(preview);
+    if (calls.length === 2) throw Error('lost');
+    return Response.json(priced, { status: 201 });
+  };
+  const draft = { userId: id, userLabel: 'User', currency: 'CAD', amount: '100.00' };
+  const review = await createApi.previewDeposit(draft, { CAD: 2 });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { context: 'DEPOSIT', feeType: 'DEPOSIT_FEE', sourceCurrency: 'CAD', amount: '100.00' });
+  assert.deepEqual(review.confirmedPricing, { currency: 'CAD', grossAmount: '100', feeAmount: '1', netAmount: '99' });
+  await assert.rejects(createApi.createDeposit(review, { CAD: 2 }));
+  assert.equal((await createApi.submitSavedDeposit(review)).pricing.netAmount, '99');
+  assertSameCommand(calls[1], calls[2]);
+  assert.deepEqual(JSON.parse(calls[1].init.body).confirmedPricing, review.confirmedPricing);
+  for (const pricing of [null, { ...priced.pricing, feeAmount: 2, netAmount: 98 }]) {
+    globalThis.fetch = async () => Response.json({ ...priced, pricing }, { status: 201 });
+    await assert.rejects(createApi.submitSavedDeposit(review), /incomplete/);
+  }
+});
+
+test('a lost deposit refusal allows a fresh paid review only after the exact same-key refusal', async () => {
+  const stale = { path: '/api/v1/deposits', status: 409, message: 'Deposit amounts have changed. Preview and confirm the deposit again.' };
+  const draft = { userId: id, userLabel: 'User', currency: 'CAD', amount: '100.00' };
+  const units = { CAD: 2 };
+  const calls = [];
+  let fee = 1;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    if (url === '/api/v1/fees/preview') return Response.json({ feeType: 'DEPOSIT_FEE', feeConfigId: id,
+      feeConfigVersion: fee, feeCurrency: 'CAD', deductionSide: 'SOURCE', grossAmount: 100,
+      totalDebitAmount: 100, feeAmount: fee, netAmount: 100 - fee });
+    if (calls.length === 2) throw Error('lost response');
+    if (calls.length === 3) return Response.json(stale, { status: 409 });
+    return Response.json({ depositId: id, depositReference: 'D1', status: 'PENDING', currency: 'CAD', amount: 100,
+      pricing: { currency: 'CAD', grossAmount: 100, feeAmount: 2, netAmount: 98, posted: false } }, { status: 201 });
+  };
+  const order = await createApi.previewDeposit(draft, units);
+  fee = 2;
+  await assert.rejects(createApi.createDeposit(order, units), err => !createApi.canRestartDepositCreation(err, false));
+  await assert.rejects(createApi.submitSavedDeposit(order), err =>
+    createApi.canRestartDepositCreation(err, true) && createApi.canRestartDepositCreation(err, false));
+  assertSameCommand(calls[1], calls[2]);
+  const revised = await createApi.previewDeposit(draft, units);
+  assert.notEqual(order.key, revised.key);
+  assert.equal(calls.length, 4);
+  assert.equal((await createApi.createDeposit(revised, units)).pricing.netAmount, '98');
+  assert.equal(calls[4].init.headers['Idempotency-Key'], revised.key);
+  assert.deepEqual(JSON.parse(calls[4].init.body).confirmedPricing,
+    { currency: 'CAD', grossAmount: '100', feeAmount: '2', netAmount: '98' });
+
+  // A saved instruction without pricing can only replay its original payload, never supply a new price on that key.
+  const saved = { ...draft, key: id };
+  for (const [status, body, restart] of [
+    [409, stale, true], [409, { ...stale, code: 'IDEMPOTENCY_CONFLICT' }, false],
+    [409, { ...stale, path: '/api/v1/admin/deposits' }, false], [409, { ...stale, message: 'Conflict' }, false],
+    [409, { ...stale, status: 400 }, false], [400, { message: 'Bad request' }, false],
+  ]) {
+    globalThis.fetch = async (_, init) => {
+      assert.equal(init.headers['Idempotency-Key'], saved.key);
+      assert.equal('confirmedPricing' in JSON.parse(init.body), false);
+      return Response.json(body, { status });
+    };
+    await assert.rejects(createApi.submitSavedDeposit(saved), err => createApi.canRestartDepositCreation(err, true) === restart);
+  }
+});

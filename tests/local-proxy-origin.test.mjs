@@ -222,7 +222,6 @@ test('deposit and transfer actions require a local origin and use the same opera
     ['deposits', 'approve', 'x-user-id'],
     ['deposits', 'wallet-credit/retry', 'x-user-id'],
     ['transfers', 'refund', 'x-admin-id'],
-    ['transfers', 'retry', 'x-admin-id'],
   ]) {
     const path = `/api/v1/admin/${service}/${id}/${action}`;
     assert.equal(guard('POST', path, {host: '127.0.0.1:5173', origin: 'https://attacker.example'}).status, 403);
@@ -230,6 +229,19 @@ test('deposit and transfer actions require a local origin and use the same opera
     assert.equal(allowed.next, true);
     assert.equal(allowed.headers[expectedHeader], adminId);
     if (service === 'deposits') assert.equal(allowed.headers['x-user-role'], 'ADMIN');
+  }
+});
+
+test('the retired payout action never reaches Transfer or receives the proxy operator header', () => {
+  const host = '127.0.0.1:5173';
+  const routes = Object.keys(loaded.config.server.proxy);
+  for (const suffix of ['/retry', '/retry?source=dashboard', '/retry/']) {
+    const path = `/api/v1/admin/transfers/${id}${suffix}`;
+    const result = guard('POST', path, { host, origin: `http://${host}` });
+    assert.equal(result.status, 404);
+    assert.equal(result.next, false);
+    assert.equal(result.headers['x-admin-id'], undefined);
+    assert.equal(routes.some(pattern => new RegExp(pattern).test(path)), false, path);
   }
 });
 

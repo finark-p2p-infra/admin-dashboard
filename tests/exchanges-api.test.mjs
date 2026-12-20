@@ -13,7 +13,7 @@ afterEach(() => { globalThis.fetch = originalFetch; });
 const user = '00000000-0000-4000-8000-000000000010';
 const offer = '00000000-0000-4000-8000-000000000011';
 const id = '00000000-0000-4000-8000-000000000012';
-const quote = `{"quoteId":"${id}","sourceCurrency":"CAD","targetCurrency":"NGN","requestedSourceAmount":100.0000,"sourceAmount":70.0000,"targetAmount":12345678901234.1234,"unallocatedSourceAmount":30.0000,"expiresAt":"2035-01-01T12:00:00Z","partialCompletionPossible":false,"legs":[{"offerId":"${offer}","rate":0.00000001,"sourceAmount":70.0000,"targetAmount":12345678901234.1234,"customerFee":{"role":"TAKER","userId":"${user}","feeAmount":0.1234,"feeCurrency":"CAD","deductionSource":"SEND_AMOUNT","feeCalculationId":null,"feeConfigId":null,"feeConfigVersion":1,"totalSendDebitAmount":70.1234,"netReceiveAmount":12345678901234.1234}}]}`;
+const quote = `{"quoteId":"${id}","sourceCurrency":"CAD","targetCurrency":"NGN","requestedSourceAmount":100.0000,"sourceAmount":70.0000,"targetAmount":12345678901234.1234,"unallocatedSourceAmount":30.0000,"expiresAt":"2035-01-01T12:00:00Z","partialCompletionPossible":false,"legs":[{"offerId":"${offer}","rate":0.00000001,"sourceAmount":70.0000,"targetAmount":12345678901234.1234,"customerFee":{"role":"MATCHER","userId":"${user}","feeAmount":0.12,"feeCurrency":"NGN","deductionSource":"RECEIVE","feeCalculationId":null,"feeConfigId":null,"feeConfigVersion":1,"totalSendDebitAmount":70.0000,"netReceiveAmount":12345678901234.0034}}]}`;
 const result = `{"batchId":"${id}","status":"PENDING","sourceCurrency":"CAD","targetCurrency":"NGN","requestedAmount":100.0000,"allocatedAmount":0.0000,"remainingAmount":100.0000,"legs":[{"matchId":"${id}","offerId":"${offer}","creatorUserId":"${user}","matchedAmount":70.0000,"counterAmount":10.0000,"rate":1.00000000,"status":"QUEUED","transactionId":null}]}`;
 const input = {offerIds:[offer], sourceCurrency:'CAD', targetCurrency:'NGN', sourceAmount:'100.0000'};
 const units = { CAD: 2, NGN: 2, JPY: 0, KWD: 3 };
@@ -48,7 +48,7 @@ test('partial quote retains exact decimals and uses selected user and ordered of
   assert.deepEqual(JSON.parse(sent.init.body), input);
   assert.equal(value.unallocatedSourceAmount, '30.0000');
   assert.equal(value.targetAmount, '12345678901234.1234');
-  assert.equal(value.legs[0].customerFee.feeAmount, '0.1234');
+  assert.equal(value.legs[0].customerFee.feeAmount, '0.12');
 });
 
 test('quote keeps Matching’s original principal, unused change, rate, locked fee and net receipt', async () => {

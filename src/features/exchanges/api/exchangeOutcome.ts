@@ -1,4 +1,4 @@
-import { sameStoredAmount, validIncludedAmounts } from '../../../shared/utils/matchAmount';
+import { decimalUnits, sameStoredAmount, validIncludedAmounts } from '../../../shared/utils/matchAmount';
 
 const chargeStates = ['NO_CHARGE', 'PENDING', 'WAIVED', 'COLLECTED', 'REFUND_PENDING', 'REFUNDED'] as const;
 const holdStates = ['UNCONFIRMED', 'HELD', 'RECONCILING', 'RELEASED', 'BLOCKED', 'CONSUMED'] as const;
@@ -77,6 +77,12 @@ export function validExchangeOutcome(value: Record<string, unknown>, quoted: boo
     : isDecimal(amounts.requestedTargetAmount) && quoteFields.every(key => amounts[key] == null);
 }
 
+/** Check that the net receipt after all matcher fees is positive and cannot exceed the gross quote. */
+function validReceipt(gross: unknown, net: unknown): boolean {
+  const principal = decimalUnits(gross, 4, 15), receipt = decimalUnits(net, 4, 15);
+  return principal !== null && receipt !== null && receipt > 0n && receipt <= principal;
+}
+
 /** Bind the optional quote and charge evidence to the same exchange. A proposed amount alone proves no posting. */
 export function validPricing(value: Record<string, unknown>, quoteId: unknown): boolean {
   const { quotedTerms: terms, payment, amounts } = value;
@@ -87,7 +93,7 @@ export function validPricing(value: Record<string, unknown>, quoteId: unknown): 
       || !chargeStates.some(state => state === payment.status)
       || (payment.holdStatus != null && !holdStates.some(state => state === payment.holdStatus))
       || !isDecimal(terms.principal) || !isDecimal(terms.proposedCharge) || !isDecimal(terms.netReceipt)
-      || !sameStoredAmount(terms.principal, amounts.quotedSourceAmount) || !sameStoredAmount(terms.netReceipt, amounts.quotedTargetAmount)
+      || !sameStoredAmount(terms.principal, amounts.quotedSourceAmount) || !validReceipt(amounts.quotedTargetAmount, terms.netReceipt)
       || !validIncludedAmounts(terms.totalDebit, terms.proposedCharge, terms.principal)
       || !validIncludedAmounts(amounts.requestedSourceAmount, terms.unspentSourceAmount, terms.totalDebit)) return false;
   const proposed = terms.proposedCharge;

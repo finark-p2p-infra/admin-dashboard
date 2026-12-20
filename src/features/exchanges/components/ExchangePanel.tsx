@@ -140,6 +140,7 @@ export default function ExchangePanel({ search, offerIds, minorUnits, onLockChan
             <Typography>Exchanged principal · {quote.quotedTerms.principal} {quote.sourceCurrency}</Typography>
             <Typography>Proposed rounding · {quote.quotedTerms.proposedCharge} {quote.sourceCurrency}</Typography>
             <Typography fontWeight={700}>Total debit · {quote.quotedTerms.totalDebit} {quote.sourceCurrency}</Typography>
+            <Typography>Gross receipt · {quote.targetAmount} {quote.targetCurrency}</Typography>
             <Typography fontWeight={700}>Net receipt · {quote.quotedTerms.netReceipt} {quote.targetCurrency}</Typography>
             <Typography>Remaining budget · {quote.quotedTerms.unspentSourceAmount} {quote.sourceCurrency}</Typography>
             {quote.quotedTerms.reason === 'ELIGIBLE' && <Typography variant="body2" color="text.secondary">
@@ -156,9 +157,9 @@ export default function ExchangePanel({ search, offerIds, minorUnits, onLockChan
             <Box key={leg.offerId} sx={{ pt: 1 }}>
               <Divider sx={{ mb: 1 }} />
               <Typography fontWeight={700}>Offer {index + 1}: {leg.offerId}</Typography>
-              <Typography variant="body2">Send {leg.sourceAmount} {quote.sourceCurrency} · Receive {leg.targetAmount} {quote.targetCurrency}</Typography>
+              <Typography variant="body2">Send {leg.sourceAmount} {quote.sourceCurrency} · Gross receipt {leg.targetAmount} {quote.targetCurrency}</Typography>
               <Typography variant="body2">Rate: 1 {quote.targetCurrency} = {leg.rate} {quote.sourceCurrency}</Typography>
-              <Typography variant="body2">User fee: {leg.customerFee.feeAmount} {leg.customerFee.feeCurrency} ({leg.customerFee.deductionSource})</Typography>
+              <Typography variant="body2">Matcher fee · {leg.customerFee.feeAmount} {leg.customerFee.feeCurrency}</Typography>
               <Typography variant="body2">Total send debit: {leg.customerFee.totalSendDebitAmount} {quote.sourceCurrency} · Net received: {leg.customerFee.netReceiveAmount} {quote.targetCurrency}</Typography>
             </Box>
           ))}

@@ -43,7 +43,8 @@ function hasBodyFraming(headers: Record<string, string | undefined>): boolean {
 type LocalTargets = Record<'matching' | 'deposit' | 'transfer' | 'offer' | 'wallet' | 'fee', string | null>;
 
 /**
- * Attach the test operator only to allowed requests, using each service's existing headers.
+ * Attach the test operator only to allowed requests. Offer and Fee use the same operator header.
+ * Transfer operations allow list, detail and refund requests only.
  * @param adminId validated server-side operator UUID, absent when configuration is missing or invalid
  * @param local loopback origins, with null for any destination that cannot receive the operator identity
  * @param dashboardPort browser origin port for the selected local stack, absent for preview
@@ -87,7 +88,8 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
       }
     }
     const report = path === '/api/v1/admin/wallets/revenue' && request.method === 'GET';
-    const preview = path === '/api/v1/fees/preview' && request.method === 'POST' && request.url === path;
+    const participant = path === '/api/v1/fees/settlements/participant-preview';
+    const preview = (participant || path === '/api/v1/fees/preview') && request.method === 'POST' && request.url === path;
     if (report || preview) {
       const supplied = request.headers['x-correlation-id'];
       const correlationId = supplied && uuidPattern.test(supplied) ? supplied : crypto.randomUUID();
@@ -113,12 +115,19 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
         res.end('Unexpected request body.');
         return;
       }
-      // Do not relay browser credentials, identity or method overrides to either service.
+      // The participant preview needs only the selected customer's placeholder. Strip all other identities.
+      const customer = request.headers['x-user-id'];
+      if (participant && !uuidPattern.test(customer ?? '')) {
+        res.statusCode = 400;
+        res.end('Choose a customer for the participant preview.');
+        return;
+      }
       for (const header of Object.keys(request.headers)) {
         if (header !== 'host' && !(preview && ['content-length', 'transfer-encoding'].includes(header))) delete request.headers[header];
       }
       request.headers.accept = 'application/json';
       request.headers['x-correlation-id'] = correlationId;
+      if (participant) request.headers['x-user-id'] = customer;
       if (report) request.headers['x-admin-user-id'] = adminId;
       else request.headers['content-type'] = 'application/json';
       return next();
@@ -266,16 +275,19 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
       [/^\/internal\/wallets\/users\/[0-9a-fA-F-]{36}\/availability$/, 'GET'],
       [/^\/api\/v1\/admin\/fees\/configs$/, 'GET'],
       [/^\/api\/v1\/admin\/fees\/configs$/, 'POST', 'fee'],
-      [/^\/api\/v1\/admin\/fees\/configs\/[0-9a-fA-F-]{36}\/activate$/, 'PATCH', 'fee'],
+      [/^\/api\/v1\/admin\/fees\/configs\/preview$/, 'POST', 'fee'],
+      [new RegExp('^/api/v1/admin/fees/configs/' + uuidSegment + '/activate$'), 'PATCH', 'fee'],
+      [/^\/api\/v1\/admin\/fees\/rounding$/, 'GET', 'fee'],
+      [/^\/api\/v1\/admin\/fees\/rounding$/, 'PATCH', 'fee'],
       [/^\/api\/v1\/admin\/fees\/calculations$/, 'GET'],
       [/^\/api\/v2\/offers$/, 'POST'],
       [/^\/api\/v1\/offers\/marketplace\/cursor$/, 'GET'],
       [/^\/api\/v1\/admin\/offers$/, 'GET', 'offer'],
-      [/^\/api\/v1\/admin\/offers\/[0-9a-fA-F-]{36}\/cancel$/, 'POST', 'offer'],
+      [new RegExp('^/api/v1/admin/offers/' + uuidSegment + '/cancel$'), 'POST', 'offer'],
       [/^\/api\/v1\/admin\/deposits(?:\/[0-9a-fA-F-]{36})?$/, 'GET', 'deposit'],
       [/^\/api\/v1\/admin\/deposits\/[0-9a-fA-F-]{36}\/(?:approve|reject|wallet-credit\/retry)$/, 'POST', 'deposit'],
       [/^\/api\/v1\/admin\/transfers(?:\/[0-9a-fA-F-]{36})?$/, 'GET', 'transfer'],
-      [/^\/api\/v1\/admin\/transfers\/[0-9a-fA-F-]{36}\/(?:retry|refund)$/, 'POST', 'transfer'],
+      [/^\/api\/v1\/admin\/transfers\/[0-9a-fA-F-]{36}\/refund$/, 'POST', 'transfer'],
       [/^\/api\/v1\/exchanges\/quote$/, 'POST'],
       [/^\/api\/v1\/exchanges$/, 'POST'],
       [/^\/api\/v1\/exchanges\/[0-9a-fA-F-]{36}$/, 'GET'],
@@ -289,6 +301,28 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
     const route = routes.find(([pattern, method]) => pattern.test(path) && request.method === method);
     if (route) {
       const [, , adminService] = route;
+      if (adminService === 'offer' || adminService === 'fee') {
+        // Apply the same origin and framing checks to Vite preview, which has no fixed dashboard port.
+        const read = request.method === 'GET';
+        if ((!read || adminService === 'fee') && request.url !== path) {
+          res.statusCode = 404; res.end('API route not available'); return;
+        }
+        if (!isAllowedLoopbackRequest(request.socket?.remoteAddress, host, origin, site)
+            || (!read && !isAllowedLocalWriteOrigin(origin, host))) {
+          res.statusCode = 403; res.end('Local same-origin request required.'); return;
+        }
+        const bodyless = read || path.endsWith('/activate');
+        if (bodyless && hasBodyFraming(request.headers)) {
+          res.statusCode = 400; res.end('An empty request body is required.'); return;
+        }
+        if (!bodyless && request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+          res.statusCode = 415; res.end('JSON is required.'); return;
+        }
+        const allowed = ['host', 'accept', 'x-correlation-id', 'content-length'];
+        if (!bodyless) allowed.push('content-type', 'transfer-encoding');
+        if (!read && adminService === 'offer') allowed.push('idempotency-key');
+        for (const key of Object.keys(request.headers)) if (!allowed.includes(key)) delete request.headers[key];
+      }
       // Require same-origin browser requests for the existing deposit and transfer actions.
       if (request.method === 'POST' && (path === '/api/v1/deposits' || adminService === 'deposit' || adminService === 'transfer')
           && !isAllowedLocalWriteOrigin(origin, host)) {
@@ -322,7 +356,7 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
         if (adminService === 'deposit') {
           request.headers['x-user-id'] = adminId;
           request.headers['x-user-role'] = 'ADMIN';
-        } else if (adminService === 'fee') {
+        } else if (adminService === 'fee' || adminService === 'offer') {
           request.headers['x-admin-user-id'] = adminId;
         } else {
           request.headers['x-admin-id'] = adminId;
@@ -396,12 +430,13 @@ export default defineConfig(({ mode, command, isPreview }) => {
   const proxy: Record<string, string | ProxyOptions> = {
     '^/api/v1/deposits(?:\\?.*)?$': deposit,
     '^/api/v1/admin/deposits(?:/[0-9a-fA-F-]{36}(?:/(?:approve|reject|wallet-credit/retry))?)?(?:\\?.*)?$': deposit,
-    '^/api/v1/admin/transfers(?:/[0-9a-fA-F-]{36}(?:/(?:retry|refund))?)?(?:\\?.*)?$': transfer,
+    '^/api/v1/admin/transfers(?:/[0-9a-fA-F-]{36}(?:/refund)?)?(?:\\?.*)?$': transfer,
     '^/internal/admin/exchanges(?:/[0-9a-fA-F-]{36})?(?:\\?.*)?$': matching,
     '^/internal/admin/transactions(?:/[0-9a-fA-F-]{36}/(?:history|participant-fees))?(?:\\?.*)?$': settlement,
     '^/api/v1/exchanges(?:/quote|/[0-9a-fA-F-]{36})?(?:\\?.*)?$': matching,
-    '^/api/v1/admin/fees/': fee,
-    '^/api/v1/admin/offers(?:/[0-9a-fA-F-]{36}/cancel)?(?:\\?.*)?$': offer,
+    '^/api/v1/admin/fees/(?:configs|calculations)(?:\\?.*)?$': fee,
+    ['^/api/v1/admin/fees/(?:configs/(?:preview|' + uuidSegment + '/activate)|rounding)$']: fee,
+    ['^/api/v1/admin/offers(?:/' + uuidSegment + '/cancel|\\?.*)?$']: offer,
     '^/api/v1/offers/marketplace/cursor(?:\\?.*)?$': offer,
     '^/api/v2/offers(?:\\?.*)?$': offer,
     '^/api/v1/users(?:/me)?(?:\\?.*)?$': user,
@@ -410,7 +445,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     '^/internal/wallets/users/[0-9a-fA-F-]{36}(?:/availability|/ledger)?(?:\\?.*)?$': wallet,
   };
   if (local.wallet && adminId) proxy['^/api/v1/admin/wallets/revenue(?:\\?.*)?$'] = { target: local.wallet, changeOrigin: true };
-  if (local.fee) proxy['^/api/v1/fees/preview$'] = { target: local.fee, changeOrigin: true };
+  if (local.fee) proxy['^/api/v1/fees/(?:preview|settlements/participant-preview)$'] = { target: local.fee, changeOrigin: true };
   if (local.matching) {
     proxy[offerMatchHistoryRoute + '(?:\\?.*)?$'] = { target: local.matching, changeOrigin: true };
     if (adminId) {

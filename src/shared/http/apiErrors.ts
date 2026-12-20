@@ -111,6 +111,8 @@ const publicText = new Map<number, Set<string>>([
   [400, new Set(['Unsupported currency', 'Request validation failed', 'Invalid selected offers or source amount',
     'Amount must be at least 0.01', 'Amount must have at most four decimal places', 'Effective date must not be in the past',
     'Minimum fee cannot be greater than maximum fee', 'Effective to must be after effective from',
+    'A future fee configuration cannot replace the active configuration yet', 'A zero fee cannot have a positive minimum',
+    'Fee must leave a positive net amount', 'Amount must fit the currency precision and fee storage limits',
     'An expired fee configuration cannot be activated', 'Source and target currencies must be different'])],
   [404, new Set(['Offer not found', 'Deposit not found', 'Transaction not found', 'Transfer not found'])],
   [409, new Set(['Confirmed amount does not match deposit amount', 'Existing Wallet credit evidence requires investigation',
@@ -118,10 +120,9 @@ const publicText = new Map<number, Set<string>>([
     'Offer cannot be quoted', 'Selected offers cannot cover any of the requested source amount',
     'Fee configuration version already exists. Refresh configurations before retrying.',
     'Active fee config already exists for this fee type and currency', 'Fee config was updated by another transaction',
-    'Latest payout failure is not retryable.', 'Only FAILED transfers can be refunded.', 'Only FAILED transfers can be retried.',
+    'Only FAILED transfers can be refunded.',
     'Latest payout outcome is unresolved; reconcile it before refunding.',
-    'Refund outcome is pending; reconcile the refund before retrying payout.', 'Refunded transfers cannot be retried.',
-    'Maximum retry attempts exceeded.', 'Transfer was not debited, so it cannot be refunded.'])],
+    'Transfer was not debited, so it cannot be refunded.'])],
   [422, new Set(['Wallet has insufficient available balance.', 'Fee configuration is missing for the requested transfer.'])],
 ]);
 const knownCodes = new Map<string, string>([

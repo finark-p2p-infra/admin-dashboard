@@ -59,7 +59,7 @@ test('Wallet revenue retains the original four-place JSON decimal beyond binary 
 });
 
 test('deposit drafts use source currency, retaining explicit zero and enabling expanded lists', async () => {
-  const config = { id: 'fee', feeType: 'DEPOSIT_FEE', calculationMethod: 'FLAT', currency: 'CAD', value: '0',
+  const config = { id: '00000000-0000-4000-8000-000000000007', feeType: 'DEPOSIT_FEE', calculationMethod: 'FLAT', currency: 'CAD', value: '0',
     deductionSide: 'SOURCE', status: 'DRAFT', version: 1, effectiveFrom: '2030-01-01T00:00:00Z' };
   globalThis.fetch = async (path, init) => {
     if (init.method === 'POST') {
@@ -74,13 +74,13 @@ test('deposit drafts use source currency, retaining explicit zero and enabling e
   };
   const [rule] = (await listFeeConfigs({})).content;
   assert.equal(rule.type, 'Deposit');
-  assert.equal((await createFeeConfig(rule)).value, '0');
+  assert.equal((await createFeeConfig(rule, 2)).value, '0');
 });
 
 test('preview selects the exact effective version and refuses legacy additive or missing terms', async () => {
-  for (const type of ['Deposit', 'Withdrawal']) {
+  for (const type of ['Deposit', 'Withdrawal', 'Transfer']) {
     const config = { id: 'fee', type, currency: 'CAD', status: 'Active', version: 2 };
-    const context = type.toUpperCase(), feeType = context + '_FEE';
+    const context = type === 'Transfer' ? 'SEND' : type.toUpperCase(), feeType = type.toUpperCase() + '_FEE';
     const receipt = { feeConfigId: 'fee', feeConfigVersion: 2, deductionSide: 'SOURCE', feeType, feeCurrency: 'CAD',
       grossAmount: 100, feeAmount: 1, netAmount: 99, totalDebitAmount: 100 };
     globalThis.fetch = async (path, init) => {
