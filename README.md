@@ -18,13 +18,18 @@ My account shows the current assigned role labels after a successful check.
 A role label cannot open a business feature. Leaving the window clears the
 view and returning checks the session again. Expiry clears the view without
 polling or extending the session. A temporary failure offers a retry, while
-confirmed session loss offers sign-in.
+confirmed session loss offers sign-in. After a 429, this document pauses
+session checks for the Gateway's positive `Retry-After` seconds. The retry
+button becomes available without an automatic request. Sign out stays available.
 
 The local host supplies a login-bound proof in the uncached account page.
 Before showing roles the entry checks that the current page still matches
 the login. Use a secure browser context with Web Locks and writable local
-storage. Tabs share a per-login denial marker and timestamp. Neither the
-proof nor any session or account data goes into browser storage.
+storage. A new check advances the per-login timestamp under the same lock
+used for sign-out. Other tabs hide their old roles and discard older reads
+even if the new request fails. Only a fresh check can show roles again.
+Sign-out replaces the timestamp with a denial marker. Neither the proof
+nor any session or account data goes into browser storage.
 
 Sign out hides the account across tabs immediately. Only the submitting tab
 reports the server result. Pending and unconfirmed attempts stay hidden,

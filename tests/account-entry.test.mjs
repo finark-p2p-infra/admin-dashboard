@@ -60,6 +60,36 @@ test('only confirmed session loss offers sign-in', async () => {
   }
 });
 
+/** Explicit and lifecycle retries share the same refusal across new cancellation signals. */
+test('a positive Retry-After blocks session reads until equality and never replays automatically', async t => {
+  let now = Date.now() - 100_000;
+  t.mock.method(Date, 'now', () => now);
+  const signal = new AbortController().signal;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return calls === 1 ? Response.json(active(), { status: 429, headers: { 'Retry-After': '30' } })
+      : Response.json(active());
+  };
+  const refused = { state: 'throttled', retryAt: now + 30_000 };
+  assert.deepEqual(await checkSession(signal), refused);
+  assert.deepEqual(await checkSession(signal), refused);
+  now += 29_000;
+  assert.deepEqual(await checkSession(new AbortController().signal), refused);
+  now += 1_000;
+  assert.equal(calls, 1);
+  assert.equal((await checkSession(signal)).state, 'verified');
+  assert.equal(calls, 2);
+});
+
+/** Malformed delay values cannot grant roles or install a timer from an untrusted response. */
+test('a malformed Retry-After remains unavailable', async () => {
+  for (const delay of ['', '0', '-1', '1.5', '1e3', '1, 30', '99999999999999999']) {
+    globalThis.fetch = async () => Response.json(active(), { status: 429, headers: { 'Retry-After': delay } });
+    assert.deepEqual(await checkSession(new AbortController().signal), { state: 'unavailable' });
+  }
+});
+
 test('incomplete, expired or unexpected projections never show an account', async () => {
   const valid = active();
   for (const data of [

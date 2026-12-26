@@ -105,3 +105,29 @@ test('reserve space before displaying an account so reaching quota cannot preven
   tags[0].content = randomBytes(32).toString('base64url');
   assert.equal(await bindPageLogout(), undefined);
 });
+
+/** Even without a storage event, only the newest read may publish data for this login. */
+test('same-clock reads supersede older tabs without storing roles or overriding logout', async t => {
+  const { tags, values } = browser(t);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const first = await bindPageLogout();
+  const second = await bindPageLogout();
+  const signal = new AbortController().signal;
+  assert.equal(await first.beginRead(signal), true);
+  assert.equal(first.currentRead(), true);
+  assert.equal(await second.beginRead(signal), true);
+  assert.equal(first.currentRead(), false);
+  assert.equal(second.currentRead(), true);
+  assert.equal(values.size, 1);
+  assert.match([...values.values()][0], /^0\d+$/);
+  assert.equal(await first.beginRead(AbortSignal.abort()), false);
+  assert.equal(second.currentRead(), true);
+  tags[0].content = randomBytes(32).toString('base64url');
+  assert.equal(await (await bindPageLogout()).beginRead(signal), true);
+  assert.equal(second.currentRead(), true);
+  assert.equal(await first.submit(), 'signed-out');
+  assert.equal(second.currentRead(), false);
+  assert.equal(await second.beginRead(signal), false);
+  assert.equal(first.blocked(), true);
+});

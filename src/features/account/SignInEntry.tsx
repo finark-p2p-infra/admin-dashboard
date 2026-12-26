@@ -22,13 +22,14 @@ const headings = {
   'logout-waiting': 'Account hidden',
   'login-changed': 'Check your session',
   unavailable: 'Session unavailable',
+  throttled: 'Session unavailable',
   verified: 'My account',
 };
 
 /**
  * Show only the current session or sign-out outcome. Sign-in leaves this page for the hosted flow.
  * @param result Current state. Only a verified result supplies role labels.
- * @param onRetry Request a fresh session check after a temporary failure.
+ * @param onRetry Request a fresh session check after any Gateway delay expires.
  * @param onSignOut Start sign-out when the current page has a bound proof.
  */
 export default function SignInEntry({ result, onRetry, onSignOut }: SignInEntryProps) {
@@ -85,6 +86,11 @@ export default function SignInEntry({ result, onRetry, onSignOut }: SignInEntryP
                 We couldn’t verify your session. Please try again.
               </Typography>
             )}
+            {state === 'throttled' && (
+              <Typography role="status" color="text.secondary">
+                Too many session checks. Please wait until Try again is available.
+              </Typography>
+            )}
             {state === 'verified' && (
               <Typography role="status" color="text.secondary">You’re signed in.</Typography>
             )}
@@ -119,12 +125,13 @@ export default function SignInEntry({ result, onRetry, onSignOut }: SignInEntryP
               {signInAgain ? 'Sign in again' : 'Sign in'}
             </Button>
           )}
-          {state === 'unavailable' && (
-            <Button variant="contained" size="large" onClick={onRetry} startIcon={<RefreshRounded />}>
+          {(state === 'unavailable' || state === 'throttled') && (
+            <Button variant="contained" size="large" disabled={state === 'throttled'}
+              onClick={onRetry} startIcon={<RefreshRounded />}>
               Try again
             </Button>
           )}
-          {onSignOut && (state === 'verified' || state === 'unavailable') && (
+          {onSignOut && (state === 'verified' || state === 'unavailable' || state === 'throttled') && (
             <Button variant={state === 'verified' ? 'contained' : 'outlined'} size="large"
               onClick={onSignOut} startIcon={<LogoutRounded />}>
               Sign out

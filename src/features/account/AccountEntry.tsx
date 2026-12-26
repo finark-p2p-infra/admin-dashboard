@@ -48,7 +48,7 @@ export default function AccountEntry({ logout }: { logout?: PageLogout }) {
     setResult({ state: await logout.submit() });
   }
 
-  /** Start empty and accept only this arrival's response, even if an older read ignores cancellation. */
+  /** Start empty and accept only this login's newest read across tabs, even after delayed decoding. */
   const verify = useCallback(async () => {
     if (stopped.current) return;
     if (logout?.blocked()) return stop('logout-waiting');
@@ -57,15 +57,33 @@ export default function AccountEntry({ logout }: { logout?: PageLogout }) {
     if (!activeDocument()) return;
     const controller = new AbortController();
     current.current = controller;
-    const next = await checkSession(controller.signal);
+    const next = await checkSession(controller.signal, logout);
     if (controller.signal.aborted) return;
-    const matching = next.state !== 'verified' || await logout?.matches(controller.signal);
+    const matching = next.state !== 'verified' || (logout?.currentRead() && await logout.matches(controller.signal));
     if (controller.signal.aborted) return;
     if (logout?.blocked()) return stop('logout-waiting');
     if (!activeDocument()) {
       cancel();
       return;
     }
+    if (next.state === 'throttled') {
+      const { retryAt } = next;
+      /** Enable explicit retry at the deadline. An early timer or long delay must never trigger a read. */
+      function enableRetry() {
+        if (controller.signal.aborted) return;
+        const remaining = retryAt - Date.now();
+        if (remaining > 0) {
+          expiry.current = window.setTimeout(enableRetry, Math.min(remaining, 2_147_483_647));
+          return;
+        }
+        current.current = null;
+        setResult({ state: 'unavailable' });
+      }
+      setResult(next);
+      enableRetry();
+      return;
+    }
+    if (logout && !logout.currentRead()) return setResult({ state: 'unavailable' });
     if (next.state === 'verified') {
       // A deadline hides the account locally. It must never start a renewal or another read.
       const remaining = next.expiresAt - Date.now();
@@ -81,6 +99,10 @@ export default function AccountEntry({ logout }: { logout?: PageLogout }) {
   useLayoutEffect(() => {
     const unlisten = logout?.listen(() => {
       if (!stopped.current) flushSync(() => stop('logout-waiting'));
+    }, () => {
+      // A sibling has started checking the same login. Never publish its data or retry on its behalf.
+      if (!stopped.current) flushSync(() => setResult(previous =>
+        previous.state === 'verified' ? { state: 'unavailable' } : previous));
     });
 
     /** Clear synchronously before a browser snapshot or a login change in another tab. */

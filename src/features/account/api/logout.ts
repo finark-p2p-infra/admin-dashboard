@@ -3,9 +3,11 @@ export type LogoutResult = 'signed-out' | 'logout-pending' | 'logout-uncertain' 
 
 export interface PageLogout {
   blocked: () => boolean;
+  beginRead: (signal: AbortSignal) => Promise<boolean>;
+  currentRead: () => boolean;
   matches: (signal: AbortSignal) => Promise<boolean>;
   settled: () => Promise<void>;
-  listen: (onBlock: () => void) => () => void;
+  listen: (onBlock: () => void, onSuperseded: () => void) => () => void;
   submit: () => Promise<LogoutResult>;
 }
 
@@ -49,7 +51,7 @@ function pageProof(page: Document) {
 
 /**
  * Bind this uncached HTML document to one login. No proof, account data or result is persisted.
- * @returns A denial-only coordination guard, or no sign-out capability if the page cannot bind safely.
+ * @returns A sign-out and read guard, or no capability if the page cannot bind safely.
  */
 export async function bindPageLogout(): Promise<PageLogout | undefined> {
   const proof = pageProof(document);
@@ -70,17 +72,49 @@ export async function bindPageLogout(): Promise<PageLogout | undefined> {
       });
     }
 
-    /** Recheck before publishing a read, even if the storage event has yet to arrive. */
-    function blocked() {
+    /** Only an intact reservation permits another read. A missing marker or storage failure blocks it. */
+    function reservation() {
       try {
-        return !localStorage.getItem(key)?.startsWith('0');
+        const value = localStorage.getItem(key);
+        if (value?.startsWith('0') && Number.isSafeInteger(Number(value)) && Number(value) > 0) return value;
       } catch {
-        return true;
+        // An unreadable marker cannot establish that sign-out has not started.
       }
+    }
+
+    /** Recheck even if a sibling's storage event is still queued. */
+    function blocked() {
+      return !reservation();
+    }
+
+    let latest: string | undefined;
+    /** Test the shared read order again after every asynchronous verification step. */
+    function currentRead() {
+      return latest !== undefined && latest === reservation();
     }
 
     return {
       blocked,
+      currentRead,
+      /** Advance the existing marker under the logout lock, without keeping a lock during the read. */
+      async beginRead(signal) {
+        latest = undefined;
+        try {
+          return await navigator.locks.request(key, () => {
+            const previous = reservation();
+            if (signal.aborted || !previous) return false;
+            // Concurrent checks may start in the same millisecond, even with a frozen test clock.
+            const next = Math.max(Date.now(), Number(previous) + 1);
+            if (!Number.isSafeInteger(next)) return false;
+            const marker = '0' + next;
+            localStorage.setItem(key, marker);
+            latest = marker;
+            return true;
+          });
+        } catch {
+          return false;
+        }
+      },
       /** A refocused tab can have a different login cookie. Confirm the original proof after each read. */
       async matches(signal) {
         try {
@@ -101,11 +135,13 @@ export async function bindPageLogout(): Promise<PageLogout | undefined> {
       async settled() {
         await navigator.locks.request(key, { mode: 'shared' }, () => undefined);
       },
-      /** Notify sibling documents of a denial only. They never infer confirmation from storage. */
-      listen(onBlock) {
-        /** Ignore other logins and unrelated storage updates. */
+      /** Sibling checks hide older roles. Only a denial marker starts the sign-out wait. */
+      listen(onBlock, onSuperseded) {
+        /** Re-read the marker so a queued notification cannot invalidate a newer local check. */
         function changed(event: StorageEvent) {
-          if (event.key === null || (event.key === key && !event.newValue?.startsWith('0'))) onBlock();
+          if (event.key !== null && event.key !== key) return;
+          if (event.key === null || !event.newValue?.startsWith('0') || blocked()) onBlock();
+          else if (latest && !currentRead()) onSuperseded();
         }
         window.addEventListener('storage', changed);
         return () => window.removeEventListener('storage', changed);
