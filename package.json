@@ -7,6 +7,7 @@
     "dev": "vite",
     "dev:performance": "node ../postman-performance-testing/run-dashboard.mjs",
     "build": "tsc -b && vite build",
+    "build:account": "vite build --config vite.account.config.ts",
     "typecheck": "tsc -b --pretty",
     "preview": "vite preview",
     "test": "node --test tests/*.test.mjs"
