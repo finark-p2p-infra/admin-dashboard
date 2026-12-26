@@ -20,9 +20,20 @@ view and returning checks the session again. Expiry clears the view without
 polling or extending the session. A temporary failure offers a retry, while
 confirmed session loss offers sign-in.
 
-Run `node --test tests/account-entry.test.mjs` to check the session boundary
-and the entry’s import graph. The development setup below is for the existing
-business dashboard only.
+The local host supplies a login-bound proof in the uncached account page.
+Before showing roles the entry checks that the current page still matches
+the login. Use a secure browser context with Web Locks and writable local
+storage. Tabs share a per-login denial marker and timestamp. Neither the
+proof nor any session or account data goes into browser storage.
+
+Sign out hides the account across tabs immediately. Only the submitting tab
+reports the server result. Pending and unconfirmed attempts stay hidden,
+including on reload. The entry never repeats sign-out automatically. If a
+page belongs to an earlier login, open the current session from a fresh page.
+
+Run `node --test tests/account-entry.test.mjs tests/account-logout.test.mjs`
+to check the session boundary, sign-out and the entry’s import graph. The
+development setup below is for the existing business dashboard only.
 
 ## Getting started
 

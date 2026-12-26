@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import type { PageLogout } from './api/logout';
 import { checkSession, type AccountState } from './api/session';
 import SignInEntry from './SignInEntry';
 
@@ -10,8 +11,12 @@ function activeDocument() {
   return !document.hidden && document.hasFocus();
 }
 
-/** Keep one decision per document. Never reuse account data across logins or project origins. */
-export default function AccountEntry() {
+/**
+ * Keep one decision per document. Never reuse account data across logins or project origins.
+ * @param logout The capability bound to this page, absent on an anonymous sign-in entry.
+ */
+export default function AccountEntry({ logout }: { logout?: PageLogout }) {
+  const stopped = useRef(false);
   const [result, setResult] = useState<AccountState>(checking);
   const current = useRef<AbortController | null>(null);
   const expiry = useRef<number | undefined>(undefined);
@@ -23,8 +28,30 @@ export default function AccountEntry() {
     window.clearTimeout(expiry.current);
   }, []);
 
+  /** Stop publication immediately. Ref guards also cover a second click before React renders. */
+  const stop = useCallback((state: 'signing-out' | 'logout-waiting') => {
+    stopped.current = true;
+    cancel();
+    setResult({ state });
+    if (state === 'logout-waiting') {
+      void logout?.settled().then(
+        () => setResult({ state: 'logout-blocked' }),
+        () => setResult({ state: 'logout-uncertain' }),
+      );
+    }
+  }, [cancel, logout]);
+
+  /** Submit once, even if the outcome is lost. Only this tab can report the server response. */
+  async function signOut() {
+    if (!logout || stopped.current) return;
+    stop('signing-out');
+    setResult({ state: await logout.submit() });
+  }
+
   /** Start empty and accept only this arrival's response, even if an older read ignores cancellation. */
   const verify = useCallback(async () => {
+    if (stopped.current) return;
+    if (logout?.blocked()) return stop('logout-waiting');
     cancel();
     setResult(checking);
     if (!activeDocument()) return;
@@ -32,6 +59,9 @@ export default function AccountEntry() {
     current.current = controller;
     const next = await checkSession(controller.signal);
     if (controller.signal.aborted) return;
+    const matching = next.state !== 'verified' || await logout?.matches(controller.signal);
+    if (controller.signal.aborted) return;
+    if (logout?.blocked()) return stop('logout-waiting');
     if (!activeDocument()) {
       cancel();
       return;
@@ -39,17 +69,23 @@ export default function AccountEntry() {
     if (next.state === 'verified') {
       // A deadline hides the account locally. It must never start a renewal or another read.
       const remaining = next.expiresAt - Date.now();
+      if (!matching) return setResult({ state: 'login-changed' });
       if (remaining <= 0) return setResult({ state: 'unavailable' });
       expiry.current = window.setTimeout(() => {
         if (!controller.signal.aborted) setResult({ state: 'unavailable' });
       }, remaining);
     }
     setResult(next);
-  }, [cancel]);
+  }, [cancel, logout, stop]);
 
   useLayoutEffect(() => {
+    const unlisten = logout?.listen(() => {
+      if (!stopped.current) flushSync(() => stop('logout-waiting'));
+    });
+
     /** Clear synchronously before a browser snapshot or a login change in another tab. */
     function hide() {
+      if (stopped.current) return;
       cancel();
       flushSync(() => setResult(checking));
     }
@@ -79,6 +115,7 @@ export default function AccountEntry() {
     window.addEventListener('popstate', navigate);
     document.addEventListener('visibilitychange', visibilityChanged);
     return () => {
+      unlisten?.();
       cancel();
       window.removeEventListener('pagehide', hide);
       window.removeEventListener('pageshow', resume);
@@ -87,7 +124,7 @@ export default function AccountEntry() {
       window.removeEventListener('popstate', navigate);
       document.removeEventListener('visibilitychange', visibilityChanged);
     };
-  }, [cancel, verify]);
+  }, [cancel, logout, stop, verify]);
 
-  return <SignInEntry result={result} onRetry={verify} />;
+  return <SignInEntry result={result} onRetry={verify} onSignOut={logout ? signOut : undefined} />;
 }

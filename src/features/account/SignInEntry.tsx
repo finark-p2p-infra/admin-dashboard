@@ -1,5 +1,6 @@
 import ArrowForwardRounded from '@mui/icons-material/ArrowForwardRounded';
 import CompareArrowsRounded from '@mui/icons-material/CompareArrowsRounded';
+import LogoutRounded from '@mui/icons-material/LogoutRounded';
 import RefreshRounded from '@mui/icons-material/RefreshRounded';
 import { Box, Button, Paper, Stack, Typography } from '@mui/material';
 import LoadingStatus from '../../shared/components/LoadingStatus';
@@ -8,22 +9,31 @@ import type { AccountState } from './api/session';
 interface SignInEntryProps {
   result: AccountState;
   onRetry: () => void;
+  onSignOut?: () => void;
 }
 
 const headings = {
   checking: 'Administrator sign-in',
   'signed-out': 'You’re signed out',
+  'signing-out': 'Administrator sign-out',
+  'logout-pending': 'Sign-out pending',
+  'logout-uncertain': 'Sign-out unconfirmed',
+  'logout-blocked': 'Account hidden',
+  'logout-waiting': 'Account hidden',
+  'login-changed': 'Check your session',
   unavailable: 'Session unavailable',
   verified: 'My account',
 };
 
 /**
- * Show only the current session check outcome. Sign-in leaves this page for the hosted flow.
- * @param result Current check state. Only a verified result supplies role labels.
- * @param onRetry Request a fresh check after a temporary failure.
+ * Show only the current session or sign-out outcome. Sign-in leaves this page for the hosted flow.
+ * @param result Current state. Only a verified result supplies role labels.
+ * @param onRetry Request a fresh session check after a temporary failure.
+ * @param onSignOut Start sign-out when the current page has a bound proof.
  */
-export default function SignInEntry({ result, onRetry }: SignInEntryProps) {
+export default function SignInEntry({ result, onRetry, onSignOut }: SignInEntryProps) {
   const { state } = result;
+  const signInAgain = state === 'logout-pending' || state === 'logout-uncertain' || state === 'logout-blocked';
   return (
     <Box component="main" sx={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', p: 2 }}>
       <Paper variant="outlined" sx={{ width: '100%', maxWidth: 424, borderRadius: 2, overflow: 'hidden' }}>
@@ -43,6 +53,28 @@ export default function SignInEntry({ result, onRetry }: SignInEntryProps) {
           <Stack spacing={1.5}>
             <Typography component="h1" variant="h4">{headings[state]}</Typography>
             {state === 'checking' && <LoadingStatus label="Checking your session…" />}
+            {state === 'signing-out' && <LoadingStatus label="Signing out…" />}
+            {state === 'logout-pending' && (
+              <Typography role="status" color="text.secondary">
+                This login is blocked. We’re still waiting for confirmation that the session has ended.
+              </Typography>
+            )}
+            {state === 'logout-uncertain' && (
+              <Typography role="alert" color="text.secondary">
+                We couldn’t confirm sign-out. Your previous session may still be active.
+              </Typography>
+            )}
+            {state === 'logout-waiting' && <LoadingStatus label="Sign-out requested in another tab…" />}
+            {state === 'login-changed' && (
+              <Typography role="alert" color="text.secondary">
+                We couldn’t match this page to the current login. Open a fresh page to continue.
+              </Typography>
+            )}
+            {state === 'logout-blocked' && (
+              <Typography role="alert" color="text.secondary">
+                Sign-out was requested. This tab can’t confirm the result. Your previous session may still be active.
+              </Typography>
+            )}
             {state === 'signed-out' && (
               <Typography role="status" color="text.secondary">
                 Sign in with your administrator account to continue.
@@ -76,15 +108,26 @@ export default function SignInEntry({ result, onRetry }: SignInEntryProps) {
               )}
             </Stack>
           )}
-          {state === 'signed-out' && (
+          {state === 'login-changed' && (
+            <Button component="a" href="/" target="_top" variant="contained" size="large">
+              Open current session
+            </Button>
+          )}
+          {(state === 'signed-out' || signInAgain) && (
             <Button component="a" href="/sign-in" target="_top" referrerPolicy="no-referrer"
               variant="contained" size="large" endIcon={<ArrowForwardRounded />}>
-              Sign in
+              {signInAgain ? 'Sign in again' : 'Sign in'}
             </Button>
           )}
           {state === 'unavailable' && (
             <Button variant="contained" size="large" onClick={onRetry} startIcon={<RefreshRounded />}>
               Try again
+            </Button>
+          )}
+          {onSignOut && (state === 'verified' || state === 'unavailable') && (
+            <Button variant={state === 'verified' ? 'contained' : 'outlined'} size="large"
+              onClick={onSignOut} startIcon={<LogoutRounded />}>
+              Sign out
             </Button>
           )}
         </Stack>

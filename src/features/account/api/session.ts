@@ -1,8 +1,10 @@
+import type { LogoutResult } from './logout';
+
 export type SessionCheck =
   | { state: 'signed-out' | 'unavailable' }
   | { state: 'verified'; expiresAt: number; roles: readonly string[] };
 
-export type AccountState = SessionCheck | { state: 'checking' };
+export type AccountState = SessionCheck | { state: 'checking' | 'signing-out' | 'logout-waiting' | 'login-changed' | LogoutResult };
 
 /** Narrow a JSON object without trusting an array or a primitive as a session. */
 function record(value: unknown): value is Record<string, unknown> {
