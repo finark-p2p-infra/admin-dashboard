@@ -5,14 +5,12 @@ import FingerprintRounded from '@mui/icons-material/FingerprintRounded';
 import InfoOutlined from '@mui/icons-material/InfoOutlined';
 import LogoutRounded from '@mui/icons-material/LogoutRounded';
 import RefreshRounded from '@mui/icons-material/RefreshRounded';
-import ShieldOutlined from '@mui/icons-material/ShieldOutlined';
-import VerifiedUserOutlined from '@mui/icons-material/VerifiedUserOutlined';
 import { Box, Button, Paper, Stack, Typography } from '@mui/material';
 import LoadingStatus from '../../shared/components/LoadingStatus';
 import type { AccountState } from './api/session';
 
 interface SignInEntryProps {
-  result: AccountState;
+  result: Exclude<AccountState, { state: 'verified' }>;
   onRetry: () => void;
   onSignOut?: () => void;
 }
@@ -20,7 +18,6 @@ interface SignInEntryProps {
 const screens = {
   welcome: ['Administrator sign-in', 'Use your email and password, then confirm your identity with a passkey or security key.'],
   checking: ['Administrator sign-in', 'Checking your session…'],
-  verified: ['My account', 'You’re signed in.'],
   expired: ['Session ended', 'Your session has ended. Sign in to continue.'],
   unavailable: ['Session unavailable', 'We couldn’t verify your session. Please try again.'],
   throttled: ['Session unavailable', 'Too many session checks. Try again when the countdown ends.'],
@@ -31,7 +28,7 @@ const screens = {
   'logout-uncertain': ['Sign-out unconfirmed', 'We couldn’t confirm sign-out. Your previous session may still be active.'],
   'logout-blocked': ['Account hidden', 'Another tab requested sign-out. This tab can’t confirm the result. Your previous session may still be active.'],
   'logout-waiting': ['Account hidden', 'Sign-out requested in another tab…'],
-} satisfies Record<AccountState['state'], [string, string]>;
+} satisfies Record<SignInEntryProps['result']['state'], [string, string]>;
 
 /** Display the remaining delay without announcing every second or starting a session request. */
 function RetryDelay({ until }: { until: number }) {
@@ -58,27 +55,6 @@ function Backdrop() {
   );
 }
 
-/** Render only verified labels. Labels never create navigation or grant business actions. */
-function AssignedRoles({ roles }: { roles: readonly string[] }) {
-  return (
-    <Stack spacing={1.25}>
-      <Typography component="h2" variant="subtitle2" fontWeight={650} id="assigned-roles">Assigned roles</Typography>
-      {roles.length ? (
-        <Stack component="ul" role="list" aria-labelledby="assigned-roles" spacing={1}
-          sx={{ listStyle: 'none', m: 0, p: 0 }}>
-          {roles.map(role => (
-            <Stack key={role} component="li" direction="row" alignItems="center" spacing={1.5}
-              sx={{ border: 1, borderColor: 'divider', bgcolor: 'background.default', borderRadius: 1.2, p: 1.6 }}>
-              <ShieldOutlined color="primary" fontSize="small" />
-              <Typography variant="body2" fontWeight={600} sx={{ overflowWrap: 'anywhere', minWidth: 0 }}>{role}</Typography>
-            </Stack>
-          ))}
-        </Stack>
-      ) : <Typography variant="body2" color="text.secondary">No roles assigned</Typography>}
-    </Stack>
-  );
-}
-
 /** Present one session decision with a keyboard-accessible next action. Identity owns credential entry. */
 export default function SignInEntry({ result, onRetry, onSignOut }: SignInEntryProps) {
   const { state } = result;
@@ -88,7 +64,7 @@ export default function SignInEntry({ result, onRetry, onSignOut }: SignInEntryP
   const signInAgain = state === 'logout-pending' || state === 'logout-uncertain' || state === 'logout-blocked';
   const alert = state === 'unavailable' || state === 'expired' || state === 'login-changed'
     || state === 'logout-uncertain' || state === 'logout-blocked';
-  const Icon = state === 'verified' ? VerifiedUserOutlined : state === 'signed-out' ? CheckCircleOutlineRounded
+  const Icon = state === 'signed-out' ? CheckCircleOutlineRounded
     : state === 'welcome' || state === 'checking' ? FingerprintRounded : InfoOutlined;
 
   useEffect(() => {
@@ -134,7 +110,6 @@ export default function SignInEntry({ result, onRetry, onSignOut }: SignInEntryP
                 })}>{message}</Typography>
               )}
             </Stack>
-            {result.state === 'verified' && <AssignedRoles roles={result.roles} />}
             {!pending && (
               <Stack spacing={1.5}>
                 {state === 'login-changed' && (
@@ -151,7 +126,7 @@ export default function SignInEntry({ result, onRetry, onSignOut }: SignInEntryP
                     Try again{result.state === 'throttled' && <RetryDelay until={result.retryAt} />}
                   </Button>
                 )}
-                {onSignOut && (state === 'verified' || retry) && (
+                {onSignOut && retry && (
                   <Button variant="outlined" onClick={onSignOut} startIcon={<LogoutRounded />}>Sign out</Button>
                 )}
               </Stack>

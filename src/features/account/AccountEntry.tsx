@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import type { PageLogout } from './api/logout';
 import { checkSession, type AccountState } from './api/session';
 import SignInEntry from './SignInEntry';
+import VerifiedDashboard from './VerifiedDashboard';
 
 const checking = { state: 'checking' } as const;
 
@@ -152,5 +153,9 @@ export default function AccountEntry({ logout }: { logout?: PageLogout }) {
     };
   }, [cancel, logout, stop, verify]);
 
+  // Unmount the entire protected tree for every pending or invalidated decision.
+  if (result.state === 'verified') {
+    return <VerifiedDashboard roles={result.roles} expiresAt={result.expiresAt} onSignOut={signOut} />;
+  }
   return <SignInEntry result={result} onRetry={verify} onSignOut={logout ? signOut : undefined} />;
 }

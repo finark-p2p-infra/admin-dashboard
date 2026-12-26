@@ -132,7 +132,7 @@ test('role labels must be canonical and unique, and empty assignments are valid'
   }
 });
 
-test('the account build never loads the business app, other features, query client or router', async () => {
+test('verified entry reuses the admin layout without importing business routes, APIs or caches', async () => {
   const seen = new Set();
   await build({
     configFile: 'vite.account.config.ts', logLevel: 'silent', build: { write: false, minify: false },
@@ -143,8 +143,10 @@ test('the account build never loads the business app, other features, query clie
     }],
   });
   assert.ok([...seen].some(id => id.endsWith('/account/main.tsx')));
+  assert.ok([...seen].some(id => id.endsWith('/src/layouts/AdminLayout.tsx')));
+  assert.ok([...seen].some(id => id.endsWith('/src/features/account/VerifiedDashboard.tsx')));
   for (const id of seen) {
-    assert.doesNotMatch(id, /\/src\/(?:main\.tsx|app\/|layouts\/|features\/(?!account\/)|shared\/(?:api|http)\/)/);
+    assert.doesNotMatch(id, /\/src\/(?:main\.tsx|app\/|layouts\/(?!AdminLayout\.tsx$)|features\/(?!account\/)|shared\/(?:api\/|http\/|fullAmount\.ts))/);
     assert.doesNotMatch(id, /\/node_modules\/(?:@tanstack\/|react-router)/);
   }
 });

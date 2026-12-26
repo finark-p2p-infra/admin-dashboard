@@ -1,5 +1,5 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
-import AdminLayout from '../layouts/AdminLayout';
+import DevelopmentLayout from '../layouts/DevelopmentLayout';
 import OverviewPage from '../features/overview/pages/OverviewPage';
 import UsersWalletsPage from '../features/users-wallets/pages/UsersWalletsPage';
 import UserDetailsPage from '../features/users-wallets/pages/UserDetailsPage';
@@ -22,7 +22,7 @@ import PlaceholderPage from '../shared/components/PlaceholderPage';
 export function AppRoutes() {
   return (
     <Routes>
-      <Route element={<AdminLayout />}>
+      <Route element={<DevelopmentLayout />}>
         <Route index element={<Navigate replace to="/users-wallets" />} />
         <Route path="overview" element={<OverviewPage />} />
         <Route path="deposits" element={<DepositsPage />} />
