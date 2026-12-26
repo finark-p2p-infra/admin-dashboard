@@ -1,57 +1,93 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { checkSession, type SessionCheck } from './api/session';
+import { checkSession, type AccountState } from './api/session';
 import SignInEntry from './SignInEntry';
 
-/** Recheck each arrival, including history restores. No session data survives a navigation. */
+const checking = { state: 'checking' } as const;
+
+/** A visible window may have lost focus to another window signing in to the same project. */
+function activeDocument() {
+  return !document.hidden && document.hasFocus();
+}
+
+/** Keep one decision per document. Never reuse account data across logins or project origins. */
 export default function AccountEntry() {
-  const [state, setState] = useState<SessionCheck['state'] | 'checking'>('checking');
+  const [result, setResult] = useState<AccountState>(checking);
   const current = useRef<AbortController | null>(null);
   const expiry = useRef<number | undefined>(undefined);
 
-  /** Discard a superseded check and its deadline without extending the session. */
+  /** Retire both the in-flight read and any timer belonging to this login. */
   const cancel = useCallback(() => {
     current.current?.abort();
+    current.current = null;
     window.clearTimeout(expiry.current);
   }, []);
 
-  /** Only the newest request on this page may reveal a verified result. */
+  /** Start empty and accept only this arrival's response, even if an older read ignores cancellation. */
   const verify = useCallback(async () => {
     cancel();
-    setState('checking');
+    setResult(checking);
+    if (!activeDocument()) return;
     const controller = new AbortController();
     current.current = controller;
-    const result = await checkSession(controller.signal);
+    const next = await checkSession(controller.signal);
     if (controller.signal.aborted) return;
-    if (result.state === 'verified') {
-      expiry.current = window.setTimeout(() => setState('unavailable'), result.expiresAt - Date.now());
+    if (!activeDocument()) {
+      cancel();
+      return;
     }
-    setState(result.state);
+    if (next.state === 'verified') {
+      // A deadline hides the account locally. It must never start a renewal or another read.
+      const remaining = next.expiresAt - Date.now();
+      if (remaining <= 0) return setResult({ state: 'unavailable' });
+      expiry.current = window.setTimeout(() => {
+        if (!controller.signal.aborted) setResult({ state: 'unavailable' });
+      }, remaining);
+    }
+    setResult(next);
   }, [cancel]);
 
   useLayoutEffect(() => {
-    /** Clear the rendered account before the browser can freeze it in the back-forward cache. */
+    /** Clear synchronously before a browser snapshot or a login change in another tab. */
     function hide() {
       cancel();
-      flushSync(() => setState('checking'));
+      flushSync(() => setResult(checking));
     }
 
-    /** A restored document skips initial mount and must acquire a new decision. */
-    function restore(event: PageTransitionEvent) {
-      if (event.persisted) void verify();
+    /** Focus and visibility events can describe one return. Share a single fresh check. */
+    function resume() {
+      if (!current.current && activeDocument()) void verify();
     }
 
-    void verify();
+    /** Hidden documents must not retain account data, including during a cached history restore. */
+    function visibilityChanged() {
+      if (document.hidden) hide();
+      else resume();
+    }
+
+    /** A same-document history move can supersede a still-pending request. */
+    function navigate() {
+      hide();
+      resume();
+    }
+
+    resume();
     window.addEventListener('pagehide', hide);
-    window.addEventListener('pageshow', restore);
-    window.addEventListener('popstate', verify);
+    window.addEventListener('pageshow', resume);
+    window.addEventListener('blur', hide);
+    window.addEventListener('focus', resume);
+    window.addEventListener('popstate', navigate);
+    document.addEventListener('visibilitychange', visibilityChanged);
     return () => {
       cancel();
       window.removeEventListener('pagehide', hide);
-      window.removeEventListener('pageshow', restore);
-      window.removeEventListener('popstate', verify);
+      window.removeEventListener('pageshow', resume);
+      window.removeEventListener('blur', hide);
+      window.removeEventListener('focus', resume);
+      window.removeEventListener('popstate', navigate);
+      document.removeEventListener('visibilitychange', visibilityChanged);
     };
   }, [cancel, verify]);
 
-  return <SignInEntry state={state} onRetry={verify} />;
+  return <SignInEntry result={result} onRetry={verify} />;
 }

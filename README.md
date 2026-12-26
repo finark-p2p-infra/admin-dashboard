@@ -14,6 +14,12 @@ navigation and handles hosted sign-in and session checks on the same origin.
 Opening the HTML file directly cannot verify a session. No credentials are
 entered in the dashboard.
 
+My account shows the current assigned role labels after a successful check.
+A role label cannot open a business feature. Leaving the window clears the
+view and returning checks the session again. Expiry clears the view without
+polling or extending the session. A temporary failure offers a retry, while
+confirmed session loss offers sign-in.
+
 Run `node --test tests/account-entry.test.mjs` to check the session boundary
 and the entry’s import graph. The development setup below is for the existing
 business dashboard only.

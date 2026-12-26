@@ -3,9 +3,10 @@ import CompareArrowsRounded from '@mui/icons-material/CompareArrowsRounded';
 import RefreshRounded from '@mui/icons-material/RefreshRounded';
 import { Box, Button, Paper, Stack, Typography } from '@mui/material';
 import LoadingStatus from '../../shared/components/LoadingStatus';
+import type { AccountState } from './api/session';
 
 interface SignInEntryProps {
-  state: 'checking' | 'signed-out' | 'unavailable' | 'verified';
+  result: AccountState;
   onRetry: () => void;
 }
 
@@ -18,10 +19,11 @@ const headings = {
 
 /**
  * Show only the current session check outcome. Sign-in leaves this page for the hosted flow.
- * @param state Result supplied by the entry's session check.
+ * @param result Current check state. Only a verified result supplies role labels.
  * @param onRetry Request a fresh check after a temporary failure.
  */
-export default function SignInEntry({ state, onRetry }: SignInEntryProps) {
+export default function SignInEntry({ result, onRetry }: SignInEntryProps) {
+  const { state } = result;
   return (
     <Box component="main" sx={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', p: 2 }}>
       <Paper variant="outlined" sx={{ width: '100%', maxWidth: 424, borderRadius: 2, overflow: 'hidden' }}>
@@ -55,6 +57,25 @@ export default function SignInEntry({ state, onRetry }: SignInEntryProps) {
               <Typography role="status" color="text.secondary">You’re signed in.</Typography>
             )}
           </Stack>
+          {result.state === 'verified' && (
+            <Stack spacing={1} sx={{ borderTop: 1, borderColor: 'divider', pt: 2 }}>
+              <Typography component="h2" variant="subtitle2" id="assigned-roles">Assigned roles</Typography>
+              {result.roles.length ? (
+                <Box component="ul" role="list" aria-labelledby="assigned-roles"
+                  sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, listStyle: 'none', m: 0, p: 0 }}>
+                  {result.roles.map(role => (
+                    <Typography key={role} component="li" variant="body2"
+                      sx={{ color: 'primary.main', bgcolor: 'action.hover', fontWeight: 600,
+                        borderRadius: 1, px: 1.5, py: 0.75, overflowWrap: 'anywhere' }}>
+                      {role}
+                    </Typography>
+                  ))}
+                </Box>
+              ) : (
+                <Typography variant="body2" color="text.secondary">No roles assigned</Typography>
+              )}
+            </Stack>
+          )}
           {state === 'signed-out' && (
             <Button component="a" href="/sign-in" target="_top" referrerPolicy="no-referrer"
               variant="contained" size="large" endIcon={<ArrowForwardRounded />}>

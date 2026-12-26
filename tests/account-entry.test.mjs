@@ -29,7 +29,9 @@ test('only the same-origin session read can open the account entry', async () =>
     return Response.json(session);
   };
   const result = await checkSession(new AbortController().signal);
-  assert.deepEqual(result, { state: 'verified', expiresAt: Date.parse(session.session.idleExpiresAt) });
+  assert.deepEqual(result, {
+    state: 'verified', roles: session.roles, expiresAt: Date.parse(session.session.idleExpiresAt),
+  });
   assert.equal(calls.length, 1);
   const [[path, { signal, ...options }]] = calls;
   assert.ok(signal instanceof AbortSignal);
@@ -68,6 +70,35 @@ test('incomplete, expired or unexpected projections never show an account', asyn
   ]) {
     globalThis.fetch = async () => Response.json(data);
     assert.deepEqual(await checkSession(new AbortController().signal), { state: 'unavailable' });
+  }
+});
+
+test('every field is required, including permissions when no business routes are enabled', async () => {
+  for (const section of ['account', 'session']) {
+    const account = active();
+    const fields = section === 'account' ? account : account.session;
+    for (const key of Object.keys(fields)) {
+      const partial = structuredClone(account);
+      delete (section === 'account' ? partial : partial.session)[key];
+      globalThis.fetch = async () => Response.json(partial);
+      assert.deepEqual(await checkSession(new AbortController().signal), { state: 'unavailable' });
+    }
+  }
+});
+
+test('role labels must be canonical and unique, and empty assignments are valid', async () => {
+  for (const roles of [null, 'ADMIN', [false], [''], ['A'.repeat(65)], ['ADMIN', 'ADMIN'], ['B', 'A']]) {
+    globalThis.fetch = async () => Response.json({ ...active(), roles });
+    assert.equal((await checkSession(new AbortController().signal)).state, 'unavailable');
+  }
+  const account = active();
+  // A shorter absolute lifetime still wins. Changing the view never restarts the clock.
+  account.session.absoluteExpiresAt = new Date(Date.now() + 30_000).toISOString();
+  for (const roles of [['AUDITOR', 'FINANCE_ADMIN'], ['AUDITOR'], [], ['SUPER_ADMIN']]) {
+    globalThis.fetch = async () => Response.json({ ...account, viewId: 'revision-' + roles.join('-'), roles });
+    assert.deepEqual(await checkSession(new AbortController().signal), {
+      state: 'verified', roles, expiresAt: Date.parse(account.session.absoluteExpiresAt),
+    });
   }
 });
 
