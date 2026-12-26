@@ -12,15 +12,18 @@ router, query providers, development proxies or operator setup. Use it only
 with the isolated local HTTPS test host, which serves the entry for page
 navigation and handles hosted sign-in and session checks on the same origin.
 Opening the HTML file directly cannot verify a session. No credentials are
-entered in the dashboard.
+entered in the dashboard. Select **Sign in**, then **Continue to sign in**.
+The hosted pages ask for email and password, then a passkey or security key.
+You can use Tab and Enter throughout the journey.
 
 My account shows the current assigned role labels after a successful check.
 A role label cannot open a business feature. Leaving the window clears the
 view and returning checks the session again. Expiry clears the view without
 polling or extending the session. A temporary failure offers a retry, while
-confirmed session loss offers sign-in. After a 429, this document pauses
-session checks for the Gateway's positive `Retry-After` seconds. The retry
-button becomes available without an automatic request. Sign out stays available.
+confirmed session loss shows **Session ended** and offers sign-in. Only a
+confirmed sign-out shows **You’re signed out**. After a 429, the retry button
+counts down the Gateway's positive `Retry-After` seconds before becoming
+available. It sends no automatic request. Sign out stays available.
 
 The local host supplies a login-bound proof in the uncached account page.
 Before showing roles the entry checks that the current page still matches

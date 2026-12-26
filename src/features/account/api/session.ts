@@ -5,7 +5,9 @@ export type SessionCheck =
   | { state: 'throttled'; retryAt: number }
   | { state: 'verified'; expiresAt: number; roles: readonly string[] };
 
-export type AccountState = SessionCheck | { state: 'checking' | 'signing-out' | 'logout-waiting' | 'login-changed' | LogoutResult };
+export type AccountState = SessionCheck | {
+  state: 'welcome' | 'expired' | 'checking' | 'signing-out' | 'logout-waiting' | 'login-changed' | LogoutResult;
+};
 
 // Keep the refusal across navigation and focus events in this document. Never schedule a request.
 let retryAt = 0;

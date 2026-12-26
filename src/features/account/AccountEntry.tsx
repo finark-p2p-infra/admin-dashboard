@@ -48,7 +48,7 @@ export default function AccountEntry({ logout }: { logout?: PageLogout }) {
     setResult({ state: await logout.submit() });
   }
 
-  /** Start empty and accept only this login's newest read across tabs, even after delayed decoding. */
+  /** Accept only the newest read. Distinguish a first visit, a lost login and a confirmed logout. */
   const verify = useCallback(async () => {
     if (stopped.current) return;
     if (logout?.blocked()) return stop('logout-waiting');
@@ -84,13 +84,17 @@ export default function AccountEntry({ logout }: { logout?: PageLogout }) {
       return;
     }
     if (logout && !logout.currentRead()) return setResult({ state: 'unavailable' });
+    if (next.state === 'signed-out') {
+      return setResult({ state: logout ? 'expired' : 'welcome' });
+    }
     if (next.state === 'verified') {
       // A deadline hides the account locally. It must never start a renewal or another read.
       const remaining = next.expiresAt - Date.now();
       if (!matching) return setResult({ state: 'login-changed' });
-      if (remaining <= 0) return setResult({ state: 'unavailable' });
+      if (remaining <= 0) return setResult({ state: 'expired' });
       expiry.current = window.setTimeout(() => {
-        if (!controller.signal.aborted) setResult({ state: 'unavailable' });
+        if (!controller.signal.aborted) setResult(previous =>
+          previous.state === 'verified' ? { state: 'expired' } : previous);
       }, remaining);
     }
     setResult(next);
