@@ -91,7 +91,7 @@ export function MyAccount({ session }: { session: AdminSession }) {
             </Typography>
           ))}
           <Typography variant="body2" color="text.secondary" mt={permissions.length ? 1 : 0}>
-            {permissions.length ? 'Business pages are not yet enabled.' : 'Your access is limited to this account.'}
+            {permissions.length ? 'Available pages appear in the navigation menu.' : 'Your access is limited to this account.'}
           </Typography>
         </Paper>
       </Box>

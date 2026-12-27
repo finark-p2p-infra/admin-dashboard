@@ -39,10 +39,10 @@ function Entry({ state, retry }: { state: State; retry?: () => void }) {
 }
 
 interface SessionContent {
-  children: (session: AdminSession, signOut: () => void) => React.ReactNode;
+  children: (session: AdminSession, signOut: () => void, recheck: () => void) => React.ReactNode;
 }
 
-/** Keep only an observed session. Unmounting cancels the request and retires its result. */
+/** Allow a refused business read to recheck the current session immediately. Unmounting retires its result. */
 function CheckedSession({ children, leave }: SessionContent & { leave: (csrf: string) => void }) {
   const visit = useId();
   const { data, isFetching, refetch } = useQuery({
@@ -54,7 +54,7 @@ function CheckedSession({ children, leave }: SessionContent & { leave: (csrf: st
   });
   if (!data || (isFetching && data.status !== 'authenticated')) return <Entry state="checking" />;
   if (data.status !== 'authenticated') return <Entry state={data.status} retry={() => void refetch()} />;
-  return children(data.session, () => leave(data.session.csrf));
+  return children(data.session, () => leave(data.session.csrf), refetch);
 }
 
 /** Discard the whole authenticated tree on logout, page suspension or tab changes, including in-flight queries. */

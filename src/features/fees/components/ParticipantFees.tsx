@@ -2,7 +2,6 @@ import { apiRequest } from '../../../shared/http/apiErrors';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Box, Button, Divider, Stack, Typography } from '@mui/material';
 import { parseLosslessJson } from '../api/feesApi';
-import { Link } from 'react-router-dom';
 
 interface Fee { transactionId: string; userId: string; status: string; feeAmount: string | null; feeCurrency: string | null; deductionSource: string | null }
 interface Participant { role: string; fee: Fee }
@@ -22,7 +21,6 @@ async function loadParticipantFees(transactionId: string): Promise<Participant[]
 export default function ParticipantFees({ transactionId }: { transactionId: string }) {
   const query = useQuery({ queryKey: ['admin-participant-fees', transactionId], queryFn: () => loadParticipantFees(transactionId), retry: false });
   return <Box sx={{ mt: 2 }}><Divider sx={{ mb: 1.5 }} /><Typography variant="subtitle1" fontWeight={700}>Participant fees</Typography>
-    <Button component={Link} to={`/fees/history?referenceId=${encodeURIComponent(transactionId)}`} size="small">View calculation history</Button>
     {query.isLoading && <Typography variant="body2">Loading fees…</Typography>}
     {query.isError && <Alert severity="error">{query.error.message} <Button onClick={() => void query.refetch()}>Retry</Button></Alert>}
     {query.data && <Stack spacing={1}>{query.data.map(({ role, fee }) => <Box key={role}>

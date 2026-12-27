@@ -23,9 +23,9 @@ setup for this flow is tracked in [API #160](https://github.com/finark-p2p-infra
 Standalone Vite preview has no authenticated Gateway and will show an unavailable session.
 
 1. Choose **Sign in**. Enter credentials only on the matching Identity origin.
-2. **My account** shows verified roles and permissions. All business pages,
-   including Fee history, remain closed at this stage. A direct link must
-   show **Page unavailable** without contacting a business service.
+2. **My account** shows verified roles and permissions. The ordinary build
+   keeps business pages closed. Direct links show **Page unavailable** without
+   contacting a business service.
 3. Open a second tab. Choose **Account menu → Sign out** in the first.
    Both tabs should discard the account. Complete any pending sign-out on
    the Gateway page. Reload to verify the session ended.
@@ -37,6 +37,35 @@ account until a successful recheck. Use **Try again** after recovery.
 
 Run `npm run typecheck` and `npm test` to verify the application. For the
 focused boundary tests use `node --test tests/session-api.test.mjs tests/dashboard-fetch-interceptor.test.mjs`.
+
+## Isolated Fee history verification
+
+[Dashboard #34](https://github.com/finark-p2p-infra/admin-dashboard/issues/34)
+uses the Gateway session and the existing read-only Fee history page. Build a
+disposable Dashboard for verification with the following commands.
+
+```sh
+out=$(mktemp -d)
+npm run build -- --mode fee-history-verification --outDir "$out"
+```
+
+Serve the output on the registered HTTPS origin. Use Gateway's matching
+verification profile. In addition to the session routes above, forward only
+`GET /api/v1/admin/fees/calculations` to Gateway and serve the app for
+`/fees/history`. Keep request queries and credentials out of logs. Ordinary
+Compose integration is tracked in [API #161](https://github.com/finark-p2p-infra/API/issues/161).
+
+- Sign in with `fee.history.read`. Choose **Fee history**, select a reference
+  type and enter a synthetic reference UUID. Check the exact amounts, details
+  and pages of 20 sorted by calculation time, newest first.
+- Verify that an administrator without the grant has no link, cannot open the
+  page directly and makes no Fee requests. Role names alone grant no access.
+- Change the search, withdraw the permission or sign out during a slow lookup.
+  Previous results must stay hidden once the session changes. An unavailable
+  service offers **Retry**.
+
+Run `node --test tests/session-navigation.test.mjs tests/fees-api.test.mjs tests/proxy-configuration.test.mjs`
+for focused checks.
 
 ## Existing loopback business rehearsals
 
@@ -135,8 +164,8 @@ services and records intact.
    refund restores the original 100 CAD, including the fee.
 5. Use **Fees → Revenue** to reconcile confirmed movements by currency and
    category. Creating or activating fee rules uses the configured dashboard
-   operator. Fee reads and calculation history retain their existing access
-   rules.
+   operator. Calculation history is available only in the authenticated
+   verification build. Vite does not proxy the protected read.
 
 ### Currency precision
 
@@ -327,9 +356,8 @@ gateway that checks operator permissions and applies origin or CSRF controls to 
 
 ### Fee Settings
 
-The **Fees** group includes **Fee Settings** (`/fees`), **Create fee**
-(`/fees/new`), **Calculation history** (`/fees/history`) and **Revenue**
-(`/fees/revenue`). The configuration list uses
+The rehearsal **Fees** group includes **Fee Settings** (`/fees`), **Create fee**
+(`/fees/new`) and **Revenue** (`/fees/revenue`). The configuration list uses
 service-side filters and pagination. **Offer creator** and **Matcher** rules
 apply once per settled match in the selected receiving currency. Historical
 transaction rules are read-only. Deposit, withdrawal and transfer prices
@@ -352,9 +380,9 @@ If a change conflicts or its result is unknown, the dashboard checks the
 current setting before another edit. The proxy supplies `X-Admin-User-Id`
 for draft previews, writes and rounding reads.
 
-For exchange
-participant fees, history uses the transaction ID and **Exchange participant
-fees** reference type. The dashboard shows participant IDs and roles when recorded.
+In the [authenticated Fee history page](#isolated-fee-history-verification),
+use the transaction ID and **Exchange participant fees** reference type.
+The dashboard shows participant IDs and roles when recorded.
 Legacy or non-participant records may not include those fields.
 
 ### Funding and confirmed revenue
@@ -465,8 +493,9 @@ that outcome. An accepted confirmation can still be replayed with the original
 key after quote expiry.
 
 Transaction details and exchange legs show both participants' recorded fees
-using Settlement's internal admin endpoint. A missing fee is shown as unavailable,
-not zero. The calculation-history link searches Fee Revenue by transaction ID.
+using Settlement's internal admin endpoint. A missing fee is shown as unavailable.
+Authorized administrators can search for that transaction ID separately in
+[Fee history](#isolated-fee-history-verification).
 User details default to **Available Balance** in **Wallet history**. Each tab
 shows all movements affecting that balance. A reservation is **OUT** of Available
 and **IN** to Reserved. A release is **OUT** of Reserved and **IN** to Available.

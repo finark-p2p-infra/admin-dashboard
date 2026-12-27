@@ -165,15 +165,89 @@ test('unconfigured local identity is definitive but network and server failures 
   assert.equal(api.uncertainFeeWrite(new api.FeeApiError('invalid', 400)), false);
 });
 
-test('history uses exact reference and preserves participant and fee details', async () => {
-  let url;
-  globalThis.fetch = async (input) => { url = input; return pageResponse('{"feeCalculationId":"calc","referenceId":"ref","referenceType":"TRANSACTION_PARTICIPANT","feeType":"TRANSACTION_FEE","context":"SETTLEMENT","sourceCurrency":"CAD","targetCurrency":"NGN","grossAmount":1234567890123.123456,"feeAmount":0.000001,"feeCurrency":"CAD","netAmount":1234567890123.123456,"totalDebitAmount":1234567890123.123457,"exchangeRate":1.12345678,"feeConfigId":"config","feeConfigVersion":1,"status":"LOCKED","calculatedAt":"2030-01-01T00:00:00Z","payerUserId":"payer","participantRole":"CREATOR"}'); };
-  const result = await api.listFeeCalculations('ref', 'TRANSACTION_PARTICIPANT');
-  assert.match(url, /referenceType=TRANSACTION_PARTICIPANT/);
-  assert.equal(result.content[0].payerUserId, 'payer');
-  assert.equal(result.content[0].participantRole, 'CREATOR');
-  assert.equal(result.content[0].totalDebitAmount, '1234567890123.123457');
-  assert.equal(result.content[0].feeConfigVersion, 1);
+const historyGrant = ['fee.history.read'];
+const historyType = 'TRANSACTION_PARTICIPANT';
+const historyRow = {
+  feeCalculationId: '00000000-0000-4000-8000-000000000001', referenceId: id, referenceType: historyType,
+  feeType: 'TRANSACTION_FEE', context: 'SETTLEMENT', sourceCurrency: 'CAD', targetCurrency: 'NGN',
+  grossAmount: '1234567890123.123456', feeAmount: '0.000001', feeCurrency: 'CAD', netAmount: '1234567890123.123456',
+  totalDebitAmount: '1234567890123.123457', exchangeRate: '1.12345678', feeConfigId: id, feeConfigVersion: 1,
+  status: 'LOCKED', calculatedAt: '2030-01-01T00:00:00Z', payerUserId: id, participantRole: 'CREATOR',
+};
+
+test('history sends only the session GET and preserves the original decimal tokens, pagination and selection', async () => {
+  let url, init;
+  globalThis.fetch = async (input, options) => {
+    url = input;
+    init = options;
+    const raw = JSON.stringify(historyRow).replace(/"(\d+\.\d+)"/g, '$1');
+    return pageResponse(raw, '{"size":20,"number":1,"totalElements":21,"totalPages":2}');
+  };
+  const result = await api.listFeeCalculations(id, historyType, 1, historyGrant);
+  assert.equal(url, '/api/v1/admin/fees/calculations?referenceId=' + id +
+    '&referenceType=TRANSACTION_PARTICIPANT&page=1&size=20&sort=calculatedAt%2Cdesc');
+  assert.equal(init.method, 'GET');
+  assert.equal(init.credentials, 'same-origin');
+  assert.equal(init.mode, 'same-origin');
+  assert.equal(init.cache, 'no-store');
+  assert.equal(init.redirect, 'error');
+  assert.deepEqual(Object.keys(init.headers).sort(), ['Accept', 'X-Correlation-ID']);
+  assert.deepEqual(result.content, [historyRow]);
+  assert.equal(result.totalPages, 2);
+});
+
+test('history refuses ungranted prefetch and bad selectors without a request', async () => {
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return pageResponse(''); };
+  for (const grant of [[], ['FINANCE_ADMIN'], ['fee.history.read.all']]) {
+    await assert.rejects(api.listFeeCalculations(id, historyType, 0, grant), { status: 403 });
+  }
+  for (const [ref, type, page] of [['invalid', historyType, 0], [id, 'OTHER', 0], [id, historyType, -1]]) {
+    await assert.rejects(api.listFeeCalculations(ref, type, page, historyGrant), { status: 400 });
+  }
+  assert.equal(calls, 0);
+});
+
+test('empty and nullable legacy pages retain their semantics, mismatched or invalid evidence stays hidden', async () => {
+  globalThis.fetch = async () => pageResponse('', '{"size":20,"number":0,"totalElements":0,"totalPages":0}');
+  assert.deepEqual((await api.listFeeCalculations(id, historyType, 0, historyGrant)).content, []);
+  const legacy = { ...historyRow, referenceType: 'TRANSFER', payerUserId: null, participantRole: null,
+    exchangeRate: null, feeConfigId: null, feeConfigVersion: null, feeCurrency: null, totalDebitAmount: null };
+  globalThis.fetch = async () => pageResponse(JSON.stringify(legacy));
+  assert.deepEqual((await api.listFeeCalculations(id, 'TRANSFER', 0, historyGrant)).content, [legacy]);
+  for (const fields of [{ referenceId: historyRow.feeCalculationId }, { referenceType: 'TRANSFER' },
+    { feeAmount: 'private' }, { grossAmount: null }, { participantRole: 'OTHER' }, { feeConfigVersion: 1.5 }]) {
+    globalThis.fetch = async () => pageResponse(JSON.stringify({ ...historyRow, ...fields }));
+    await assert.rejects(api.listFeeCalculations(id, historyType, 0, historyGrant), /temporarily unavailable/);
+  }
+  await assert.rejects(api.listFeeCalculations(id, historyType, 1, historyGrant), /temporarily unavailable/);
+});
+
+test('history errors never echo the selector, diagnostic payload or arbitrary response data', async () => {
+  for (const [status, guidance] of [[400, 'Check the reference'], [401, 'Sign in again'], [403, 'permission'],
+    [503, 'temporarily unavailable'], [200, 'temporarily unavailable']]) {
+    globalThis.fetch = async () => Response.json({ code: 'private-marker', message: id }, { status });
+    await assert.rejects(api.listFeeCalculations(id, historyType, 0, historyGrant), error => {
+      assert.ok(error.message.includes(guidance));
+      assert.doesNotMatch(JSON.stringify(error), /private-marker|a3f2b98e/);
+      return true;
+    });
+  }
+});
+
+test('a late history response cannot resolve after cancellation even if the transport ignores abort', async () => {
+  const controller = new AbortController();
+  let finish;
+  globalThis.fetch = (_, init) => new Promise(resolve => {
+    finish = () => {
+      assert.ok(init.signal.aborted);
+      resolve(pageResponse(JSON.stringify(historyRow)));
+    };
+  });
+  const pending = api.listFeeCalculations(id, historyType, 0, historyGrant, controller.signal);
+  controller.abort();
+  finish();
+  await assert.rejects(pending, { name: 'AbortError' });
 });
 
 test('an exact fee conflict is public, route failures keep activation pending, and raw diagnostic text stays private', async () => {

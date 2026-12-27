@@ -155,7 +155,6 @@ function checkIdentities(config, hook, admin, port) {
     ['GET', '/api/v1/admin/wallets/revenue', { 'x-admin-user-id': admin }],
     ['GET', casePath, { 'x-admin-user-id': admin }],
     ['GET', '/api/v1/admin/fees/configs', {}],
-    ['GET', '/api/v1/admin/fees/calculations', { 'x-admin-user': 'true' }],
     ['POST', '/api/v1/deposits', { 'x-user-id': customer }],
     ['POST', '/api/v1/exchanges', { 'x-user-id': customer }],
     ['POST', '/api/v1/admin/fees/configs', { 'x-admin-user-id': admin }],
@@ -173,6 +172,10 @@ function checkIdentities(config, hook, admin, port) {
       for (const key of ['origin', 'referer', 'authorization', 'cookie', 'x-service-name']) assert.equal(headers[key], undefined, path);
     }
   }
+  const history = '/api/v1/admin/fees/calculations?referenceType=TRANSFER';
+  assert.equal(checkRoute(config, hook, 'GET', history, { host, origin: 'http://' + host, ...supplied }), 404);
+  const { proxy } = hook === 'configureServer' ? config.server : config.preview;
+  assert.equal(Object.keys(proxy).some(pattern => new RegExp(pattern).test(history)), false);
   assert.equal(JSON.stringify(config.define ?? {}).includes(admin), false);
 }
 
@@ -204,7 +207,7 @@ test('missing or invalid admin UUID refuses protected operations while fee reads
       const configHeaders = check('GET', '/api/v1/admin/fees/configs');
       assert.equal(typeof configHeaders, 'object');
       assert.equal(configHeaders['x-admin-user-id'], undefined);
-      assert.equal(check('GET', '/api/v1/admin/fees/calculations')['x-admin-user'], 'true');
+      assert.equal(check('GET', '/api/v1/admin/fees/calculations'), 404);
     });
   }
 });

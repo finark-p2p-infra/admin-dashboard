@@ -218,7 +218,6 @@ export default function AdminLayout({ navigation = [], accountMenu, rehearsal = 
               items={[
                 { label: 'Fee Settings', path: '/fees', selected: pathname === '/fees' },
                 { label: 'Create Fee', path: '/fees/new', selected: pathname === '/fees/new' },
-                { label: 'Calculation History', path: '/fees/history', selected: pathname === '/fees/history' },
                 { label: 'Revenue', path: '/fees/revenue', selected: pathname === '/fees/revenue' },
               ]}
             />

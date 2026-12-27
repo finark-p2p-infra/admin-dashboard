@@ -1,7 +1,9 @@
-import { PersonOutlineRounded } from '@mui/icons-material';
+import { PersonOutlineRounded, ReceiptLongRounded } from '@mui/icons-material';
 import { Button, Stack, Typography } from '@mui/material';
 import { Link, Navigate, Route, Routes } from 'react-router-dom';
 import AdminLayout from '../layouts/AdminLayout';
+import { feeHistoryPermission } from '../features/fees/api/feesApi';
+import FeeCalculationHistoryPage from '../features/fees/pages/FeeCalculationHistoryPage';
 import { AccountMenu, MyAccount } from '../features/session/Account';
 import type { AdminSession } from '../features/session/sessionApi';
 
@@ -13,11 +15,19 @@ interface DashboardPage {
   permission?: string;
 }
 
-/** Use one approved set for links and direct navigation. A grant alone cannot activate a business page. */
-export function AppRoutes({ session, signOut }: { session: AdminSession; signOut: () => void }) {
+/** Filter links and direct entry together. Only the isolated verification build includes the Fee read. */
+export function AppRoutes({ session, signOut, recheck }: {
+  session: AdminSession; signOut: () => void; recheck: () => void;
+}) {
   const pages: DashboardPage[] = [
     { path: '/account', label: 'My account', icon: <PersonOutlineRounded />, element: <MyAccount session={session} /> },
   ];
+  if (import.meta.env.MODE === 'fee-history-verification') {
+    pages.push({
+      path: '/fees/history', label: 'Fee history', icon: <ReceiptLongRounded />, permission: feeHistoryPermission,
+      element: <FeeCalculationHistoryPage permissions={session.permissions} recheck={recheck} />,
+    });
+  }
   const allowed = pages.filter(page => !page.permission || session.permissions.includes(page.permission));
   const menu = <AccountMenu email={session.account.email} signOut={signOut} />;
 

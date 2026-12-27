@@ -33,7 +33,7 @@ export interface FeePage<T> { content: T[]; number: number; size: number; totalE
 export interface FeeCalculation {
   feeCalculationId: string; referenceId: string; referenceType: string; feeType: string; context: string;
   sourceCurrency: string; targetCurrency: string | null; grossAmount: string; feeAmount: string;
-  feeCurrency: string; netAmount: string; totalDebitAmount: string | null; exchangeRate: string | null;
+  feeCurrency: string | null; netAmount: string; totalDebitAmount: string | null; exchangeRate: string | null;
   feeConfigId: string | null; feeConfigVersion: number | null; status: string; calculatedAt: string;
   payerUserId: string | null; participantRole: string | null;
 }
@@ -104,9 +104,9 @@ export function parseFinancialEvidence(raw: string): unknown {
   return parseLosslessJson(raw);
 }
 
-/** Read exact financial records directly from Fee, including after an uncertain write. */
-async function request<T>(url: string): Promise<T> {
-  const result = await apiRequest(url, { service: 'Fee', init: { cache: 'no-store' }, error: FeeApiError,
+/** Read a financial page losslessly. Protected calls can supply their session transport and abort signal. */
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const result = await apiRequest(url, { service: 'Fee', init: { ...init, cache: 'no-store' }, error: FeeApiError,
     parse: parseFinancialEvidence, expectedStatus: 200 });
   return result.body as T;
 }
@@ -336,11 +336,79 @@ export async function roundingSetting(change?: RoundingChange): Promise<Rounding
   return result;
 }
 
-/** Look up a page of saved calculation snapshots by their exact reference. */
-export async function listFeeCalculations(referenceId: string, referenceType: string, page = 0): Promise<FeePage<FeeCalculation>> {
-  const query = new URLSearchParams({ referenceId, referenceType, page: String(page), size: '20' });
-  query.append('sort', 'calculatedAt,desc');
-  const result = await request<RawPage<Omit<FeeCalculation, 'feeConfigVersion'> & { feeConfigVersion: string | null }>>(`/api/v1/admin/fees/calculations?${query}`);
-  return mapPage(result, (item) => ({ ...item, feeConfigVersion: item.feeConfigVersion === null ? null : Number(item.feeConfigVersion),
-    payerUserId: item.payerUserId ?? null, participantRole: item.participantRole ?? null }));
+export const feeHistoryPermission = 'fee.history.read';
+export const historyReferences = {
+  TRANSACTION_PARTICIPANT: 'Exchange participant fees',
+  TRANSACTION_SETTLEMENT: 'Legacy exchange settlement',
+  TRANSFER: 'Transfer',
+  DEPOSIT: 'Deposit',
+  WITHDRAWAL: 'Withdrawal',
+};
+
+/** Check a user-entered UUID before starting a search or accepting a deep link. */
+export function validHistoryReference(id: string): boolean {
+  return uuid.test(id);
+}
+
+type HistoryRow = Omit<FeeCalculation, 'feeConfigVersion'> & { feeConfigVersion: string | null };
+
+/** Accept only complete snapshots for this search. Preserve decimal tokens and nullable legacy values. */
+function historyRecord(row: HistoryRow, id: string, type: string): FeeCalculation {
+  const { feeCalculationId, referenceId, referenceType, feeType, context, sourceCurrency, targetCurrency,
+    grossAmount, feeAmount, feeCurrency, netAmount, totalDebitAmount, exchangeRate, feeConfigId, feeConfigVersion,
+    status, calculatedAt, payerUserId, participantRole } = row;
+  if (referenceId !== id.toLowerCase() || referenceType !== type
+      || [feeCalculationId, feeConfigId, payerUserId].some(value => value !== null && (typeof value !== 'string' || !uuid.test(value)))
+      || !feeCalculationId || (feeConfigVersion !== null && (typeof feeConfigVersion !== 'string'
+        || !/^[1-9]\d*$/.test(feeConfigVersion) || !Number.isSafeInteger(Number(feeConfigVersion))))
+      || !isInstant(calculatedAt) || !Object.values(types).includes(feeType)
+      || !['SETTLEMENT', 'DEPOSIT', 'SEND', 'WITHDRAWAL'].includes(context)
+      || !['PREVIEWED', 'LOCKED', 'CALCULATED'].includes(status)
+      || (participantRole !== null && participantRole !== 'CREATOR' && participantRole !== 'MATCHER')
+      || typeof sourceCurrency !== 'string' || !/^[A-Z]{3}$/.test(sourceCurrency)
+      || [feeCurrency, targetCurrency].some(code => code !== null && (typeof code !== 'string' || !/^[A-Z]{3}$/.test(code)))
+      || [grossAmount, feeAmount, netAmount].some(value => decimalUnits(value, 6, 13) === null)
+      || (totalDebitAmount !== null && decimalUnits(totalDebitAmount, 6, 13) === null)
+      || (exchangeRate !== null && (typeof exchangeRate !== 'string' || !/^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(exchangeRate)))) {
+    throw new FeeApiError('Unable to verify fee history.');
+  }
+  return { feeCalculationId, referenceId, referenceType, feeType, context, sourceCurrency, targetCurrency,
+    grossAmount, feeAmount, feeCurrency, netAmount, totalDebitAmount, exchangeRate, feeConfigId,
+    feeConfigVersion: feeConfigVersion === null ? null : Number(feeConfigVersion), status, calculatedAt,
+    payerUserId, participantRole };
+}
+
+/**
+ * Read a single page through the same-origin Gateway with the browser session only.
+ * Check the current grant here as well as in navigation so prefetches cannot skip it.
+ * @param signal cancels obsolete searches when the query or session changes
+ * @throws FeeApiError with fixed guidance, never selectors or the upstream payload
+ */
+export async function listFeeCalculations(referenceId: string, referenceType: string, page: number,
+  permissions: readonly string[], signal?: AbortSignal): Promise<FeePage<FeeCalculation>> {
+  if (!permissions.includes(feeHistoryPermission)) throw new FeeApiError('Access denied.', 403);
+  if (!validHistoryReference(referenceId) || !Object.hasOwn(historyReferences, referenceType)
+      || !Number.isSafeInteger(page) || page < 0) throw new FeeApiError('Invalid history search.', 400);
+  const query = new URLSearchParams({ referenceId, referenceType, page: String(page), size: '20', sort: 'calculatedAt,desc' });
+  try {
+    const result = await request<RawPage<HistoryRow>>(`/api/v1/admin/fees/calculations?${query}`, {
+      method: 'GET', mode: 'same-origin', credentials: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(15000)]),
+    });
+    signal?.throwIfAborted();
+    const history = mapPage(result, row => historyRecord(row, referenceId, referenceType));
+    if (history.number !== page || history.size !== 20 || history.content.length !==
+        Math.max(0, Math.min(history.size, history.totalElements - page * history.size))) {
+      throw new FeeApiError('Unable to verify fee history.');
+    }
+    return history;
+  } catch (error) {
+    signal?.throwIfAborted();
+    const status = error instanceof FeeApiError ? error.status : undefined;
+    if (status === 401) throw new FeeApiError('Sign in again to view fee history.', status);
+    if (status === 403) throw new FeeApiError('You do not have permission to view fee history.', status);
+    if (status === 400) throw new FeeApiError('Check the reference type and ID and try again.', status);
+    throw new FeeApiError('Fee history is temporarily unavailable.', status);
+  }
 }

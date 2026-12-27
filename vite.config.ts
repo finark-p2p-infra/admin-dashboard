@@ -305,7 +305,6 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
       [new RegExp('^/api/v1/admin/fees/configs/' + uuidSegment + '/activate$'), 'PATCH', 'fee'],
       [/^\/api\/v1\/admin\/fees\/rounding$/, 'GET', 'fee'],
       [/^\/api\/v1\/admin\/fees\/rounding$/, 'PATCH', 'fee'],
-      [/^\/api\/v1\/admin\/fees\/calculations$/, 'GET'],
       [/^\/api\/v2\/offers$/, 'POST'],
       [/^\/api\/v1\/offers\/marketplace\/cursor$/, 'GET'],
       [/^\/api\/v1\/admin\/offers$/, 'GET', 'offer'],
@@ -369,8 +368,6 @@ function restrictApiRoutes(middlewares: Connect.Server, adminId: string | undefi
           res.end(JSON.stringify({ code: 'USER_IDENTITY_NOT_CONFIGURED', message: 'Select a valid user.' })); return;
         }
       }
-      // Fee configuration reads and calculation history have their own existing access contracts.
-      if (path === '/api/v1/admin/fees/calculations') request.headers['x-admin-user'] = 'true';
       if (adminService) {
         if (!adminId || !local[adminService]) {
           res.statusCode = 503;
@@ -460,7 +457,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     '^/internal/admin/exchanges(?:/[0-9a-fA-F-]{36})?(?:\\?.*)?$': matching,
     '^/internal/admin/transactions(?:/[0-9a-fA-F-]{36}/(?:history|participant-fees))?(?:\\?.*)?$': settlement,
     '^/api/v1/exchanges(?:/quote|/[0-9a-fA-F-]{36})?(?:\\?.*)?$': matching,
-    '^/api/v1/admin/fees/(?:configs|calculations)(?:\\?.*)?$': fee,
+    '^/api/v1/admin/fees/configs(?:\\?.*)?$': fee,
     ['^/api/v1/admin/fees/(?:configs/(?:preview|' + uuidSegment + '/activate)|rounding)$']: fee,
     ['^/api/v1/admin/offers(?:/' + uuidSegment + '/cancel|\\?.*)?$']: offer,
     '^/api/v1/offers/marketplace/cursor(?:\\?.*)?$': offer,

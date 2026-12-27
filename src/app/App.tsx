@@ -23,10 +23,10 @@ export default function App() {
             <DashboardRequestBackdrop />
           </> : (
             <SessionGate>
-              {(session, signOut) => (
+              {(session, signOut, recheck) => (
                 <QueryScope key={JSON.stringify([session.account, session.roles, session.permissions])}>
-                  <AppRoutes session={session} signOut={signOut} />
-                  <DashboardRequestBackdrop />
+                  {/* Inline read progress keeps sign-out available while a search is in flight. */}
+                  <AppRoutes session={session} signOut={signOut} recheck={recheck} />
                 </QueryScope>
               )}
             </SessionGate>
