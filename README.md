@@ -4,45 +4,6 @@ A React and TypeScript dashboard for the P2P platform's operations team. Users,
 Wallets, Offers, Fees, Transactions, Deposits and Transfers connect to their
 services for local development. Some other screens remain navigation placeholders.
 
-## Isolated local sign-in
-
-After installing dependencies, run `npm run typecheck` and `npm run build:account`.
-The separate `account/dist/` build uses the shared theme. It has no business
-router, query providers, development proxies or operator setup. Use it only
-with the isolated local HTTPS test host, which serves the entry for page
-navigation and handles hosted sign-in and session checks on the same origin.
-Opening the HTML file directly cannot verify a session. No credentials are
-entered in the dashboard. Select **Sign in**, then **Continue to sign in**.
-The hosted pages ask for email and password, then a passkey or security key.
-You can use Tab and Enter throughout the journey.
-
-My account shows the current assigned role labels after a successful check.
-A role label cannot open a business feature. Leaving the window clears the
-view and returning checks the session again. Expiry clears the view without
-polling or extending the session. A temporary failure offers a retry, while
-confirmed session loss shows **Session ended** and offers sign-in. Only a
-confirmed sign-out shows **You’re signed out**. After a 429, the retry button
-counts down the Gateway's positive `Retry-After` seconds before becoming
-available. It sends no automatic request. Sign out stays available.
-
-The local host supplies a login-bound proof in the uncached account page.
-Before showing roles the entry checks that the current page still matches
-the login. Use a secure browser context with Web Locks and writable local
-storage. A new check advances the per-login timestamp under the same lock
-used for sign-out. Other tabs hide their old roles and discard older reads
-even if the new request fails. Only a fresh check can show roles again.
-Sign-out replaces the timestamp with a denial marker. Neither the proof
-nor any session or account data goes into browser storage.
-
-Sign out hides the account across tabs immediately. Only the submitting tab
-reports the server result. Pending and unconfirmed attempts stay hidden,
-including on reload. The entry never repeats sign-out automatically. If a
-page belongs to an earlier login, open the current session from a fresh page.
-
-Run `node --test tests/account-entry.test.mjs tests/account-logout.test.mjs`
-to check the session boundary, sign-out and the entry’s import graph. The
-development setup below is for the existing business dashboard only.
-
 ## Getting started
 
 Use Node.js 20.19 or later in the Node 20 line, or Node.js 22 or later,
