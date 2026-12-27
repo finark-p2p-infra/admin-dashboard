@@ -10,6 +10,8 @@ import urllib.error
 import urllib.request
 import uuid
 
+from fee_history import history_headers
+
 FEE_URL = os.environ['FEE_URL']
 ADMIN_ID = str(uuid.uuid4())
 ADMIN = {'X-Admin-User-Id': ADMIN_ID}
@@ -199,9 +201,10 @@ class FeeContracts(unittest.TestCase):
         self.assertEqual([Decimal('100'), Decimal('100000')], [item['totalSendDebitAmount'] for item in participants])
         self.assertEqual([100000, 100], [item['netReceiveAmount'] for item in participants])
         history = f'/api/v1/admin/fees/calculations?referenceId={transaction}&referenceType=TRANSACTION_PARTICIPANT&page=0&size=20'
-        self.request(403, 'GET', history)
-        self.request(400, 'GET', '/api/v1/admin/fees/calculations?referenceType=TRANSACTION_PARTICIPANT', headers={'X-Admin-User': 'true'})
-        snapshots = self.request(200, 'GET', history, headers={'X-Admin-User': 'true'})
+        self.request(401, 'GET', history)
+        self.request(401, 'GET', history, headers={'X-Admin-User': 'true'})
+        self.request(400, 'GET', '/api/v1/admin/fees/calculations?referenceType=TRANSACTION_PARTICIPANT', headers=history_headers())
+        snapshots = self.request(200, 'GET', history, headers=history_headers())
         self.assertEqual(2, len(snapshots['content']))
         self.assertIn('page', snapshots)
         self.assertEqual({'size': 20, 'number': 0, 'totalElements': 2, 'totalPages': 1}, snapshots['page'])
@@ -210,7 +213,7 @@ class FeeContracts(unittest.TestCase):
         self.assertTrue(all(item['referenceId'] == transaction for item in snapshots['content']))
         self.assertEqual({p['userId'] for p in body['participants']}, {item['payerUserId'] for item in snapshots['content']})
         self.assertEqual({'CREATOR', 'MATCHER'}, {item['participantRole'] for item in snapshots['content']})
-        wrong = self.request(200, 'GET', f'/api/v1/admin/fees/calculations?referenceId={transaction}&referenceType=TRANSACTION', headers={'X-Admin-User': 'true'})
+        wrong = self.request(200, 'GET', f'/api/v1/admin/fees/calculations?referenceId={transaction}&referenceType=TRANSACTION', headers=history_headers())
         self.assertEqual(0, wrong['page']['totalElements'])
 
     def test_04_duplicate_draft_submission_creates_another_record(self):
@@ -231,7 +234,7 @@ class FeeContracts(unittest.TestCase):
         self.request(200, 'POST', '/internal/api/v1/fees/transfers/calculate', request,
                      {'Idempotency-Key': str(uuid.uuid4()), 'X-Service-Name': 'transfer-api'})
         history = self.request(200, 'GET', f'/api/v1/admin/fees/calculations?referenceId={transfer_id}&referenceType=TRANSFER',
-                               headers={'X-Admin-User': 'true'})
+                               headers=history_headers())
         self.assertEqual(1, history['page']['totalElements'])
         row = history['content'][0]
         self.assertEqual('TRANSFER', row['referenceType'])

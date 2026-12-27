@@ -1,4 +1,6 @@
 services:
+  fee-issuer:
+    extends: {file: ../../../fee-revenue-api/tools/history-fixture/compose.yml, service: fee-issuer}
   fee-db:
     image: postgres:16-alpine
     environment:
@@ -11,6 +13,7 @@ services:
       timeout: 3s
       retries: 30
   fee:
+    extends: {file: ../../../fee-revenue-api/tools/history-fixture/compose.yml, service: fee}
     build: ../../../fee-revenue-api
     environment:
       SERVER_PORT: 8080
@@ -21,6 +24,7 @@ services:
       fee-db:
         condition: service_healthy
   tests:
+    extends: {file: ../../../fee-revenue-api/tools/history-fixture/compose.yml, service: tests}
     image: python:3.12-alpine
     environment:
       FEE_URL: http://fee:8080
@@ -30,3 +34,6 @@ services:
     depends_on:
       fee:
         condition: service_started
+volumes:
+  history-trust:
+  history-access:
