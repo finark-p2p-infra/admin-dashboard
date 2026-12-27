@@ -1,10 +1,48 @@
 # P2P Admin Dashboard
 
-A React and TypeScript dashboard for the P2P platform's operations team. Users,
-Wallets, Offers, Fees, Transactions, Deposits and Transfers connect to their
-services for local development. Some other screens remain navigation placeholders.
+A React and TypeScript dashboard for the P2P platform's operations team.
 
-## Getting started
+## Administrator sign-in
+
+The built application uses the [Gateway session contract](../docs/authentication/README.md).
+Run `npm run build` and serve `dist/` on the registered dashboard HTTPS origin.
+The host must serve the application for `/`, `/account` and dashboard links.
+Send these exact requests to the same project's Gateway before falling back to the application.
+
+| Method | Path |
+| --- | --- |
+| GET | `/api/v1/session` |
+| GET | `/oauth2/authorization/admin-gateway` |
+| GET | `/login/oauth2/code/admin-gateway` |
+| POST | `/logout` |
+| GET | `/signed-out` |
+
+Keep cookies, form bodies and redirect parameters intact. Never log their
+values. The Gateway must see the registered HTTPS origin. The ordinary Compose
+setup for this flow is tracked in [API #160](https://github.com/finark-p2p-infra/API/issues/160).
+Standalone Vite preview has no authenticated Gateway and will show an unavailable session.
+
+1. Choose **Sign in**. Enter credentials only on the matching Identity origin.
+2. **My account** shows verified roles and permissions. All business pages,
+   including Fee history, remain closed at this stage. A direct link must
+   show **Page unavailable** without contacting a business service.
+3. Open a second tab. Choose **Account menu → Sign out** in the first.
+   Both tabs should discard the account. Complete any pending sign-out on
+   the Gateway page. Reload to verify the session ended.
+
+Visible sessions are checked every 30 seconds and when the tab becomes
+visible again. These checks do not extend the Gateway's idle deadline.
+An expired session returns to sign-in. **Session unavailable** hides the
+account until a successful recheck. Use **Try again** after recovery.
+
+Run `npm run typecheck` and `npm test` to verify the application. For the
+focused boundary tests use `node --test tests/session-api.test.mjs tests/dashboard-fetch-interceptor.test.mjs`.
+
+## Existing loopback business rehearsals
+
+The following development and performance commands retain the existing
+synthetic operator and local service proxies. Use them only for isolated
+business rehearsals. These screens are excluded from the built application.
 
 Use Node.js 20.19 or later in the Node 20 line, or Node.js 22 or later,
 and npm. Install dependencies with `npm install` in this directory.

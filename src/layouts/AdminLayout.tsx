@@ -42,7 +42,7 @@ import {
 import { useColorMode } from '../shared/theme/ColorModeContext';
 
 const drawerWidth = 248;
-const navigation = [
+const rehearsalNavigation = [
   { label: 'Overview', path: '/overview', icon: <DashboardOutlined /> },
   { label: 'Deposits', path: '/deposits', icon: <ArrowDownwardRounded /> },
   { label: 'Transfers', path: '/transfers', icon: <ArrowOutwardRounded /> },
@@ -129,8 +129,15 @@ function NavigationGroup({ label, icon, active, open, compact, onToggle, onNavig
   );
 }
 
-/** Identify the current environment and expose its supported fee controls. */
-export default function AdminLayout() {
+interface LayoutProps {
+  navigation?: { path: string; label: string; icon: ReactNode }[];
+  accountMenu?: ReactNode;
+  rehearsal?: boolean;
+}
+
+/** Use the same drawer, theme and header for the approved pages and the isolated development rehearsal. */
+export default function AdminLayout({ navigation = [], accountMenu, rehearsal = false }: LayoutProps) {
+  const local = import.meta.env.DEV && rehearsal;
   const [menuOpen, setMenuOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const theme = useTheme();
@@ -183,18 +190,18 @@ export default function AdminLayout() {
       </Typography>}
       <Box component="nav" aria-label="Main navigation" sx={{ px: 1.5, pt: compact ? 3 : 0, flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
         <List disablePadding>
-          {navigation.map((item) => item.path === '/deposits' ? (
+          {(local ? rehearsalNavigation : navigation).map((item) => local && item.path === '/deposits' ? (
             <NavigationGroup key={item.path} label="Deposits" icon={item.icon} compact={compact} active={depositsActive} open={openGroup === 'deposits'}
               onToggle={() => toggleGroup('deposits')} onNavigate={() => { setOpenGroup('deposits'); setMenuOpen(false); }}
               items={[{ label: 'Deposits', path: '/deposits', selected: pathname === '/deposits' },
                 { label: 'Create Deposit', path: '/deposits/new', selected: pathname === '/deposits/new' }]} />
-          ) : item.path === '/transactions' ? (
+          ) : local && item.path === '/transactions' ? (
             <NavigationGroup key={item.path} label="Transactions" icon={item.icon} compact={compact} active={transactionsActive} open={openGroup === 'transactions'}
               onToggle={() => toggleGroup('transactions')} onNavigate={() => { setOpenGroup('transactions'); setMenuOpen(false); }}
               items={[{ label: 'Transactions', path: '/transactions', selected: pathname === '/transactions' },
                 { label: 'Exchanges', path: '/transactions/exchanges', selected: pathname === '/transactions/exchanges' },
                 { label: 'Needs Review', path: '/transactions/review', selected: pathname === '/transactions/review' }]} />
-          ) : item.path === '/offers' ? (
+          ) : local && item.path === '/offers' ? (
             <NavigationGroup
               key={item.path} label="Offers" icon={item.icon} compact={compact} active={offersActive} open={openGroup === 'offers'}
               onToggle={() => toggleGroup('offers')} onNavigate={() => { setOpenGroup('offers'); setMenuOpen(false); }}
@@ -204,7 +211,7 @@ export default function AdminLayout() {
                 { label: 'Find offers', path: '/offers/discover', selected: discoverOfferActive },
               ]}
             />
-          ) : item.path === '/fees' ? (
+          ) : local && item.path === '/fees' ? (
             <NavigationGroup
               key={item.path} label="Fees" icon={item.icon} compact={compact} active={feesActive} open={openGroup === 'fees'}
               onToggle={() => toggleGroup('fees')} onNavigate={() => { setOpenGroup('fees'); setMenuOpen(false); }}
@@ -245,14 +252,14 @@ export default function AdminLayout() {
               {!compact && <ListItemText primary={item.label} />}
             </ListItemButton>
           ))}
-          <NavigationGroup
+          {local && <NavigationGroup
             label="Users & wallets" icon={<AccountBalanceWalletOutlined />} compact={compact} active={usersActive} open={openGroup === 'users'}
             onToggle={() => toggleGroup('users')} onNavigate={() => { setOpenGroup('users'); setMenuOpen(false); }}
             items={[
               { label: 'Users', path: '/users-wallets', selected: usersActive && !createActive },
               { label: 'Create User', path: '/users-wallets/new', selected: createActive },
             ]}
-          />
+          />}
         </List>
       </Box>
       <Box sx={{ flexShrink: 0, px: 3, pb: 3 }}>
@@ -310,13 +317,13 @@ export default function AdminLayout() {
               <DarkModeOutlined aria-hidden="true" sx={{ fontSize: 18, color: mode === 'dark' ? 'primary.main' : 'text.secondary' }} />
             </Box>
             <Divider orientation="vertical" flexItem sx={{ mx: { xs: 1, sm: 2.5 }, my: 2 }} />
-            <Stack direction="row" spacing={1.2} alignItems="center">
+            {local ? <Stack direction="row" spacing={1.2} alignItems="center">
               <Avatar sx={{ width: 34, height: 34, bgcolor: mode === 'dark' ? '#34325f' : '#e7eaff', color: mode === 'dark' ? '#d4d2ff' : '#3d3ab7', fontSize: 12, fontWeight: 700 }}>AD</Avatar>
               <Box sx={{ display: { xs: 'none', sm: 'block' } }}>
                 <Typography sx={{ fontSize: 12.5, fontWeight: 700, lineHeight: 1.2 }}>Admin</Typography>
                 <Typography sx={{ fontSize: 11, color: 'text.secondary', mt: 0.25 }}>Operations</Typography>
               </Box>
-            </Stack>
+            </Stack> : accountMenu}
           </Toolbar>
         </AppBar>
         <Box component="main" sx={{ width: '100%', maxWidth: 1600, mx: 'auto', p: { xs: 2, sm: 3, lg: 4 } }}>

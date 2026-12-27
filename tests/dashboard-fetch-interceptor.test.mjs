@@ -34,6 +34,15 @@ function deferredResponse() {
   return { promise, resolve };
 }
 
+test('a session check never blocks the account menu or sign-out behind the business backdrop', async (t) => {
+  const session = deferredResponse();
+  const { dashboardWindow, hasPendingDashboardRequests } = await interceptFetch(t, () => session.promise);
+  const pending = dashboardWindow.fetch('/api/v1/session');
+  assert.equal(hasPendingDashboardRequests(), false);
+  session.resolve(new Response());
+  await pending;
+});
+
 test('dashboard loading remains active until both overlapping requests finish', async (t) => {
   const first = deferredResponse();
   const second = deferredResponse();

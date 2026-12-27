@@ -27,6 +27,7 @@ function isDashboardRequest(input: RequestInfo | URL): boolean {
   try {
     const url = new URL(input instanceof Request ? input.url : input, document.baseURI);
     return url.origin === window.location.origin
+      && url.pathname !== '/api/v1/session' // Session checks manage their own state, including silent revalidation.
       && (url.pathname.startsWith('/api/') || url.pathname.startsWith('/internal/'));
   } catch {
     // Fetch still handles any invalid input with its normal error behavior.
