@@ -337,9 +337,11 @@ export async function activateFeeConfig(config: FeeConfiguration): Promise<FeeCo
 export interface RoundingSetting { enabled: boolean; version: number; changedAt: string; changedBy: string | null }
 export interface RoundingChange { enabled: boolean; expectedVersion: number }
 
-/** Reject duplicate fields and fractional versions before converting the integer version to a number. */
+/** Reject duplicate fields and non-integer numeric literals before JSON parsing can round a version. */
 function parseRounding(raw: string): unknown {
-  return uniqueFields(raw) && !/:\s*-?\d+[.eE]/.test(raw) ? JSON.parse(raw) : null;
+  // Fractional seconds in changedAt belong to a quoted timestamp, not a JSON number.
+  const outsideStrings = raw.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+  return uniqueFields(raw) && !/:\s*-?\d+[.eE]/.test(outsideStrings) ? JSON.parse(raw) : null;
 }
 
 /** Require the decision and its audit fields, plus an exact next version for a change receipt. */

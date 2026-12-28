@@ -297,6 +297,17 @@ test('rounding reads the initial decision and conditionally writes only enabled 
   assert.ok(calls.every(call => call.url === '/api/v1/admin/fees/rounding' && !call.init.headers['X-Admin-User-Id']));
 });
 
+test('rounding accepts fractional seconds while requiring an integer version on the wire', async () => {
+  const initial = { enabled: true, version: 1, changedAt: '2026-12-28T17:35:55.605985Z', changedBy: null };
+  globalThis.fetch = async () => Response.json(initial);
+  assert.deepEqual(await api.readRoundingSetting(), initial);
+  for (const version of ['1.0', '1e0', '1.00000000000000001']) {
+    const raw = JSON.stringify(initial).replace('"version":1', '"version":' + version);
+    globalThis.fetch = async () => new Response(raw, { headers: { 'Content-Type': 'application/json' } });
+    await assert.rejects(api.readRoundingSetting(), /Refresh the rounding setting/);
+  }
+});
+
 test('stale rounding edits are not retried and unproven settings never become a default', async () => {
   let writes = 0;
   const change = { enabled: false, expectedVersion: 1 };
