@@ -10,17 +10,16 @@ import urllib.error
 import urllib.request
 import uuid
 
-from fee_history import config_headers, history_headers, rounding_headers
+from fee_history import command_headers, config_headers, history_headers, rounding_headers
 
 FEE_URL = os.environ['FEE_URL']
+APPROVER = '10000000-0000-4000-8000-000000000003'
 ADMIN_ID = str(uuid.uuid4())
 ADMIN = {'X-Admin-User-Id': ADMIN_ID}
 CONFIGS = '/api/v1/admin/fees/configs'
 ROUNDING = '/api/v1/admin/fees/rounding'
 CREATOR = 'OFFER_CREATOR_FEE'
 MATCHER = 'MATCHER_FEE'
-# Keep the command scenarios for Phase 6B. Phase 6A explicitly requires these same requests to fail.
-requires_fee_commands = unittest.skip('Fee #28 closes administrator commands until Phase 6B')
 
 
 def call(method, path, body=None, headers=None):
@@ -40,6 +39,11 @@ def call(method, path, body=None, headers=None):
             return response.status, json.loads(payload, parse_float=Decimal) if payload else None
         except (ValueError, UnicodeDecodeError):
             return response.status, payload.decode(errors='replace')
+
+
+def creation_headers():
+    """Allocate a fresh creation key. Keep the same dictionary for an explicit replay."""
+    return {**command_headers('create'), 'Idempotency-Key': str(uuid.uuid4())}
 
 
 def future(seconds=20):
@@ -84,7 +88,13 @@ class FeeContracts(unittest.TestCase):
 
     def create_config(self, **overrides):
         """Save one draft without reusing another request's version."""
-        return self.request(201, 'POST', CONFIGS, self.draft(**overrides), ADMIN)
+        return self.request(201, 'POST', CONFIGS, self.draft(**overrides), creation_headers())
+
+    def approve(self, expected, draft, previous, grant='approve'):
+        """Request approval against the one predecessor that was reviewed."""
+        return self.request(expected, 'PATCH', f"{CONFIGS}/{draft['id']}/activate",
+                            {'expectedActiveConfigId': previous['id'] if previous else None},
+                            command_headers(grant))
 
     def active(self, kind, currency='CAD'):
         """Require a single active rule for this fee type and currency."""
@@ -119,7 +129,6 @@ class FeeContracts(unittest.TestCase):
         self.assertEqual(rule, self.active(CREATOR))
         self.assertEqual(current, self.request(200, 'GET', ROUNDING, headers=rounding_headers()))
 
-    @requires_fee_commands
     def test_01_draft_filters_versions_and_activation(self):
         """Check role and currency scope, explicit zero seeds, method changes and activation timing."""
         seed = self.active(CREATOR)
@@ -136,11 +145,14 @@ class FeeContracts(unittest.TestCase):
                             '&calculationMethod=PERCENTAGE&page=0&size=20', headers=config_headers())
         self.assertEqual([first['id']], [item['id'] for item in page['content']])
         self.assertEqual({'size': 20, 'number': 0, 'totalElements': 1, 'totalPages': 1}, page['page'])
-        self.request(400, 'PATCH', f"{CONFIGS}/{first['id']}/activate", headers=ADMIN)
+        self.approve(400, first, seed)
         self.assertEqual(seed['id'], self.active(CREATOR)['id'])
         starts = datetime.fromisoformat(second['effectiveFrom'].replace('Z', '+00:00'))
         time.sleep(max(0, (starts - datetime.now(timezone.utc)).total_seconds() + 0.2))
-        activated = self.request(200, 'PATCH', f"{CONFIGS}/{second['id']}/activate", headers=ADMIN)
+        self.approve(403, second, seed, 'self-approve')
+        self.approve(409, second, None)
+        activated = self.approve(200, second, seed)
+        self.approve(409, second, seed)
         self.assertEqual('ACTIVE', activated['status'])
         self.assertEqual(second['id'], self.active(CREATOR)['id'])
         inactive = self.request(200, 'GET', f'{CONFIGS}?feeType={CREATOR}&currency=CAD&status=INACTIVE',
@@ -149,17 +161,15 @@ class FeeContracts(unittest.TestCase):
         for key, rule in others.items():
             self.assertEqual(rule['id'], self.active(*key)['id'])
 
-    @requires_fee_commands
     def test_02_validate_rules(self):
         """Reject invalid precision, legacy writes, contradictory collection and bounds before saving."""
-        for invalid in ({'deductionSource': 'SEND'}, {'deductionSide': 'SOURCE'}, {'feeType': 'TRANSACTION_FEE'},
+        for invalid in ({'status': 'ACTIVE'}, {'status': 'INACTIVE'}, {'deductionSource': 'SEND'}, {'deductionSide': 'SOURCE'}, {'feeType': 'TRANSACTION_FEE'},
                         {'calculationMethod': 'FLAT', 'value': '1.001'}, {'value': '-1'}, {'value': '1.0000001'},
                         {'value': '10000000000000'}, {'minFee': '0.01'}, {'value': '1', 'minFee': '2', 'maxFee': '1'},
                         {'minFee': '0.001'}, {'maxFee': '1.001'}, {'feeType': 'TRANSFER_FEE', 'maxFee': '1.001'}):
-            self.request(400, 'POST', CONFIGS, self.draft(**invalid), ADMIN)
-        self.request(400, 'POST', CONFIGS, self.draft())
+            self.request(400, 'POST', CONFIGS, self.draft(**invalid), creation_headers())
+        self.request(400, 'POST', CONFIGS, self.draft(), command_headers('create'))
 
-    @requires_fee_commands
     def test_02b_configuration_accepts_precise_decimal_strings(self):
         """Preserve percentages beyond binary precision and compare exact stored monetary bounds."""
         precise = '9007199254740.123456'
@@ -170,16 +180,15 @@ class FeeContracts(unittest.TestCase):
         self.assertEqual(Decimal(precise), saved['value'])
         self.assertEqual(10, saved['maxFee'])
 
-    @requires_fee_commands
     def test_02c_preview_and_paid_activation(self):
         """Verify paid activation, positive net, one rounding step and a return to zero without a restart."""
         for kind in ('DEPOSIT_FEE', 'WITHDRAWAL_FEE', 'TRANSFER_FEE', CREATOR, MATCHER):
             config = self.draft(feeType=kind, value='120', maxFee='10')
-            preview = self.request(200, 'POST', CONFIGS + '/preview', {'config': config, 'grossAmount': 100}, ADMIN)
+            preview = self.request(200, 'POST', CONFIGS + '/preview', {'config': config, 'grossAmount': 100}, command_headers('preview'))
             self.assertEqual(('CAD', 100, 10, 90), tuple(preview[k] for k in ('currency', 'grossAmount', 'feeAmount', 'netAmount')))
             self.assertTrue(preview['activationSupported'])
-            self.request(400, 'POST', CONFIGS + '/preview', {'config': config, 'grossAmount': 10}, ADMIN)
-            self.request(400, 'POST', CONFIGS + '/preview', {'config': {**config, 'maxFee': None}, 'grossAmount': 100}, ADMIN)
+            self.request(400, 'POST', CONFIGS + '/preview', {'config': config, 'grossAmount': 10}, command_headers('preview'))
+            self.request(400, 'POST', CONFIGS + '/preview', {'config': {**config, 'maxFee': None}, 'grossAmount': 100}, command_headers('preview'))
             if kind in ('TRANSFER_FEE', CREATOR, MATCHER):
                 prior = self.active(kind)
                 self.assertEqual(0, prior['value'])
@@ -188,15 +197,14 @@ class FeeContracts(unittest.TestCase):
                 starts = datetime.fromisoformat(zero['effectiveFrom'].replace('Z', '+00:00'))
                 time.sleep(max(0, (starts - datetime.now(timezone.utc)).total_seconds() + 0.2))
                 for rule in (paid, zero):
-                    self.request(200, 'PATCH', f"{CONFIGS}/{rule['id']}/activate", headers=ADMIN)
+                    self.approve(200, rule, prior)
                     self.assertEqual(rule['id'], self.active(kind)['id'])
                     self.assertEqual(0, self.active(kind, 'NGN')['value'])
                     self.assertGreater(rule['version'], prior['version'])
                     prior = rule
-        half = self.request(200, 'POST', CONFIGS + '/preview', {'config': self.draft(value='0.5'), 'grossAmount': 1}, ADMIN)
+        half = self.request(200, 'POST', CONFIGS + '/preview', {'config': self.draft(value='0.5'), 'grossAmount': 1}, command_headers('preview'))
         self.assertEqual((Decimal('0.01'), Decimal('0.99')), (half['feeAmount'], half['netAmount']))
 
-    @requires_fee_commands
     def test_02d_rounding_changes_are_versioned(self):
         """Use the current rounding version, reject stale edits and restore collection."""
         current = self.request(200, 'GET', ROUNDING, headers=rounding_headers())
@@ -204,11 +212,11 @@ class FeeContracts(unittest.TestCase):
         self.assertIsNone(current['changedBy'])
         for enabled in (False, True):
             patch = {'enabled': enabled, 'expectedVersion': current['version']}
-            saved = self.request(200, 'PATCH', ROUNDING, patch, ADMIN)
+            saved = self.request(200, 'PATCH', ROUNDING, patch, ADMIN | command_headers('update'))
             self.assertEqual(current['version'] + 1, saved['version'])
-            self.assertEqual((enabled, ADMIN_ID), (saved['enabled'], saved['changedBy']))
+            self.assertEqual((enabled, APPROVER), (saved['enabled'], saved['changedBy']))
             self.assertTrue(datetime.fromisoformat(saved['changedAt'].replace('Z', '+00:00')).tzinfo)
-            self.request(409, 'PATCH', ROUNDING, patch, ADMIN)
+            self.request(409, 'PATCH', ROUNDING, patch, ADMIN | command_headers('update'))
             self.assertEqual(saved, self.request(200, 'GET', ROUNDING, headers=rounding_headers()))
             current = saved
 
@@ -252,14 +260,14 @@ class FeeContracts(unittest.TestCase):
         wrong = self.request(200, 'GET', f'/api/v1/admin/fees/calculations?referenceId={transaction}&referenceType=TRANSACTION', headers=history_headers())
         self.assertEqual(0, wrong['page']['totalElements'])
 
-    @requires_fee_commands
-    def test_04_duplicate_draft_submission_creates_another_record(self):
-        """Demonstrate why an uncertain create response must be reconciled before resubmission."""
-        body = {'feeType': 'WITHDRAWAL_FEE', 'calculationMethod': 'FLAT', 'currency': 'NGN',
-                'value': '1.2500', 'deductionSide': 'SOURCE', 'effectiveFrom': future()}
-        headers = {'X-Admin-User-Id': ADMIN_ID}
-        first = self.request(201, 'POST', '/api/v1/admin/fees/configs', body, headers)
-        second = self.request(201, 'POST', '/api/v1/admin/fees/configs', body, headers)
+    def test_04_recover_draft_by_original_key(self):
+        """An explicit replay returns the same receipt. Only a deliberate new key creates a new version."""
+        body = self.draft(feeType='WITHDRAWAL_FEE', calculationMethod='FLAT', currency='NGN', value='1.25')
+        headers = creation_headers()
+        first = self.request(201, 'POST', CONFIGS, body, headers)
+        self.assertEqual(first, self.request(201, 'POST', CONFIGS, body, headers))
+        self.request(409, 'POST', CONFIGS, {**body, 'value': '2.00'}, headers)
+        second = self.request(201, 'POST', CONFIGS, body, creation_headers())
         self.assertNotEqual(first['id'], second['id'])
         self.assertEqual(first['version'] + 1, second['version'])
 

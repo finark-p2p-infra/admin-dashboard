@@ -33,7 +33,8 @@ function workspace(path, roles, permissions, { AppRoutes, ColorModeProvider } = 
   assert.match(html, /aria-label="Account menu"/);
   assert.match(html, /href="\/account"/);
   assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/(?:history|settings)")|offers|deposits|transfers|users-wallets|transactions)/);
-  if (!permissions.includes('fee.config.read') && !permissions.includes('fee.rounding.read')) {
+  if (!['fee.config.read', 'fee.rounding.read', 'fee.config.preview', 'fee.config.create']
+    .some(permission => permissions.includes(permission))) {
     assert.doesNotMatch(html, /href="\/fees\/settings"/);
   }
   if (!permissions.includes('fee.history.read')) assert.doesNotMatch(html, /href="\/fees\/history"/);
@@ -121,4 +122,31 @@ test('a failed rounding read hides stale policy data without hiding an empty con
     assert.match(html, status === 403 ? /permission to view the rounding policy/ : /load the rounding policy/);
     assert.equal(html.includes('>Retry<'), status === 503);
   }
+});
+
+test('creation and preview are individually granted and never follow a role or partial code', () => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: { getItem: () => null } });
+  try {
+    const preview = workspace('/fees/settings', [], ['fee.config.preview']);
+    assert.match(preview, />Preview fee</);
+    assert.doesNotMatch(preview, /Create fee configuration|Loading fee configurations|Rounding charge/);
+    const create = workspace('/fees/settings', [], ['fee.config.create']);
+    assert.match(create, />Create fee configuration</);
+    assert.doesNotMatch(create, /Preview fee|Read only|Loading fee configurations|Rounding charge/);
+    const reads = workspace('/fees/settings', ['SUPER_ADMIN'], ['fee.config.read', 'fee.config.create.all']);
+    assert.match(reads, /Read only/);
+    assert.doesNotMatch(reads, /Create fee configuration|Review activation/);
+    const ordinaryPage = workspace('/fees/settings', ['SUPER_ADMIN'], ['fee.config.create'], ordinary);
+    assert.match(ordinaryPage, /Page unavailable/);
+  } finally {
+    if (saved) Object.defineProperty(globalThis, 'sessionStorage', saved);
+    else delete globalThis.sessionStorage;
+  }
+});
+
+test('conditional updates require the matching read and change grants together', () => {
+  assert.match(workspace('/fees/settings', [], ['fee.rounding.read', 'fee.rounding.update']), /Rounding charge/);
+  assert.doesNotMatch(workspace('/fees/settings', [], ['fee.rounding.read', 'fee.config.activate']), /Change rounding/);
+  assert.match(workspace('/fees/settings', [], ['fee.config.activate']), /Page unavailable/);
 });

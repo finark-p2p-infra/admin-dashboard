@@ -2,7 +2,7 @@ import { PercentRounded, PersonOutlineRounded, ReceiptLongRounded } from '@mui/i
 import { Button, Stack, Typography } from '@mui/material';
 import { Link, Navigate, Route, Routes } from 'react-router-dom';
 import AdminLayout from '../layouts/AdminLayout';
-import { feeConfigPermission, feeHistoryPermission, feeRoundingPermission } from '../features/fees/api/feesApi';
+import { feeConfigPermission, feeCreatePermission, feeHistoryPermission, feePreviewPermission, feeRoundingPermission } from '../features/fees/api/feesApi';
 import FeeCalculationHistoryPage from '../features/fees/pages/FeeCalculationHistoryPage';
 import FeeSettingsPage from '../features/fees/pages/FeeSettingsPage';
 import { AccountMenu, MyAccount } from '../features/session/Account';
@@ -28,8 +28,9 @@ export function AppRoutes({ session, signOut, recheck }: {
       path: '/fees/history', label: 'Fee history', icon: <ReceiptLongRounded />, anyOf: [feeHistoryPermission],
       element: <FeeCalculationHistoryPage permissions={session.permissions} recheck={recheck} />,
     }, {
-      path: '/fees/settings', label: 'Fee settings', icon: <PercentRounded />, anyOf: [feeConfigPermission, feeRoundingPermission],
-      element: <FeeSettingsPage permissions={session.permissions} recheck={recheck} />,
+      path: '/fees/settings', label: 'Fee settings', icon: <PercentRounded />,
+      anyOf: [feeConfigPermission, feeRoundingPermission, feePreviewPermission, feeCreatePermission],
+      element: <FeeSettingsPage session={session} recheck={recheck} />,
     });
   }
   const allowed = pages.filter(page => !page.anyOf || page.anyOf.some(code => session.permissions.includes(code)));

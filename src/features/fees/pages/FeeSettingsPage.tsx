@@ -1,21 +1,24 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
-import { ExpandMoreRounded, LockOutlined } from '@mui/icons-material';
+import { AddRounded, ExpandMoreRounded, LockOutlined } from '@mui/icons-material';
 import {
   Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Card, Chip, Divider, MenuItem,
   Stack, TablePagination, TextField, Typography,
 } from '@mui/material';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import {
-  FeeApiError, feeConfigPermission, feeRoundingPermission, feeTypes, listFeeConfigs, readRoundingSetting,
+  activationRestriction, FeeApiError, feeActivatePermission, feeConfigPermission, feeCreatePermission, feePreviewPermission,
+  feeRoundingPermission, feeTypes, feeUpdatePermission, listFeeConfigs, readRoundingSetting,
   type FeeConfigFilters, type FeeConfiguration,
 } from '../api/feesApi';
 import { displayFeeValue, feeAmountCurrency } from '../feeAmounts';
+import {
+  ApprovalDialog, ApprovalRecovery, RoundingDecision, useFeeDecision, type SettingsProps,
+} from '../components/FeeDecisions';
+import { markerKey, readMarker } from '../feeRecovery';
 
-interface SettingsProps {
-  permissions: readonly string[];
-  recheck: () => void;
-}
+// Keep the date picker and editor out of the initial read-only workspace.
+const FeeDraftEditor = lazy(() => import('./FeeDraftEditor'));
 
 const readOptions = {
   retry: false, gcTime: 0, networkMode: 'always', refetchOnWindowFocus: false, refetchOnReconnect: false,
@@ -52,7 +55,7 @@ function Timestamp({ value }: { value: string }) {
 }
 
 /** Show the recorded policy and actor without assuming a value while the read is unavailable. */
-function RoundingPolicy({ recheck }: Pick<SettingsProps, 'recheck'>) {
+function RoundingPolicy({ session, recheck }: SettingsProps) {
   const query = useQuery({
     ...readOptions, queryKey: ['fee-rounding'], queryFn: ({ signal }) => readRoundingSetting(signal),
   });
@@ -82,12 +85,14 @@ function RoundingPolicy({ recheck }: Pick<SettingsProps, 'recheck'>) {
           </Stack>
         )}
       </ReadResult>
+      {session.permissions.includes(feeUpdatePermission) && <RoundingDecision session={session} recheck={recheck}
+        setting={query.isSuccess && !query.isFetching ? query.data : undefined} />}
     </Card>
   );
 }
 
 /** Expand one rule in place. Render the service's exact decimal strings, including zero and optional bounds. */
-function Rule({ rule }: { rule: FeeConfiguration }) {
+function Rule({ rule, approve }: { rule: FeeConfiguration; approve?: () => void }) {
   const fields = [
     ['Minimum', rule.minFee == null ? 'No minimum' : `${rule.minFee} ${feeAmountCurrency(rule)}`],
     ['Maximum', rule.maxFee == null ? 'No maximum' : `${rule.maxFee} ${feeAmountCurrency(rule)}`],
@@ -129,6 +134,8 @@ function Rule({ rule }: { rule: FeeConfiguration }) {
             <Typography component="dd" variant="body2" sx={{ m: 0, overflowWrap: 'anywhere' }}>{value}</Typography>
           </Box>)}
         </Box>
+        {approve && rule.status === 'Draft' && !activationRestriction(rule) &&
+          <Button sx={{ mt: 2 }} variant="outlined" onClick={approve}>Review activation</Button>}
       </AccordionDetails>
     </Accordion>
   );
@@ -141,7 +148,10 @@ const filterOptions = [
 ] as const;
 
 /** Apply each filter on the server and start at the first page. A partial currency never submits a read. */
-function Configurations({ recheck }: Pick<SettingsProps, 'recheck'>) {
+function Configurations({ session, recheck }: SettingsProps) {
+  const [review, setReview] = useState<FeeConfiguration>();
+  const decision = useFeeDecision({ session, recheck }, 'activate');
+  const canActivate = session.permissions.includes(feeActivatePermission);
   const [filters, setFilters] = useState<FeeConfigFilters>({});
   const [page, setPage] = useState(0);
   const [size, setSize] = useState(20);
@@ -180,12 +190,21 @@ function Configurations({ recheck }: Pick<SettingsProps, 'recheck'>) {
             value={filters.currency ?? ''} onChange={event => filter('currency', event.target.value.trim().toUpperCase())}
             helperText={valid ? undefined : 'Enter a three-letter code, such as CAD.'} />
         </Box>
+        {canActivate && <>
+          {decision.feedback}
+          {decision.busy && <LoadingStatus label="Checking activation…" />}
+          {decision.pending && !decision.busy && <ApprovalRecovery raw={decision.pending}
+            acknowledge={decision.acknowledge} recheck={recheck} />}
+          {review && <ApprovalDialog draft={review} decision={decision} close={() => setReview(undefined)}
+            session={session} recheck={recheck} />}
+        </>}
         {valid && <ReadResult query={query} label="fee configurations" recheck={recheck}>
           {result => (
             <Box>
               {result.content.length === 0
                 ? <Typography role="status" color="text.secondary">No fee configurations match these filters.</Typography>
-                : result.content.map(rule => <Rule key={rule.id} rule={rule} />)}
+                : result.content.map(rule => <Rule key={rule.id} rule={rule}
+                  approve={canActivate && !decision.busy && !decision.pending ? () => setReview(rule) : undefined} />)}
               {(result.totalElements > 0 || page > 0) && <>
                 <Divider />
                 <TablePagination component="div" count={result.totalElements} page={page} rowsPerPage={size}
@@ -202,15 +221,39 @@ function Configurations({ recheck }: Pick<SettingsProps, 'recheck'>) {
 }
 
 /** Mount each query only for its exact session grant. The surrounding QueryScope retires on identity changes. */
-export default function FeeSettingsPage({ permissions, recheck }: SettingsProps) {
+export default function FeeSettingsPage({ session, recheck }: SettingsProps) {
+  const [editing, setEditing] = useState(false);
+  const [saved, setSaved] = useState<FeeConfiguration>();
+  /** Match only exact grants from the current account. */
+  const has = (code: string) => session.permissions.includes(code);
+  const canEdit = has(feeCreatePermission) || has(feePreviewPermission);
+  const readOnly = !canEdit && !(has(feeActivatePermission) && has(feeConfigPermission))
+    && !(has(feeUpdatePermission) && has(feeRoundingPermission));
+  if (editing && canEdit) {
+    return <Suspense fallback={<LoadingStatus label="Loading fee editor…" />}>
+      <FeeDraftEditor session={session} recheck={recheck} close={rule => {
+        setSaved(rule);
+        setEditing(false);
+      }} />
+    </Suspense>;
+  }
+  const pending = canEdit && has(feeCreatePermission) && readMarker(markerKey(session, 'create'));
   return (
     <Stack spacing={2.5} sx={{ maxWidth: 1240 }}>
-      <Stack direction="row" spacing={1.5} alignItems="center">
+      <Stack direction="row" useFlexGap flexWrap="wrap" gap={1.5} alignItems="center">
         <Typography variant="h4" component="h1">Fee settings</Typography>
-        <Chip size="small" icon={<LockOutlined />} label="Read only" variant="outlined" />
+        {readOnly && <Chip size="small" icon={<LockOutlined />} label="Read only" variant="outlined" />}
+        {canEdit && <Button sx={{ ml: 'auto' }} variant="contained" startIcon={pending ? undefined : <AddRounded />}
+          onClick={() => setEditing(true)}>
+          {pending ? 'Review pending draft' : has(feeCreatePermission) ? 'Create fee configuration' : 'Preview fee'}
+        </Button>}
       </Stack>
-      {permissions.includes(feeRoundingPermission) && <RoundingPolicy recheck={recheck} />}
-      {permissions.includes(feeConfigPermission) && <Configurations recheck={recheck} />}
+      {pending && <Alert severity="warning">A draft needs review. Check the recorded terms before retrying.</Alert>}
+      {saved && <Alert severity="success" onClose={() => setSaved(undefined)}>
+        Draft receipt confirmed for {saved.type} · {saved.currency} · Version {saved.version}. The receipt confirms creation only.
+      </Alert>}
+      {has(feeRoundingPermission) && <RoundingPolicy session={session} recheck={recheck} />}
+      {has(feeConfigPermission) && <Configurations session={session} recheck={recheck} />}
     </Stack>
   );
 }

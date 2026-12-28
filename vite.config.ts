@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv, type Connect, type Plugin, type ProxyOptions } from 'vite';
 import react from '@vitejs/plugin-react';
+import { loadFeeCurrencies } from './feeCatalogue.mjs';
 import { isAllowedLoopbackRequest, isAllowedLocalWriteOrigin } from './localProxyOrigin';
 import proxyDefaults from './proxy-defaults.json';
 
@@ -499,7 +500,10 @@ export default defineConfig(({ mode, command, isPreview }) => {
 
   return {
     plugins: [localApiRoutes, react()],
-    define: { 'import.meta.env.FULL_AMOUNT_LABEL': JSON.stringify(dashboardPort ? label : '') },
+    define: {
+      'import.meta.env.FULL_AMOUNT_LABEL': JSON.stringify(dashboardPort ? label : ''),
+      __FEE_CURRENCIES__: JSON.stringify(mode === 'fee-history-verification' ? loadFeeCurrencies() : null),
+    },
     server: { host: '127.0.0.1', proxy: serverProxy, ...(dashboardPort ? { port: dashboardPort, strictPort: true } : {}) },
     preview: { host: '127.0.0.1', proxy },
   };

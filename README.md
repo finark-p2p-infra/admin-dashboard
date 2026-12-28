@@ -40,20 +40,24 @@ account until a successful recheck. Use **Try again** after recovery.
 Run `npm run typecheck` and `npm test` to verify the application. For the
 focused boundary tests use `node --test tests/session-api.test.mjs tests/dashboard-fetch-interceptor.test.mjs`.
 
-## Isolated Fee history verification
+## Fee history and settings verification
 
 [Fee history](https://github.com/finark-p2p-infra/admin-dashboard/issues/34)
 and [Fee settings](https://github.com/finark-p2p-infra/fee-revenue-api/issues/28)
-use the Gateway session. Build a disposable Dashboard for verification.
+use the Gateway session. The Fee-enabled build reads the currency catalogue from
+the exact Commons starter JAR selected by Fee's POM. Run the installer from the
+workspace root when that revision changes. Local builds require `unzip`.
+Docker extracts the same resource in a separate build stage.
 
 ```sh
+(cd .. && sh p2papp-commons/install-local.sh fee-revenue-api --docker)
 out=$(mktemp -d)
 npm run build -- --mode fee-history-verification --outDir "$out"
 ```
 
 Serve the output on the registered HTTPS origin. Use Gateway's matching
-verification profile. In addition to the session routes above, forward only
-the exact GET paths below. Serve the app for both page URLs. Keep request
+verification profile. The base localhost profile permits the following Fee
+reads. Serve the app for both page URLs. Keep request
 queries and credentials out of logs.
 
 | Page | Required permission for each read | Gateway GET path |
@@ -69,15 +73,45 @@ queries and credentials out of logs.
   granted section should appear or send a request. With both, filter rules by
   currency, expand a rule to check exact bounds and verify the rounding status
   and version. A failed read must leave the other section usable.
-- With neither settings permission, check that the link is hidden, direct
+- With no settings permissions, check that the link is hidden, direct
   entry shows **Page unavailable** and no settings request is sent. History
   access is independent. Role names alone grant no access.
 - Change the search, withdraw the permission or sign out during a slow lookup.
   Previous results must stay hidden once the session changes. An unavailable
   service offers **Retry**.
 
-Run `node --test tests/session-navigation.test.mjs tests/fees-api.test.mjs tests/proxy-configuration.test.mjs`
-for focused checks.
+### Administrator changes
+
+[Fee #29](https://github.com/finark-p2p-infra/fee-revenue-api/issues/29) uses the
+[optional HTTPS command routes](../docs/authentication/fee-admin-writes.md#local-routing).
+The Gateway and Identity grants must both be enabled for the approved environment.
+Fresh sign-in is required after new grants. Never send administrator IDs or tokens manually.
+
+| Action in Fee settings | Required grants |
+| --- | --- |
+| Preview proposed terms | `fee.config.preview` |
+| Save a draft | `fee.config.create` |
+| Review a draft and approve it | `fee.config.read` and `fee.config.activate` |
+| Change the rounding charge | `fee.rounding.read` and `fee.rounding.update` |
+
+- The editor preserves the submitted decimal strings. Fee calculates the preview.
+  A different authorized administrator must approve a draft. Check the exact
+  predecessor in the confirmation dialog. Only a draft can be activated.
+- After a lost creation reply, reopen **Review pending draft** in the same
+  tab and account. **Retry original submission** resends the saved terms and
+  key. A receipt confirms creation only. Check the list for current status.
+- Interrupted approvals and rounding changes require new reads. Review the
+  recorded decision and audit evidence. Never infer success from a matching
+  value alone. Review a new confirmation before any subsequent PATCH.
+- A permission refusal rechecks the session. Account changes discard the
+  previous view. The tab stores pending commands separately by account and
+  origin and keeps the CSRF token in memory.
+
+Run `node --test tests/session-navigation.test.mjs tests/fee-commands.test.mjs tests/fees-api.test.mjs`
+for focused checks. Run `sh tests/integration-fees/run.sh` for the disposable Fee
+and PostgreSQL contract suite. It opts into isolated test grants for separate
+creators and approvers. Full browser sign-in through the real Gateway is a
+separate [integration check](../docs/authentication/fee-admin-writes.md#verification-and-rollback).
 
 ## Existing loopback business rehearsals
 

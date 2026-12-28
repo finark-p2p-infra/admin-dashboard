@@ -1,3 +1,4 @@
+import type { AdminSession } from '../../session/sessionApi';
 import { apiRequest, DashboardApiError, uniqueFields } from '../../../shared/http/apiErrors';
 import { decimalUnits, sameStoredAmount, validIncludedAmounts } from '../../../shared/utils/matchAmount';
 import { validFeeGross, validateFeeAmounts } from '../feeAmounts';
@@ -252,11 +253,40 @@ export async function previewIncludedFee(type: 'Deposit' | 'Transfer' | 'Withdra
   return preview;
 }
 
+export const feePreviewPermission = 'fee.config.preview';
+export const feeCreatePermission = 'fee.config.create';
+export const feeActivatePermission = 'fee.config.activate';
+export const feeUpdatePermission = 'fee.rounding.update';
+
+/**
+ * Build a single same-origin attempt. Only the separate development rehearsal uses its local proxy.
+ * @param session current Gateway session whose CSRF proof never enters the URL or stored command
+ * @param key stable UUID for one deliberate creation, independent of the per-attempt correlation ID
+ */
+function command(method: 'POST' | 'PATCH', permission: string, session: AdminSession | undefined,
+  body: string | undefined, key?: string): RequestInit {
+  if (!session && import.meta.env.DEV && import.meta.env.MODE !== 'fee-history-verification') {
+    return body === undefined ? { method } : { method, body, headers: { 'Content-Type': 'application/json' } };
+  }
+  if (!session?.csrf || !session.permissions.includes(permission)) {
+    throw new FeeApiError('You no longer have permission for this action.', 403);
+  }
+  if (body === undefined || (permission === feeCreatePermission && (!key || !uuid.test(key)))) {
+    throw new FeeApiError('Review the command before submitting.', 400);
+  }
+  return {
+    method, body, mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+    signal: AbortSignal.timeout(15000), referrerPolicy: 'no-referrer',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': session.csrf,
+      ...(key ? { 'Idempotency-Key': key } : {}) },
+  };
+}
+
 /** Share the exact proposed terms between preview and creation. Collection follows the fee type. */
-function draftBody(input: NewFeeConfiguration, scale: number) {
+function draftBody(input: NewFeeConfiguration, scale: number, replay = false) {
   if (!configurableFeeTypes.includes(input.type) || !Object.hasOwn(methods, input.method)
       || input.status !== 'Draft' || !/^[A-Z]{3}$/.test(input.currency)
-      || !isInstant(input.effectiveFrom) || Date.parse(input.effectiveFrom) <= Date.now()
+      || !isInstant(input.effectiveFrom) || (!replay && Date.parse(input.effectiveFrom) <= Date.now())
       || (input.effectiveTo != null && (!isInstant(input.effectiveTo) || Date.parse(input.effectiveTo) <= Date.parse(input.effectiveFrom)))) {
     throw new FeeApiError('Review the fee type, currency and effective dates.', 400);
   }
@@ -274,15 +304,16 @@ export interface DraftPreview {
 }
 
 /** Preview one proposed fee without saving or locking it. Reject any missing, mismatched or nonpositive receipt. */
-export async function previewFeeConfig(input: NewFeeConfiguration, gross: string, scale: number): Promise<DraftPreview> {
+export async function previewFeeConfig(input: NewFeeConfiguration, gross: string, scale: number,
+  session?: AdminSession): Promise<DraftPreview> {
   const config = draftBody(input, scale);
   if (!validFeeGross(gross, scale)) throw new FeeApiError('Enter a valid gross amount.', 400);
   // The wire value is a number. Only validated decimal digits enter this token, never a JS float.
   const amount = gross.replace(/^0+(?=\d)/, '');
   const { body, correlationId } = await apiRequest('/api/v1/admin/fees/configs/preview', {
     service: 'Fee', error: FeeApiError, expectedStatus: 200, parse: parseLosslessJson, uncertain: '',
-    init: { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: '{"config":' + JSON.stringify(config) + ',"grossAmount":' + amount + '}' },
+    init: command('POST', feePreviewPermission, session,
+      '{"config":' + JSON.stringify(config) + ',"grossAmount":' + amount + '}'),
   });
   const result = body as DraftPreview | null;
   if (!result || result.currency !== input.currency || typeof result.activationSupported !== 'boolean'
@@ -294,15 +325,19 @@ export async function previewFeeConfig(input: NewFeeConfiguration, gross: string
   return result;
 }
 
-/** Confirm the exact version or draft terms before clearing the operator's recovery marker. */
-async function writeConfiguration(input: NewFeeConfiguration | FeeConfiguration, draft?: ReturnType<typeof draftBody>): Promise<FeeConfiguration> {
-  const activation = !draft && 'id' in input;
-  const path = '/api/v1/admin/fees/configs' + (activation ? '/' + encodeURIComponent(input.id) + '/activate' : '');
+/** Match the complete instant, including the sub-millisecond precision returned by Fee. */
+function sameInstant(left?: string, right?: string): boolean {
+  const fraction = (value: string) => (value.match(/[.](\d+)/)?.[1] ?? '').padEnd(9, '0');
+  return left === right || (!!left && !!right && Date.parse(left) === Date.parse(right)
+    && fraction(left) === fraction(right));
+}
+
+/** Confirm the entire write receipt before retiring recovery state. */
+async function writeConfiguration(input: NewFeeConfiguration | FeeConfiguration, init: RequestInit): Promise<FeeConfiguration> {
+  const activation = init.method === 'PATCH' && 'id' in input;
+  const path = '/api/v1/admin/fees/configs' + (activation ? '/' + input.id + '/activate' : '');
   const { body, correlationId } = await apiRequest(path, { service: 'Fee', error: FeeApiError,
-    expectedStatus: activation ? 200 : 201, parse: parseLosslessJson,
-    init: activation ? { method: 'PATCH' } : {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft),
-    },
+    expectedStatus: activation ? 200 : 201, parse: parseFinancialEvidence, init,
   });
   try {
     const config = mapConfiguration(body as ApiFeeConfiguration);
@@ -311,27 +346,59 @@ async function writeConfiguration(input: NewFeeConfiguration | FeeConfiguration,
         && config.collection === (isExchangeFee(input.type) ? 'Receive amount' : undefined)
         && (['value', 'minFee', 'maxFee'] as const).every(key =>
           decimalUnits(config[key], 6, 13) === decimalUnits(input[key], 6, 13))
-        && Date.parse(config.effectiveFrom) === Date.parse(input.effectiveFrom)
-        && (config.effectiveTo === input.effectiveTo || (config.effectiveTo && input.effectiveTo
-          && Date.parse(config.effectiveTo) === Date.parse(input.effectiveTo)))
+        && sameInstant(config.effectiveFrom, input.effectiveFrom) && sameInstant(config.effectiveTo, input.effectiveTo)
         && (activation ? config.id === input.id && config.version === input.version && config.status === 'Active'
           : config.status === 'Draft')) return config;
   } catch { /* An incomplete or contradictory write receipt requires reconciliation. */ }
   throw new FeeApiError('Check fee configurations before continuing.', undefined, undefined, undefined, correlationId, true);
 }
 
-/** Save the reviewed terms once and preserve exact decimal strings on the wire. */
-export async function createFeeConfig(input: NewFeeConfiguration, scale: number): Promise<FeeConfiguration> {
-  return writeConfiguration(input, draftBody(input, scale));
+/**
+ * Send one reviewed draft, or explicitly recover the original receipt with the same key and terms.
+ * @param replay allow a saved request to be checked even after its effective date
+ */
+export async function createFeeConfig(input: NewFeeConfiguration, scale: number, session?: AdminSession,
+  key?: string, replay = false): Promise<FeeConfiguration> {
+  const terms = JSON.stringify(draftBody(input, scale, replay));
+  return writeConfiguration(input, command('POST', feeCreatePermission, session, terms, key));
 }
 
-/** Activate a supported rule and require confirmation of the exact reviewed version. */
-export async function activateFeeConfig(config: FeeConfiguration): Promise<FeeConfiguration> {
-  const restriction = activationRestriction(config);
-  if (restriction || !uuid.test(config.id) || config.status === 'Active') {
-    throw new FeeApiError(restriction ?? 'Select an inactive configuration or draft.', 400);
+/** Read the complete active set before asking for approval. An empty result must be authoritative. */
+export async function activePredecessor(draft: FeeConfiguration, signal?: AbortSignal) {
+  const page = await listFeeConfigs({ feeType: draft.type, currency: draft.currency, status: 'Active' }, signal);
+  if (page.totalElements > 1 || page.content[0]?.id === draft.id) {
+    throw new FeeApiError('The current rule is inconsistent. Refresh configurations before approval.');
   }
-  return writeConfiguration(config);
+  return page.content[0] ?? null;
+}
+
+/** Locate a target across all pages after uncertain delivery. Never infer success from a missing row. */
+export async function findConfiguration(target: Pick<FeeConfiguration, 'type' | 'currency' | 'id'>,
+  signal?: AbortSignal): Promise<FeeConfiguration> {
+  let page = 0;
+  let total: number | undefined;
+  while (total === undefined || page * 50 < total) {
+    const result = await listFeeConfigs({ feeType: target.type, currency: target.currency, page, size: 50 }, signal);
+    if (total !== undefined && total !== result.totalElements) break;
+    total = result.totalElements;
+    const match = result.content.find(item => item.id === target.id);
+    if (match) return match;
+    page++;
+  }
+  throw new FeeApiError('The rule could not be verified. Check the configuration list and audit record.');
+}
+
+/** Bind approval to the draft and the exact predecessor reviewed, including explicit absence. */
+export async function activateFeeConfig(config: FeeConfiguration, session?: AdminSession,
+  expectedActiveConfigId?: string | null): Promise<FeeConfiguration> {
+  const restriction = activationRestriction(config);
+  if (restriction || !uuid.test(config.id) || config.status !== 'Draft'
+      || (session && (config.id !== config.id.toLowerCase() || (expectedActiveConfigId !== null
+        && (!expectedActiveConfigId || !uuid.test(expectedActiveConfigId) || expectedActiveConfigId === config.id))))) {
+    throw new FeeApiError(restriction ?? 'Review a draft and its current active rule.', 400);
+  }
+  return writeConfiguration(config, command('PATCH', feeActivatePermission, session,
+    session ? JSON.stringify({ expectedActiveConfigId }) : undefined));
 }
 
 export interface RoundingSetting { enabled: boolean; version: number; changedAt: string; changedBy: string | null }
@@ -362,18 +429,22 @@ export async function readRoundingSetting(signal?: AbortSignal): Promise<Roundin
   return mapRounding(body, correlationId);
 }
 
-/** Preserve the rehearsal client's read and conditional update contract. Never retry a stale edit. */
-export async function roundingSetting(change?: RoundingChange): Promise<RoundingSetting> {
+/** Check the reviewed version and authenticated actor on a conditional change. Never retry a stale edit. */
+export async function roundingSetting(change?: RoundingChange, session?: AdminSession): Promise<RoundingSetting> {
   if (!change) return readRoundingSetting();
   if (!Number.isSafeInteger(change.expectedVersion) || change.expectedVersion < 1 || typeof change.enabled !== 'boolean') {
     throw new FeeApiError('Refresh the rounding setting before saving.', 400);
   }
   const { body, correlationId } = await apiRequest('/api/v1/admin/fees/rounding', {
     service: 'Fee', error: FeeApiError, expectedStatus: 200, parse: parseRounding,
-    init: { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: change.enabled, expectedVersion: change.expectedVersion }) },
+    init: command('PATCH', feeUpdatePermission, session,
+      JSON.stringify({ enabled: change.enabled, expectedVersion: change.expectedVersion })),
   });
-  return mapRounding(body, correlationId, change);
+  const setting = mapRounding(body, correlationId, change);
+  if (session && setting.changedBy !== session.account.id) {
+    throw new FeeApiError('Check the recorded rounding change.', undefined, undefined, undefined, correlationId, true);
+  }
+  return setting;
 }
 
 export const feeConfigPermission = 'fee.config.read';

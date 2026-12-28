@@ -1,5 +1,7 @@
 services:
   fee-issuer:
+    environment:
+      DASHBOARD_FEE_COMMAND_TESTS: "true"
     extends: {file: ../../../fee-revenue-api/tools/history-fixture/compose.yml, service: fee-issuer}
   fee-db:
     image: postgres:16-alpine
