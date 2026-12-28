@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-from fee_history import history_headers
+from fee_history import config_headers, history_headers, rounding_headers
 
 FEE_URL = os.environ['FEE_URL']
 ADMIN_ID = str(uuid.uuid4())
@@ -19,6 +19,8 @@ CONFIGS = '/api/v1/admin/fees/configs'
 ROUNDING = '/api/v1/admin/fees/rounding'
 CREATOR = 'OFFER_CREATOR_FEE'
 MATCHER = 'MATCHER_FEE'
+# Keep the command scenarios for Phase 6B. Phase 6A explicitly requires these same requests to fail.
+requires_fee_commands = unittest.skip('Fee #28 closes administrator commands until Phase 6B')
 
 
 def call(method, path, body=None, headers=None):
@@ -46,11 +48,11 @@ def future(seconds=20):
 
 
 def wait_for_api():
-    """Wait for the real configuration controller to become available."""
+    """Wait for the isolated issuer and a successful authorized configuration read."""
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
         try:
-            if call('GET', '/api/v1/admin/fees/configs?size=1')[0] == 200:
+            if call('GET', CONFIGS + '?size=1', headers=config_headers())[0] == 200:
                 return
         except (OSError, urllib.error.URLError):
             pass
@@ -86,10 +88,38 @@ class FeeContracts(unittest.TestCase):
 
     def active(self, kind, currency='CAD'):
         """Require a single active rule for this fee type and currency."""
-        page = self.request(200, 'GET', f'{CONFIGS}?feeType={kind}&currency={currency}&status=ACTIVE')
+        page = self.request(200, 'GET', f'{CONFIGS}?feeType={kind}&currency={currency}&status=ACTIVE',
+                            headers=config_headers())
         self.assertEqual(1, page['page']['totalElements'])
         return page['content'][0]
 
+    def test_00_read_only_settings(self):
+        """Read configuration and rounding independently before any command scenario."""
+        self.assertEqual('ACTIVE', self.active(CREATOR)['status'])
+        policy = self.request(200, 'GET', ROUNDING, headers=rounding_headers())
+        self.assertEqual({'enabled', 'version', 'changedAt', 'changedBy'}, set(policy))
+        for path in (CONFIGS, ROUNDING):
+            self.request(401, 'GET', path, headers=ADMIN)
+            self.request(403, 'GET', path, headers=history_headers())
+
+    def test_00_read_grants_cannot_change_settings(self):
+        """Submit real command payloads with a read grant and verify the settings stay unchanged."""
+        rule = self.active(CREATOR)
+        current = self.request(200, 'GET', ROUNDING, headers=rounding_headers())
+        draft = self.draft()
+        for method, path, body, grant in (
+            ('POST', CONFIGS, draft, config_headers),
+            ('POST', CONFIGS + '/preview', {'config': draft, 'grossAmount': 100}, config_headers),
+            ('PATCH', f"{CONFIGS}/{rule['id']}/activate", None, config_headers),
+            ('PATCH', ROUNDING, {'enabled': not current['enabled'], 'expectedVersion': current['version']},
+             rounding_headers),
+        ):
+            self.request(401, method, path, body, ADMIN)
+            self.request(403, method, path, body, ADMIN | grant())
+        self.assertEqual(rule, self.active(CREATOR))
+        self.assertEqual(current, self.request(200, 'GET', ROUNDING, headers=rounding_headers()))
+
+    @requires_fee_commands
     def test_01_draft_filters_versions_and_activation(self):
         """Check role and currency scope, explicit zero seeds, method changes and activation timing."""
         seed = self.active(CREATOR)
@@ -102,7 +132,8 @@ class FeeContracts(unittest.TestCase):
         second = self.create_config(calculationMethod='FLAT', effectiveFrom=future(3))
         self.assertEqual(('CAD', 'DRAFT', seed['version'] + 1), (first['currency'], first['status'], first['version']))
         self.assertEqual(first['version'] + 1, second['version'])
-        page = self.request(200, 'GET', f'{CONFIGS}?feeType={CREATOR}&currency=CAD&status=DRAFT&calculationMethod=PERCENTAGE&page=0&size=20')
+        page = self.request(200, 'GET', f'{CONFIGS}?feeType={CREATOR}&currency=CAD&status=DRAFT'
+                            '&calculationMethod=PERCENTAGE&page=0&size=20', headers=config_headers())
         self.assertEqual([first['id']], [item['id'] for item in page['content']])
         self.assertEqual({'size': 20, 'number': 0, 'totalElements': 1, 'totalPages': 1}, page['page'])
         self.request(400, 'PATCH', f"{CONFIGS}/{first['id']}/activate", headers=ADMIN)
@@ -112,11 +143,13 @@ class FeeContracts(unittest.TestCase):
         activated = self.request(200, 'PATCH', f"{CONFIGS}/{second['id']}/activate", headers=ADMIN)
         self.assertEqual('ACTIVE', activated['status'])
         self.assertEqual(second['id'], self.active(CREATOR)['id'])
-        inactive = self.request(200, 'GET', f'{CONFIGS}?feeType={CREATOR}&currency=CAD&status=INACTIVE')
+        inactive = self.request(200, 'GET', f'{CONFIGS}?feeType={CREATOR}&currency=CAD&status=INACTIVE',
+                                headers=config_headers())
         self.assertIn(seed['id'], [item['id'] for item in inactive['content']])
         for key, rule in others.items():
             self.assertEqual(rule['id'], self.active(*key)['id'])
 
+    @requires_fee_commands
     def test_02_validate_rules(self):
         """Reject invalid precision, legacy writes, contradictory collection and bounds before saving."""
         for invalid in ({'deductionSource': 'SEND'}, {'deductionSide': 'SOURCE'}, {'feeType': 'TRANSACTION_FEE'},
@@ -126,16 +159,18 @@ class FeeContracts(unittest.TestCase):
             self.request(400, 'POST', CONFIGS, self.draft(**invalid), ADMIN)
         self.request(400, 'POST', CONFIGS, self.draft())
 
+    @requires_fee_commands
     def test_02b_configuration_accepts_precise_decimal_strings(self):
         """Preserve percentages beyond binary precision and compare exact stored monetary bounds."""
         precise = '9007199254740.123456'
         created = self.create_config(feeType='WITHDRAWAL_FEE', value=precise, maxFee='10.00')
         self.assertEqual(Decimal(precise), created['value'])
-        page = self.request(200, 'GET', CONFIGS + '?feeType=WITHDRAWAL_FEE&currency=CAD')
+        page = self.request(200, 'GET', CONFIGS + '?feeType=WITHDRAWAL_FEE&currency=CAD', headers=config_headers())
         saved = next(item for item in page['content'] if item['id'] == created['id'])
         self.assertEqual(Decimal(precise), saved['value'])
         self.assertEqual(10, saved['maxFee'])
 
+    @requires_fee_commands
     def test_02c_preview_and_paid_activation(self):
         """Verify paid activation, positive net, one rounding step and a return to zero without a restart."""
         for kind in ('DEPOSIT_FEE', 'WITHDRAWAL_FEE', 'TRANSFER_FEE', CREATOR, MATCHER):
@@ -161,9 +196,10 @@ class FeeContracts(unittest.TestCase):
         half = self.request(200, 'POST', CONFIGS + '/preview', {'config': self.draft(value='0.5'), 'grossAmount': 1}, ADMIN)
         self.assertEqual((Decimal('0.01'), Decimal('0.99')), (half['feeAmount'], half['netAmount']))
 
+    @requires_fee_commands
     def test_02d_rounding_changes_are_versioned(self):
         """Use the current rounding version, reject stale edits and restore collection."""
-        current = self.request(200, 'GET', ROUNDING, headers=ADMIN)
+        current = self.request(200, 'GET', ROUNDING, headers=rounding_headers())
         self.assertTrue(current['enabled'])
         self.assertIsNone(current['changedBy'])
         for enabled in (False, True):
@@ -173,7 +209,7 @@ class FeeContracts(unittest.TestCase):
             self.assertEqual((enabled, ADMIN_ID), (saved['enabled'], saved['changedBy']))
             self.assertTrue(datetime.fromisoformat(saved['changedAt'].replace('Z', '+00:00')).tzinfo)
             self.request(409, 'PATCH', ROUNDING, patch, ADMIN)
-            self.assertEqual(saved, self.request(200, 'GET', ROUNDING, headers=ADMIN))
+            self.assertEqual(saved, self.request(200, 'GET', ROUNDING, headers=rounding_headers()))
             current = saved
 
     def test_03_history_contains_both_locked_participant_fees(self):
@@ -216,6 +252,7 @@ class FeeContracts(unittest.TestCase):
         wrong = self.request(200, 'GET', f'/api/v1/admin/fees/calculations?referenceId={transaction}&referenceType=TRANSACTION', headers=history_headers())
         self.assertEqual(0, wrong['page']['totalElements'])
 
+    @requires_fee_commands
     def test_04_duplicate_draft_submission_creates_another_record(self):
         """Demonstrate why an uncertain create response must be reconciled before resubmission."""
         body = {'feeType': 'WITHDRAWAL_FEE', 'calculationMethod': 'FLAT', 'currency': 'NGN',
