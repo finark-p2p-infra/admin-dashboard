@@ -4,6 +4,8 @@ A React and TypeScript dashboard for the P2P platform's operations team.
 
 ## Administrator sign-in
 
+For daily development use [the unified Docker Compose suite](../docs/authentication/localhost.md) at [admin.localhost](https://admin.localhost:8443/). The suite serves the built Dashboard and the protected Fee history read.
+
 The built application uses the [Gateway session contract](../docs/authentication/README.md).
 Run `npm run build` and serve `dist/` on the registered dashboard HTTPS origin.
 The host must serve the application for `/`, `/account` and dashboard links.
@@ -86,8 +88,8 @@ machine.
 From the API workspace root, start the intended services with Docker Compose.
 
 ```sh
-# Local
-docker compose up -d --build --wait
+# Original local rehearsal
+docker compose -f compose.rehearsal.yml up -d --build --wait
 
 # Performance
 docker compose -f postman-performance-testing/compose.yml up -d --build --wait
