@@ -4,7 +4,7 @@ A React and TypeScript dashboard for the P2P platform's operations team.
 
 ## Administrator sign-in
 
-For daily development use [the unified Docker Compose suite](../docs/authentication/localhost.md) at [admin.localhost](https://admin.localhost:8443/). The suite serves the built Dashboard and the protected Fee history read.
+For daily development use [the unified Docker Compose suite](../docs/authentication/localhost.md) at [admin.localhost](https://admin.localhost:8443/). The suite serves the built Dashboard with permission-controlled Fee history and read-only Fee settings.
 
 The built application uses the [Gateway session contract](../docs/authentication/README.md).
 Run `npm run build` and serve `dist/` on the registered dashboard HTTPS origin.
@@ -42,9 +42,9 @@ focused boundary tests use `node --test tests/session-api.test.mjs tests/dashboa
 
 ## Isolated Fee history verification
 
-[Dashboard #34](https://github.com/finark-p2p-infra/admin-dashboard/issues/34)
-uses the Gateway session and the existing read-only Fee history page. Build a
-disposable Dashboard for verification with the following commands.
+[Fee history](https://github.com/finark-p2p-infra/admin-dashboard/issues/34)
+and [Fee settings](https://github.com/finark-p2p-infra/fee-revenue-api/issues/28)
+use the Gateway session. Build a disposable Dashboard for verification.
 
 ```sh
 out=$(mktemp -d)
@@ -53,15 +53,25 @@ npm run build -- --mode fee-history-verification --outDir "$out"
 
 Serve the output on the registered HTTPS origin. Use Gateway's matching
 verification profile. In addition to the session routes above, forward only
-`GET /api/v1/admin/fees/calculations` to Gateway and serve the app for
-`/fees/history`. Keep request queries and credentials out of logs. Ordinary
-Compose integration is tracked in [API #161](https://github.com/finark-p2p-infra/API/issues/161).
+the exact GET paths below. Serve the app for both page URLs. Keep request
+queries and credentials out of logs.
+
+| Page | Required permission for each read | Gateway GET path |
+| --- | --- | --- |
+| `/fees/history` | `fee.history.read` | `/api/v1/admin/fees/calculations` |
+| `/fees/settings` | `fee.config.read` | `/api/v1/admin/fees/configs` |
+| `/fees/settings` | `fee.rounding.read` | `/api/v1/admin/fees/rounding` |
 
 - Sign in with `fee.history.read`. Choose **Fee history**, select a reference
   type and enter a synthetic reference UUID. Check the exact amounts, details
   and pages of 20 sorted by calculation time, newest first.
-- Verify that an administrator without the grant has no link, cannot open the
-  page directly and makes no Fee requests. Role names alone grant no access.
+- Open **Fee settings** with each settings permission separately. Only the
+  granted section should appear or send a request. With both, filter rules by
+  currency, expand a rule to check exact bounds and verify the rounding status
+  and version. A failed read must leave the other section usable.
+- With neither settings permission, check that the link is hidden, direct
+  entry shows **Page unavailable** and no settings request is sent. History
+  access is independent. Role names alone grant no access.
 - Change the search, withdraw the permission or sign out during a slow lookup.
   Previous results must stay hidden once the session changes. An unavailable
   service offers **Retry**.

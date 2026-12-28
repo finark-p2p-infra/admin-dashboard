@@ -1,9 +1,10 @@
-import { PersonOutlineRounded, ReceiptLongRounded } from '@mui/icons-material';
+import { PercentRounded, PersonOutlineRounded, ReceiptLongRounded } from '@mui/icons-material';
 import { Button, Stack, Typography } from '@mui/material';
 import { Link, Navigate, Route, Routes } from 'react-router-dom';
 import AdminLayout from '../layouts/AdminLayout';
-import { feeHistoryPermission } from '../features/fees/api/feesApi';
+import { feeConfigPermission, feeHistoryPermission, feeRoundingPermission } from '../features/fees/api/feesApi';
 import FeeCalculationHistoryPage from '../features/fees/pages/FeeCalculationHistoryPage';
+import FeeSettingsPage from '../features/fees/pages/FeeSettingsPage';
 import { AccountMenu, MyAccount } from '../features/session/Account';
 import type { AdminSession } from '../features/session/sessionApi';
 
@@ -12,10 +13,10 @@ interface DashboardPage {
   label: string;
   icon: React.ReactNode;
   element: React.ReactNode;
-  permission?: string;
+  anyOf?: string[];
 }
 
-/** Filter links and direct entry together. Only the isolated verification build includes the Fee read. */
+/** Filter links and direct entry together. Fee settings can show either independently granted section. */
 export function AppRoutes({ session, signOut, recheck }: {
   session: AdminSession; signOut: () => void; recheck: () => void;
 }) {
@@ -24,11 +25,14 @@ export function AppRoutes({ session, signOut, recheck }: {
   ];
   if (import.meta.env.MODE === 'fee-history-verification') {
     pages.push({
-      path: '/fees/history', label: 'Fee history', icon: <ReceiptLongRounded />, permission: feeHistoryPermission,
+      path: '/fees/history', label: 'Fee history', icon: <ReceiptLongRounded />, anyOf: [feeHistoryPermission],
       element: <FeeCalculationHistoryPage permissions={session.permissions} recheck={recheck} />,
+    }, {
+      path: '/fees/settings', label: 'Fee settings', icon: <PercentRounded />, anyOf: [feeConfigPermission, feeRoundingPermission],
+      element: <FeeSettingsPage permissions={session.permissions} recheck={recheck} />,
     });
   }
-  const allowed = pages.filter(page => !page.permission || session.permissions.includes(page.permission));
+  const allowed = pages.filter(page => !page.anyOf || page.anyOf.some(code => session.permissions.includes(code)));
   const menu = <AccountMenu email={session.account.email} signOut={signOut} />;
 
   return (

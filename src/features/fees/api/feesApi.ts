@@ -104,11 +104,20 @@ export function parseFinancialEvidence(raw: string): unknown {
   return parseLosslessJson(raw);
 }
 
-/** Read a financial page losslessly. Protected calls can supply their session transport and abort signal. */
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const result = await apiRequest(url, { service: 'Fee', init: { ...init, cache: 'no-store' }, error: FeeApiError,
-    parse: parseFinancialEvidence, expectedStatus: 200 });
-  return result.body as T;
+/**
+ * Read through the same-origin session only. Cancel stale reads even if the transport completes late.
+ * @param signal owned by the active query and aborted when its page or grant is retired
+ * @param parse response parser for the endpoint, preserving financial decimals by default
+ */
+async function readFee(url: string, signal?: AbortSignal, parse = parseFinancialEvidence) {
+  const active = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(15000)]);
+  active.throwIfAborted();
+  const result = await apiRequest(url, { service: 'Fee', error: FeeApiError, parse, expectedStatus: 200,
+    init: { method: 'GET', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      referrerPolicy: 'no-referrer', headers: { Accept: 'application/json' }, signal: active },
+  });
+  active.throwIfAborted();
+  return result;
 }
 
 /** Identify write failures where the service may have committed the request. */
@@ -172,8 +181,22 @@ function mapPage<T, U>(response: RawPage<T>, map: (value: T) => U): FeePage<U> {
   return { content: response.content.map(map), number, size, totalElements, totalPages };
 }
 
-/** Keep reconciliation and activation scoped to the requested page, fee type, currency and filters. */
-export async function listFeeConfigs(filters: { feeType?: FeeType; currency?: string; status?: FeeStatus; calculationMethod?: FeeMethod; page?: number; size?: number }): Promise<FeePage<FeeConfiguration>> {
+export interface FeeConfigFilters {
+  feeType?: FeeType;
+  currency?: string;
+  status?: FeeStatus;
+  calculationMethod?: FeeMethod;
+  page?: number;
+  size?: number;
+}
+
+/**
+ * Return the requested configuration page with exact amounts and stable server-side sorting.
+ * @param filters include deposits by default or restrict the response to a particular fee type
+ * @param signal cancels a superseded filter, page or session
+ * @throws FeeApiError for an inconsistent page or a row outside the requested filters
+ */
+export async function listFeeConfigs(filters: FeeConfigFilters, signal?: AbortSignal): Promise<FeePage<FeeConfiguration>> {
   const query = new URLSearchParams({ page: String(filters.page ?? 0), size: String(filters.size ?? 20) });
   query.append('sort', 'createdAt,desc');
   query.append('sort', 'id,asc');
@@ -182,9 +205,10 @@ export async function listFeeConfigs(filters: { feeType?: FeeType; currency?: st
   if (filters.currency) query.set('currency', filters.currency);
   if (filters.status) query.set('status', statuses[filters.status]);
   if (filters.calculationMethod) query.set('calculationMethod', methods[filters.calculationMethod]);
-  const page = await request<RawPage<ApiFeeConfiguration>>(`/api/v1/admin/fees/configs?${query}`);
-  const result = mapPage(page, mapConfiguration);
+  const { body } = await readFee(`/api/v1/admin/fees/configs?${query}`, signal);
+  const result = mapPage(body as RawPage<ApiFeeConfiguration>, mapConfiguration);
   if (result.number !== (filters.page ?? 0) || result.size !== (filters.size ?? 20)
+      || result.content.length !== Math.max(0, Math.min(result.size, result.totalElements - result.number * result.size))
       || result.content.some(config => (filters.feeType && config.type !== filters.feeType)
         || (filters.currency && config.currency !== filters.currency)
         || (filters.status && config.status !== filters.status)
@@ -313,19 +337,13 @@ export async function activateFeeConfig(config: FeeConfiguration): Promise<FeeCo
 export interface RoundingSetting { enabled: boolean; version: number; changedAt: string; changedBy: string | null }
 export interface RoundingChange { enabled: boolean; expectedVersion: number }
 
-/** Read or change the global policy. Never infer an initial value from a failed read or replay a stale edit. */
-export async function roundingSetting(change?: RoundingChange): Promise<RoundingSetting> {
-  if (change && (!Number.isSafeInteger(change.expectedVersion) || change.expectedVersion < 1 || typeof change.enabled !== 'boolean')) {
-    throw new FeeApiError('Refresh the rounding setting before saving.', 400);
-  }
-  const { body, correlationId } = await apiRequest('/api/v1/admin/fees/rounding', {
-    service: 'Fee', error: FeeApiError, expectedStatus: 200,
-    // The only numeric field is an integer version. Refuse fractional tokens before JS can round them.
-    parse: raw => uniqueFields(raw) && !/:\s*-?\d+[.eE]/.test(raw) ? JSON.parse(raw) : null,
-    init: change ? { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: change.enabled, expectedVersion: change.expectedVersion }) }
-      : { method: 'GET', cache: 'no-store' },
-  });
+/** Reject duplicate fields and fractional versions before converting the integer version to a number. */
+function parseRounding(raw: string): unknown {
+  return uniqueFields(raw) && !/:\s*-?\d+[.eE]/.test(raw) ? JSON.parse(raw) : null;
+}
+
+/** Require the decision and its audit fields, plus an exact next version for a change receipt. */
+function mapRounding(body: unknown, correlationId?: string, change?: RoundingChange): RoundingSetting {
   const result = body as RoundingSetting | null;
   if (!result || typeof result.enabled !== 'boolean' || !Number.isSafeInteger(result.version) || result.version < 1
       || !isInstant(result.changedAt) || !(result.changedBy === null && result.version === 1
@@ -336,6 +354,28 @@ export async function roundingSetting(change?: RoundingChange): Promise<Rounding
   return result;
 }
 
+/** Read the current rounding decision without inferring a default if the query fails or is cancelled. */
+export async function readRoundingSetting(signal?: AbortSignal): Promise<RoundingSetting> {
+  const { body, correlationId } = await readFee('/api/v1/admin/fees/rounding', signal, parseRounding);
+  return mapRounding(body, correlationId);
+}
+
+/** Preserve the rehearsal client's read and conditional update contract. Never retry a stale edit. */
+export async function roundingSetting(change?: RoundingChange): Promise<RoundingSetting> {
+  if (!change) return readRoundingSetting();
+  if (!Number.isSafeInteger(change.expectedVersion) || change.expectedVersion < 1 || typeof change.enabled !== 'boolean') {
+    throw new FeeApiError('Refresh the rounding setting before saving.', 400);
+  }
+  const { body, correlationId } = await apiRequest('/api/v1/admin/fees/rounding', {
+    service: 'Fee', error: FeeApiError, expectedStatus: 200, parse: parseRounding,
+    init: { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: change.enabled, expectedVersion: change.expectedVersion }) },
+  });
+  return mapRounding(body, correlationId, change);
+}
+
+export const feeConfigPermission = 'fee.config.read';
+export const feeRoundingPermission = 'fee.rounding.read';
 export const feeHistoryPermission = 'fee.history.read';
 export const historyReferences = {
   TRANSACTION_PARTICIPANT: 'Exchange participant fees',
@@ -391,13 +431,8 @@ export async function listFeeCalculations(referenceId: string, referenceType: st
       || !Number.isSafeInteger(page) || page < 0) throw new FeeApiError('Invalid history search.', 400);
   const query = new URLSearchParams({ referenceId, referenceType, page: String(page), size: '20', sort: 'calculatedAt,desc' });
   try {
-    const result = await request<RawPage<HistoryRow>>(`/api/v1/admin/fees/calculations?${query}`, {
-      method: 'GET', mode: 'same-origin', credentials: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(15000)]),
-    });
-    signal?.throwIfAborted();
-    const history = mapPage(result, row => historyRecord(row, referenceId, referenceType));
+    const { body } = await readFee(`/api/v1/admin/fees/calculations?${query}`, signal);
+    const history = mapPage(body as RawPage<HistoryRow>, row => historyRecord(row, referenceId, referenceType));
     if (history.number !== page || history.size !== 20 || history.content.length !==
         Math.max(0, Math.min(history.size, history.totalElements - page * history.size))) {
       throw new FeeApiError('Unable to verify fee history.');

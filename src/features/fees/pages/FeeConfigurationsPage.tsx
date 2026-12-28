@@ -11,6 +11,7 @@ import {
 } from '@mui/material';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { activateFeeConfig, activationRestriction, feeTypes, FeeApiError, isExchangeFee, listFeeConfigs, uncertainFeeWrite } from '../api/feesApi';
+import { displayFeeValue, feeAmountCurrency } from '../feeAmounts';
 import FundingPreview from '../components/FundingPreview';
 import RoundingChargeSetting from '../components/RoundingChargeSetting';
 import type { FeeConfiguration, FeeStatus, FeeType } from '../api/feesApi';
@@ -28,18 +29,6 @@ function readPendingActivation(): PendingActivation | null {
     const saved = JSON.parse(raw) as PendingActivation;
     return typeof saved.id === 'string' && feeTypes.includes(saved.type) && typeof saved.currency === 'string' ? saved : null;
   } catch { return null; }
-}
-
-/** Only historical transaction rules can lack a specific receiving currency. */
-function feeAmountCurrency(config: FeeConfiguration) {
-  if (config.type !== 'Transaction') return config.currency;
-  if (!config.feeCurrency) return 'fee currency';
-  return config.feeCurrency === 'Receiving currency' ? 'receiving currency' : config.currency;
-}
-
-/** Format the exact service value without converting financial decimals to floating point. */
-function displayValue(config: FeeConfiguration) {
-  return config.method === 'Percentage' ? `${config.value}%` : `${config.value} ${feeAmountCurrency(config)}`;
 }
 
 /** Display service timestamps in the operator's local time. */
@@ -279,7 +268,7 @@ export default function FeeConfigurationsPage() {
                     <FeeStatusChip status={config.status} />
                   </Stack>
                   <Stack direction="row" spacing={2} useFlexGap flexWrap="wrap" sx={{ mt: 1.5 }}>
-                    <Box><Typography variant="caption" color="text.secondary">Fee</Typography><Typography variant="body2" fontWeight={700}>{displayValue(config)}</Typography></Box>
+                    <Box><Typography variant="caption" color="text.secondary">Fee</Typography><Typography variant="body2" fontWeight={700}>{displayFeeValue(config)}</Typography></Box>
                     <Box><Typography variant="caption" color="text.secondary">Effective from</Typography><Typography variant="body2" fontWeight={600}>{displayEffectiveDate(config.effectiveFrom)}</Typography></Box>
                     <Box><Typography variant="caption" color="text.secondary">Version</Typography><Typography variant="body2" fontWeight={600}>v{config.version}</Typography></Box>
                   </Stack>
@@ -305,7 +294,7 @@ export default function FeeConfigurationsPage() {
         {selected ? <>
           <Divider />
           <DetailRow label="Configuration ID" value={selected.id} />
-          <DetailRow label="Fee type" value={selected.type} /><DetailRow label="Fee value" value={displayValue(selected)} />
+          <DetailRow label="Fee type" value={selected.type} /><DetailRow label="Fee value" value={displayFeeValue(selected)} />
           <DetailRow label={isExchangeFee(selected.type) ? 'Receiving currency' : 'Currency'} value={selected.currency} /><DetailRow label="Method" value={selected.method} />
           {selected.type === 'Transaction' && <><DetailRow label="Collection source" value={selected.collection ?? 'Not configured'} />
             <DetailRow label="Fee currency" value={selected.feeCurrency ?? 'Not configured'} /></>}
@@ -333,7 +322,7 @@ export default function FeeConfigurationsPage() {
     <Dialog open={Boolean(confirmation && result.isSuccess)} onClose={() => { if (!busy) setConfirmation(null); }} fullWidth maxWidth="sm">
       <DialogTitle>Activate fee configuration?</DialogTitle>
       <DialogContent>
-        <Typography>Activating {confirmation?.type.toLowerCase()} fee v{confirmation?.version} at {confirmation && displayValue(confirmation)} for {confirmation?.currency} replaces any active rule for this fee type and currency.</Typography>
+        <Typography>Activating {confirmation?.type.toLowerCase()} fee v{confirmation?.version} at {confirmation && displayFeeValue(confirmation)} for {confirmation?.currency} replaces any active rule for this fee type and currency.</Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>A future-dated rule cannot replace an existing active rule early. Locked prices remain unchanged.</Typography>
       </DialogContent>
       <DialogActions>

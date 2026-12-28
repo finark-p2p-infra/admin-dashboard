@@ -1,5 +1,17 @@
 import { decimalUnits, isCurrencyScale, matchAmountUnits, type MinorUnits } from '../../shared/utils/matchAmount';
-import type { NewFeeConfiguration } from './api/feesApi';
+import type { FeeConfiguration, NewFeeConfiguration } from './api/feesApi';
+
+/** Only historical transaction rules can lack a specific receiving currency. */
+export function feeAmountCurrency(config: FeeConfiguration) {
+  if (config.type !== 'Transaction') return config.currency;
+  if (!config.feeCurrency) return 'fee currency';
+  return config.feeCurrency === 'Receiving currency' ? 'receiving currency' : config.currency;
+}
+
+/** Format the exact service value without converting financial decimals to floating point. */
+export function displayFeeValue(config: FeeConfiguration) {
+  return config.method === 'Percentage' ? `${config.value}%` : `${config.value} ${feeAmountCurrency(config)}`;
+}
 
 type FeeTerms = Pick<NewFeeConfiguration, 'method' | 'currency' | 'value' | 'minFee' | 'maxFee'>;
 type FeeErrors = Partial<Record<'currency' | 'value' | 'minFee' | 'maxFee', string>>;

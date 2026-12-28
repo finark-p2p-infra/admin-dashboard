@@ -317,3 +317,54 @@ test('stale rounding edits are not retried and unproven settings never become a 
   globalThis.fetch = async () => new Response(JSON.stringify(valid).replace('"version":2', '"version":2.0000000000000000001'));
   await assert.rejects(api.roundingSetting(), /Reference/);
 });
+
+test('settings reads use the session only and retain server paging, filters and repeated sort keys', async () => {
+  const calls = [];
+  const setting = { enabled: false, version: 4, changedAt: '2026-12-01T00:00:00Z', changedBy: id };
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return url.endsWith('/rounding') ? Response.json(setting)
+      : pageResponse('', '{"number":0,"size":10,"totalElements":0,"totalPages":0}');
+  };
+  const filters = { feeType: 'Deposit', currency: 'CAD', status: 'Active', calculationMethod: 'Flat', size: 10 };
+  assert.deepEqual((await api.listFeeConfigs(filters)).content, []);
+  await api.listFeeConfigs({ size: 10 });
+  assert.deepEqual(await api.readRoundingSetting(), setting);
+  assert.equal(calls[0].url, '/api/v1/admin/fees/configs?page=0&size=10&sort=createdAt%2Cdesc&sort=id%2Casc'
+    + '&feeType=DEPOSIT_FEE&currency=CAD&status=ACTIVE&calculationMethod=FLAT');
+  assert.match(calls[1].url, /&includeDeposits=true$/);
+  assert.equal(calls[2].url, '/api/v1/admin/fees/rounding');
+  for (const { init } of calls) {
+    assert.equal(init.method, 'GET');
+    assert.equal(init.mode, 'same-origin');
+    assert.equal(init.credentials, 'same-origin');
+    assert.equal(init.cache, 'no-store');
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.referrerPolicy, 'no-referrer');
+    assert.deepEqual(Object.keys(init.headers).sort(), ['Accept', 'X-Correlation-ID']);
+  }
+});
+
+test('both settings reads reject late results after the session or filters change', async () => {
+  for (const read of [signal => api.listFeeConfigs({}, signal), api.readRoundingSetting]) {
+    const controller = new AbortController();
+    let complete;
+    globalThis.fetch = (url, init) => new Promise(resolve => {
+      complete = () => {
+        assert.ok(init.signal.aborted);
+        resolve(url.endsWith('/rounding')
+          ? Response.json({ enabled: false, version: 2, changedAt: '2026-12-01T00:00:00Z', changedBy: id })
+          : pageResponse(configuration));
+      };
+    });
+    const pending = read(controller.signal);
+    controller.abort();
+    complete();
+    await assert.rejects(pending, { name: 'AbortError' });
+  }
+});
+
+test('settings reject an incomplete page instead of showing the empty or partial result', async () => {
+  globalThis.fetch = async () => pageResponse(configuration, '{"number":0,"size":20,"totalElements":2,"totalPages":1}');
+  await assert.rejects(api.listFeeConfigs({}), api.FeeApiError);
+});

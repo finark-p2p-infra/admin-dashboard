@@ -14,25 +14,29 @@ async function routesFor(mode) {
   after(() => server.close());
   const { AppRoutes } = await server.ssrLoadModule('/src/app/routes.tsx');
   const { ColorModeProvider } = await server.ssrLoadModule('/src/shared/theme/ColorModeContext.tsx');
-  return { AppRoutes, ColorModeProvider };
+  const { FeeApiError } = await server.ssrLoadModule('/src/features/fees/api/feesApi.ts');
+  return { AppRoutes, ColorModeProvider, FeeApiError };
 }
 const verification = await routesFor('fee-history-verification');
 const ordinary = await routesFor('production');
 
-/** Render the real workspace and verify its links and route decisions agree for the supplied grants. */
-function workspace(path, roles, permissions, { AppRoutes, ColorModeProvider } = verification) {
+/** Render the real workspace with the supplied grants and optional isolated query results. */
+function workspace(path, roles, permissions, { AppRoutes, ColorModeProvider } = verification, client = new QueryClient()) {
   const session = {
     account: { id: '00000000-0000-4000-8000-000000000001', email: 'admin@finark.test', accountType: 'ADMIN' },
     roles, permissions, csrf: 'private-test-form-value',
   };
-  const client = new QueryClient();
   const html = renderToStaticMarkup(createElement(QueryClientProvider, { client },
     createElement(ColorModeProvider, null, createElement(MemoryRouter, { initialEntries: [path] },
       createElement(AppRoutes, { session, signOut() {}, recheck() {} })))));
   client.clear();
   assert.match(html, /aria-label="Account menu"/);
   assert.match(html, /href="\/account"/);
-  assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/history")|offers|deposits|transfers|users-wallets|transactions)/);
+  assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/(?:history|settings)")|offers|deposits|transfers|users-wallets|transactions)/);
+  if (!permissions.includes('fee.config.read') && !permissions.includes('fee.rounding.read')) {
+    assert.doesNotMatch(html, /href="\/fees\/settings"/);
+  }
+  if (!permissions.includes('fee.history.read')) assert.doesNotMatch(html, /href="\/fees\/history"/);
   return html;
 }
 
@@ -66,5 +70,55 @@ test('a role, a similar permission or an ordinary build cannot open or advertise
   ]) {
     assert.match(html, /Page unavailable/);
     assert.doesNotMatch(html, /href="\/fees\/history"|Find calculations|private-selector/);
+  }
+});
+
+test('settings navigation and sections follow the two independent grants', () => {
+  for (const permissions of [
+    ['fee.config.read'], ['fee.rounding.read'], ['fee.config.read', 'fee.rounding.read', 'fee.history.read'],
+  ]) {
+    const html = workspace('/fees/settings', [], permissions);
+    assert.match(html, /href="\/fees\/settings"/);
+    assert.match(html, /Read only/);
+    assert.equal(html.includes('Fee configurations'), permissions.includes('fee.config.read'));
+    assert.equal(html.includes('Rounding charge'), permissions.includes('fee.rounding.read'));
+    assert.equal(html.includes('Loading fee configurations'), permissions.includes('fee.config.read'));
+    assert.equal(html.includes('Loading the rounding policy'), permissions.includes('fee.rounding.read'));
+    assert.doesNotMatch(html, /Create fee|Activate|Preview|Revenue|Save changes|Collect rounding charge/i);
+  }
+});
+
+test('history, role names, partial matches and ordinary builds never expose Fee settings', () => {
+  const grants = ['fee.config.read', 'fee.rounding.read'];
+  for (const html of [
+    workspace('/fees/settings', ['SUPER_ADMIN'], []),
+    workspace('/fees/settings', ['FINANCE_ADMIN'], ['fee.history.read']),
+    workspace('/fees/settings', ['AUDITOR'], ['fee.config.read.all', 'fee.rounding.update']),
+    workspace('/fees/settings', ['FINANCE_ADMIN'], grants, ordinary),
+  ]) {
+    assert.match(html, /Page unavailable/);
+    assert.doesNotMatch(html, /href="\/fees\/settings"|Fee configurations|Rounding charge/);
+  }
+  for (const path of ['/fees', '/fees/new', '/fees/revenue', '/fees/history']) {
+    assert.match(workspace(path, ['SUPER_ADMIN'], grants), /Page unavailable/);
+  }
+});
+
+test('a failed rounding read hides stale policy data without hiding an empty configuration page', async () => {
+  for (const status of [403, 503]) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnMount: false } } });
+    client.setQueryData(['fee-settings', {}, 0, 20], {
+      content: [], number: 0, size: 20, totalElements: 0, totalPages: 0,
+    });
+    const queryKey = ['fee-rounding'];
+    client.setQueryData(queryKey, { enabled: true, version: 13, changedBy: 'previous-actor', changedAt: '2026-12-01T00:00:00Z' });
+    await assert.rejects(client.fetchQuery({ queryKey, queryFn: async () => {
+      throw new verification.FeeApiError('private-failure', status);
+    } }));
+    const html = workspace('/fees/settings', [], ['fee.config.read', 'fee.rounding.read'], verification, client);
+    assert.match(html, /No fee configurations match/);
+    assert.doesNotMatch(html, /previous-actor|private-failure|Version 13|>Enabled<|>Disabled</);
+    assert.match(html, status === 403 ? /permission to view the rounding policy/ : /load the rounding policy/);
+    assert.equal(html.includes('>Retry<'), status === 503);
   }
 });
