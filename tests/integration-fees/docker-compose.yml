@@ -2,6 +2,7 @@ services:
   fee-issuer:
     environment:
       DASHBOARD_FEE_COMMAND_TESTS: "true"
+    volumes: [history-callers:/callers]
     extends: {file: ../../../fee-revenue-api/tools/history-fixture/compose.yml, service: fee-issuer}
   fee-db:
     image: postgres:16-alpine
@@ -25,6 +26,20 @@ services:
     depends_on:
       fee-db:
         condition: service_healthy
+  history-setup:
+    image: python:3.12-alpine
+    read_only: true
+    command: ["python", "-IB", "/setup.py"]
+    volumes:
+      - ./history_setup.py:/setup.py:ro
+      - history-callers:/callers:ro
+      - history-receipts:/receipts
+    depends_on:
+      fee: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "test", "-s", "/receipts/history.json"]
+      interval: 2s
+      retries: 30
   tests:
     extends: {file: ../../../fee-revenue-api/tools/history-fixture/compose.yml, service: tests}
     image: python:3.12-alpine
@@ -32,10 +47,15 @@ services:
       FEE_URL: http://fee:8080
     volumes:
       - ./test_fee_contracts.py:/tests/test_fee_contracts.py:ro
+      - history-receipts:/receipts:ro
     command: ["python", "-u", "/tests/test_fee_contracts.py"]
     depends_on:
       fee:
-        condition: service_started
+        condition: service_healthy
+      history-setup:
+        condition: service_healthy
 volumes:
+  history-callers:
+  history-receipts:
   history-trust:
   history-access:

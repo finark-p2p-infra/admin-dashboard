@@ -4,13 +4,14 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import os
+from pathlib import Path
 import time
 import unittest
 import urllib.error
 import urllib.request
 import uuid
 
-from fee_history import command_headers, config_headers, history_headers, rounding_headers
+from fee_history import command_headers, config_headers, history_headers, preview_headers, rounding_headers
 
 FEE_URL = os.environ['FEE_URL']
 APPROVER = '10000000-0000-4000-8000-000000000003'
@@ -69,8 +70,9 @@ class FeeContracts(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        """Wait for schema migrations and the configuration endpoint."""
+        """Require the two signed historical receipts and a successful configuration read."""
         wait_for_api()
+        cls.history = json.loads(Path('/receipts/history.json').read_text(), parse_float=Decimal)
 
     def request(self, expected, method, path, body=None, headers=None):
         """Assert the expected HTTP status and return the decoded response body."""
@@ -220,24 +222,35 @@ class FeeContracts(unittest.TestCase):
             self.assertEqual(saved, self.request(200, 'GET', ROUNDING, headers=rounding_headers()))
             current = saved
 
+    def test_active_pricing_rejects_malformed_input(self):
+        """Distinguish untrusted requests from signed parser checks without reflecting request content."""
+        path = '/api/v1/fees/preview'
+        for method, media, status in [('POST', 'application/json', 400), ('POST', 'text/plain', 415)]:
+            for authority, expected in [({}, 401), (preview_headers('pricing'), status)]:
+                probe = urllib.request.Request(FEE_URL + path, method=method, data=b'privateErrProbe',
+                                               headers={'Content-Type': media, **authority})
+                with self.assertRaises(urllib.error.HTTPError) as refusal:
+                    urllib.request.urlopen(probe, timeout=10)
+                with refusal.exception as response:
+                    self.assertEqual(expected, response.status)
+                    self.assertNotIn(b'privateErrProbe', response.read())
+        self.request(401, 'PATCH', path, {})
+
     def test_03_history_contains_both_locked_participant_fees(self):
-        """Check the role-specific zero previews, unchanged debits, receipts and locked history."""
-        transaction = str(uuid.uuid4())
-        body = {'transactionId': transaction, 'matchId': str(uuid.uuid4()), 'participants': [
-            {'role': 'CREATOR', 'userId': str(uuid.uuid4()), 'sendCurrency': 'CAD', 'receiveCurrency': 'NGN',
-             'sendAmount': 100, 'receiveAmount': 100000},
-            {'role': 'MATCHER', 'userId': str(uuid.uuid4()), 'sendCurrency': 'NGN', 'receiveCurrency': 'CAD',
-             'sendAmount': 100000, 'receiveAmount': 100},
-        ]}
+        """Only participant grants can preview. Compare both receipts with separately signed history."""
+        body, quoted = self.history['pair']
+        transaction = body['transactionId']
+        path = '/api/v1/fees/settlements/participant-preview'
         for participant in body['participants']:
             terms = {key: value for key, value in participant.items() if key != 'userId'}
-            preview = self.request(200, 'POST', '/api/v1/fees/settlements/participant-preview', terms,
-                                   {'X-User-Id': participant['userId']})
+            self.request(401, 'POST', path, terms, {'X-User-Id': participant['userId']})
+            self.request(403, 'POST', path, terms, preview_headers('pricing'))
+            preview = self.request(200, 'POST', path, terms, preview_headers('participant'))
             rule = self.active(CREATOR if terms['role'] == 'CREATOR' else MATCHER, terms['receiveCurrency'])
             self.assertEqual(rule['id'], preview['feeConfigId'])
             self.assertEqual(0, preview['feeAmount'])
         headers = {'Idempotency-Key': str(uuid.uuid4()), 'X-Service-Name': 'transaction-settlement-api'}
-        quoted = self.request(200, 'POST', '/internal/api/v1/fees/settlements/calculate-participants', body, headers)
+        self.request(401, 'POST', '/internal/api/v1/fees/settlements/calculate-participants', body, headers)
         participants = quoted['participants']
         self.assertEqual(2, len(participants))
         self.assertEqual({'CAD', 'NGN'}, {item['feeCurrency'] for item in participants})
@@ -272,11 +285,16 @@ class FeeContracts(unittest.TestCase):
         self.assertEqual(first['version'] + 1, second['version'])
 
     def test_05_transfer_history_has_no_participant_role(self):
-        """Confirm the seeded zero transfer rule leaves a calculation with a payer and no exchange role."""
-        transfer_id = str(uuid.uuid4())
-        request = {'transferId': transfer_id, 'userId': str(uuid.uuid4()), 'feeType': 'TRANSFER_FEE',
-                   'currency': 'CAD', 'amount': 100, 'transferMethod': 'BANK_TRANSFER'}
-        self.request(200, 'POST', '/internal/api/v1/fees/transfers/calculate', request,
+        """Verify pricing access independently of the Transfer service's historical calculation."""
+        request, _ = self.history['transfer']
+        transfer_id = request['transferId']
+        path = '/api/v1/fees/preview'
+        terms = {'context': 'SEND', 'feeType': 'TRANSFER_FEE', 'sourceCurrency': 'CAD', 'amount': 100}
+        self.request(401, 'POST', path, terms)
+        self.request(403, 'POST', path, terms, command_headers('preview'))
+        price = self.request(200, 'POST', path, terms, preview_headers('pricing'))
+        self.assertEqual((100, 0, 100), (price['totalDebitAmount'], price['feeAmount'], price['netAmount']))
+        self.request(401, 'POST', '/internal/api/v1/fees/transfers/calculate', request,
                      {'Idempotency-Key': str(uuid.uuid4()), 'X-Service-Name': 'transfer-api'})
         history = self.request(200, 'GET', f'/api/v1/admin/fees/calculations?referenceId={transfer_id}&referenceType=TRANSFER',
                                headers=history_headers())
