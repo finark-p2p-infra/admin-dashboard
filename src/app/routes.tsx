@@ -1,10 +1,14 @@
-import { PercentRounded, PersonOutlineRounded, ReceiptLongRounded } from '@mui/icons-material';
+import { CalculateOutlined, PercentRounded, PersonOutlineRounded, ReceiptLongRounded } from '@mui/icons-material';
 import { Button, Stack, Typography } from '@mui/material';
 import { Link, Navigate, Route, Routes } from 'react-router-dom';
 import AdminLayout from '../layouts/AdminLayout';
-import { feeConfigPermission, feeCreatePermission, feeHistoryPermission, feePreviewPermission, feeRoundingPermission } from '../features/fees/api/feesApi';
+import {
+  feeConfigPermission, feeCreatePermission, feeHistoryPermission, feeParticipantPermission, feePreviewPermission,
+  feePricingPermission, feeRoundingPermission,
+} from '../features/fees/api/feesApi';
 import FeeCalculationHistoryPage from '../features/fees/pages/FeeCalculationHistoryPage';
 import FeeSettingsPage from '../features/fees/pages/FeeSettingsPage';
+import FeeSimulatorPage from '../features/fees/pages/FeeSimulatorPage';
 import { AccountMenu, MyAccount } from '../features/session/Account';
 import type { AdminSession } from '../features/session/sessionApi';
 
@@ -16,7 +20,7 @@ interface DashboardPage {
   anyOf?: string[];
 }
 
-/** Filter links and direct entry together. Fee settings can show either independently granted section. */
+/** Apply the same entitlement checks to links and direct entry, independently for each Fee page. */
 export function AppRoutes({ session, signOut, recheck }: {
   session: AdminSession; signOut: () => void; recheck: () => void;
 }) {
@@ -27,6 +31,10 @@ export function AppRoutes({ session, signOut, recheck }: {
     pages.push({
       path: '/fees/history', label: 'Fee history', icon: <ReceiptLongRounded />, anyOf: [feeHistoryPermission],
       element: <FeeCalculationHistoryPage permissions={session.permissions} recheck={recheck} />,
+    }, {
+      path: '/fees/simulator', label: 'Fee Simulator', icon: <CalculateOutlined />,
+      anyOf: [feePricingPermission, feeParticipantPermission],
+      element: <FeeSimulatorPage session={session} recheck={recheck} />,
     }, {
       path: '/fees/settings', label: 'Fee settings', icon: <PercentRounded />,
       anyOf: [feeConfigPermission, feeRoundingPermission, feePreviewPermission, feeCreatePermission],

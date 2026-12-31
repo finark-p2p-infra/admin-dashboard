@@ -1,6 +1,6 @@
-import { parseFinancialEvidence, parseLosslessJson } from '../../fees/api/feesApi';
+import { parseFinancialEvidence, parseLosslessJson, participantReceipt } from '../../fees/api/feesApi';
 import { apiRequest, DashboardApiError, isSafeReference } from '../../../shared/http/apiErrors';
-import { amountHint, decimalUnits, isCurrencyScale, matchAmountUnits, sameStoredAmount, validIncludedAmounts, type MinorUnits } from '../../../shared/utils/matchAmount';
+import { amountHint, decimalUnits, isCurrencyScale, matchAmountUnits, sameStoredAmount, type MinorUnits } from '../../../shared/utils/matchAmount';
 import { creatorExample, validateOfferAmounts, type OfferAmounts } from '../offerAmounts';
 
 export type OfferStatus = 'OPEN' | 'PARTIALLY_FILLED' | 'FULLY_FILLED' | 'EXPIRED' | 'CANCELLED';
@@ -328,13 +328,8 @@ export async function previewCreatorFee(userId: string, values: OfferAmounts, mi
     init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': userId },
       body: JSON.stringify({ role: 'CREATOR', sendCurrency: fromCurrency, receiveCurrency: toCurrency, ...sample }) },
   });
-  const price = body as Record<string, unknown> | null;
-  if (!price || typeof price.feeConfigId !== 'string' || !uuidPattern.test(price.feeConfigId)
-      || typeof price.feeConfigVersion !== 'string' || !/^[1-9]\d*$/.test(price.feeConfigVersion)
-      || price.feeCurrency !== toCurrency || price.deductionSource !== 'RECEIVE'
-      || !sameStoredAmount(sample.sendAmount, price.totalSendDebitAmount)
-      || typeof price.feeAmount !== 'string' || decimalUnits(price.feeAmount, minorUnits[toCurrency], 15) === null
-      || typeof price.netReceiveAmount !== 'string' || !validIncludedAmounts(sample.receiveAmount, price.feeAmount, price.netReceiveAmount)) {
+  const price = participantReceipt(body, sample.sendAmount, sample.receiveAmount, toCurrency, minorUnits[toCurrency]);
+  if (!price) {
     throw new Error('The creator fee could not be verified. Reference ' + correlationId);
   }
   return { ...sample, feeConfigId: price.feeConfigId, version: price.feeConfigVersion,

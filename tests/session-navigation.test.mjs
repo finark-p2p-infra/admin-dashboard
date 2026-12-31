@@ -10,6 +10,8 @@ import { createServer } from 'vite';
 async function routesFor(mode) {
   const server = await createServer({
     mode, configFile: false, server: { middlewareMode: true, watch: null, ws: false }, optimizeDeps: { noDiscovery: true },
+    define: { __FEE_CURRENCIES__: JSON.stringify(mode === 'fee-history-verification'
+      ? { currencies: ['CAD', 'NGN'], minorUnits: { CAD: 2, NGN: 2 } } : null) },
   });
   after(() => server.close());
   const { AppRoutes } = await server.ssrLoadModule('/src/app/routes.tsx');
@@ -32,7 +34,10 @@ function workspace(path, roles, permissions, { AppRoutes, ColorModeProvider } = 
   client.clear();
   assert.match(html, /aria-label="Account menu"/);
   assert.match(html, /href="\/account"/);
-  assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/(?:history|settings)")|offers|deposits|transfers|users-wallets|transactions)/);
+  assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/(?:history|settings|simulator)")|offers|deposits|transfers|users-wallets|transactions)/);
+  if (!permissions.some(p => ['fee.pricing.preview', 'fee.participant.preview'].includes(p))) {
+    assert.doesNotMatch(html, /href="\/fees\/simulator"/);
+  }
   if (!['fee.config.read', 'fee.rounding.read', 'fee.config.preview', 'fee.config.create']
     .some(permission => permissions.includes(permission))) {
     assert.doesNotMatch(html, /href="\/fees\/settings"/);
@@ -71,6 +76,29 @@ test('a role, a similar permission or an ordinary build cannot open or advertise
   ]) {
     assert.match(html, /Page unavailable/);
     assert.doesNotMatch(html, /href="\/fees\/history"|Find calculations|private-selector/);
+  }
+});
+
+test('Operations previews current prices independently of settings, history and proposed terms', () => {
+  for (const permissions of [['fee.pricing.preview'], ['fee.participant.preview'],
+    ['fee.pricing.preview', 'fee.participant.preview']]) {
+    const html = workspace('/fees/simulator', ['OPERATIONS_ADMIN'], permissions);
+    assert.match(html, /href="\/fees\/simulator"/);
+    assert.match(html, /Preview fee/);
+    assert.equal(html.includes('Gross receive amount'), !permissions.includes('fee.pricing.preview'));
+    assert.equal(html.includes('Gross amount'), permissions.includes('fee.pricing.preview'));
+    assert.match(workspace('/fees/settings', ['OPERATIONS_ADMIN'], permissions), /Page unavailable/);
+  }
+});
+
+test('only an exact simulator entitlement in the Fee build enables a link or direct visit', () => {
+  for (const html of [
+    workspace('/fees/simulator', ['SUPER_ADMIN'], []),
+    workspace('/fees/simulator', ['FINANCE_ADMIN'], ['fee.config.preview', 'fee.pricing.preview.all']),
+    workspace('/fees/simulator', [], ['fee.pricing.preview', 'fee.participant.preview'], ordinary),
+  ]) {
+    assert.match(html, /Page unavailable/);
+    assert.doesNotMatch(html, /href="\/fees\/simulator"|Preview fee/);
   }
 });
 

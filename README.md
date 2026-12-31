@@ -40,7 +40,7 @@ account until a successful recheck. Use **Try again** after recovery.
 Run `npm run typecheck` and `npm test` to verify the application. For the
 focused boundary tests use `node --test tests/session-api.test.mjs tests/dashboard-fetch-interceptor.test.mjs`.
 
-## Fee history and settings verification
+## Fee history, simulator and settings verification
 
 [Fee history](https://github.com/finark-p2p-infra/admin-dashboard/issues/34)
 and [Fee settings](https://github.com/finark-p2p-infra/fee-revenue-api/issues/28)
@@ -79,6 +79,27 @@ queries and credentials out of logs.
 - Change the search, withdraw the permission or sign out during a slow lookup.
   Previous results must stay hidden once the session changes. An unavailable
   service offers **Retry**.
+
+### Fee Simulator
+
+Enable the [administrator preview routes](../docs/authentication/fee-previews.md)
+on the HTTPS stack and sign in again. Open **Fee Simulator** at `/fees/simulator`.
+Visibility follows the current session. Operations needs no history or settings
+access. Previewing proposed rules remains a separate action in Fee settings.
+
+| Operation | Required permission | Gateway POST path |
+| --- | --- | --- |
+| Deposit, Send, Withdrawal | `fee.pricing.preview` | `/api/v1/fees/preview` |
+| Offer creator, Matcher | `fee.participant.preview` | `/api/v1/fees/settlements/participant-preview` |
+
+- Check the debit, fee, net amount, currency and active configuration ID and
+  version. Funding also shows a calculation ID and time. Participant previews
+  use distinct currencies and deduct the fee from the gross receipt.
+- Edit an amount while a request is pending or leave the session. A previous
+  estimate must never reappear. A missing rule must show as unavailable.
+- A lost response may still leave a funding calculation. There is no automatic
+  retry. Each new funding preview can create a new ID. Neither preview moves
+  funds or locks a price.
 
 ### Administrator changes
 

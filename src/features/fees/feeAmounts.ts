@@ -1,6 +1,11 @@
 import { decimalUnits, isCurrencyScale, matchAmountUnits, type MinorUnits } from '../../shared/utils/matchAmount';
 import type { FeeConfiguration, NewFeeConfiguration } from './api/feesApi';
 
+declare const __FEE_CURRENCIES__: { currencies: string[]; minorUnits: MinorUnits } | null;
+
+/** Authenticated Fee forms use the active currencies from Fee's pinned Commons build. */
+export const feeCurrencies = typeof __FEE_CURRENCIES__ === 'undefined' ? null : __FEE_CURRENCIES__;
+
 /** Only historical transaction rules can lack a specific receiving currency. */
 export function feeAmountCurrency(config: FeeConfiguration) {
   if (config.type !== 'Transaction') return config.currency;

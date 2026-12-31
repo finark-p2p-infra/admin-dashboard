@@ -1,6 +1,6 @@
 import type { AdminSession } from '../../session/sessionApi';
 import { apiRequest, DashboardApiError, uniqueFields } from '../../../shared/http/apiErrors';
-import { decimalUnits, sameStoredAmount, validIncludedAmounts } from '../../../shared/utils/matchAmount';
+import { decimalUnits, sameStoredAmount, validIncludedAmounts, type MinorUnits } from '../../../shared/utils/matchAmount';
 import { validFeeGross, validateFeeAmounts } from '../feeAmounts';
 
 export const configurableFeeTypes = ['Offer creator', 'Matcher', 'Transfer', 'Deposit', 'Withdrawal'] as const;
@@ -51,7 +51,7 @@ const sides: Record<FeeCurrencySide, string> = { 'Sending currency': 'SOURCE', '
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Both exchange roles are priced independently in the currency the participant receives. */
-export function isExchangeFee(type: FeeType): boolean {
+export function isExchangeFee(type: FeeType): type is 'Offer creator' | 'Matcher' {
   return type === 'Offer creator' || type === 'Matcher';
 }
 
@@ -231,19 +231,40 @@ export async function previewFunding(config: FeeConfiguration, amount: string): 
   return previewIncludedFee(config.type, config.currency, amount, config);
 }
 
+type FundingType = 'Deposit' | 'Transfer' | 'Withdrawal';
+type PreviewRule = { feeConfigId: string; feeConfigVersion: string };
+
+/** Require a real rule and positive version before showing or accepting a price. */
+function hasPreviewRule(value: unknown): value is PreviewRule {
+  const rule = value as Partial<PreviewRule> | null;
+  return typeof rule?.feeConfigId === 'string' && uuid.test(rule.feeConfigId)
+    && typeof rule.feeConfigVersion === 'string' && /^[1-9]\d*$/.test(rule.feeConfigVersion);
+}
+
+/** Build the Fee product pair for both the simulator and the existing deposit review. */
+function fundingBody(type: FundingType, currency: string, amount: string) {
+  return JSON.stringify({ context: type === 'Transfer' ? 'SEND' : type.toUpperCase(),
+    feeType: types[type], sourceCurrency: currency, amount });
+}
+
 /** Verify the exact included fee and current version for a customer review or a selected active rule. */
-export async function previewIncludedFee(type: 'Deposit' | 'Transfer' | 'Withdrawal', currency: string, amount: string,
+export async function previewIncludedFee(type: FundingType, currency: string, amount: string,
   selected?: FeeConfiguration): Promise<FundingPreview> {
-  const context = type === 'Transfer' ? 'SEND' : type.toUpperCase();
   const { body, correlationId } = await apiRequest('/api/v1/fees/preview', {
     service: 'Fee', parse: parseFinancialEvidence, expectedStatus: 200, error: FeeApiError, uncertain: '',
     init: { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ context, feeType: types[type], sourceCurrency: currency, amount }) },
+      body: fundingBody(type, currency, amount) },
   });
-  const preview = body as (FundingPreview & { feeCurrency: string; feeType: string; deductionSide: string;
-    feeConfigId: string; feeConfigVersion: string }) | null;
+  return fundingReceipt(body, type, currency, amount, correlationId, selected);
+}
+
+/** Check the funding split against the original gross amount and optional selected configuration. */
+function fundingReceipt(body: unknown, type: FundingType, currency: string, amount: string, correlationId: string,
+  selected?: FeeConfiguration) {
+  const preview = body as FundingPreview & PreviewRule & { feeCurrency: string; feeType: string; deductionSide: string;
+    feeCalculationId: string; calculatedAt: string };
   if (!preview || (selected ? preview.feeConfigId !== selected.id || preview.feeConfigVersion !== String(selected.version)
-      : !uuid.test(preview.feeConfigId) || !/^[1-9]\d*$/.test(preview.feeConfigVersion))
+      : !hasPreviewRule(preview))
       || preview.feeType !== types[type] || preview.feeCurrency !== currency || preview.deductionSide !== 'SOURCE'
       || !sameStoredAmount(amount, preview.grossAmount) || !sameStoredAmount(amount, preview.totalDebitAmount)
       || !validIncludedAmounts(preview.grossAmount, preview.feeAmount, preview.netAmount)) {
@@ -253,6 +274,19 @@ export async function previewIncludedFee(type: 'Deposit' | 'Transfer' | 'Withdra
   return preview;
 }
 
+/** Check that the send debit is unchanged and the fee is included in the gross receipt. */
+export function participantReceipt(body: unknown, send: string, receive: string, currency: string, scale: number) {
+  const price = body as PreviewRule & { feeCurrency: string; deductionSource: string;
+    totalSendDebitAmount: string; feeAmount: string; netReceiveAmount: string };
+  if (!hasPreviewRule(price) || price.feeCurrency !== currency || price.deductionSource !== 'RECEIVE'
+      || !sameStoredAmount(send, price.totalSendDebitAmount)
+      || decimalUnits(price.feeAmount, scale, 15) === null || decimalUnits(price.netReceiveAmount, scale, 15) === null
+      || !validIncludedAmounts(receive, price.feeAmount, price.netReceiveAmount)) return;
+  return price;
+}
+
+export const feePricingPermission = 'fee.pricing.preview';
+export const feeParticipantPermission = 'fee.participant.preview';
 export const feePreviewPermission = 'fee.config.preview';
 export const feeCreatePermission = 'fee.config.create';
 export const feeActivatePermission = 'fee.config.activate';
@@ -280,6 +314,67 @@ function command(method: 'POST' | 'PATCH', permission: string, session: AdminSes
     headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': session.csrf,
       ...(key ? { 'Idempotency-Key': key } : {}) },
   };
+}
+
+export interface FeeScenario {
+  type: ConfigurableFeeType;
+  currency: string;
+  amount: string;
+  receiveCurrency: string;
+  receiveAmount: string;
+}
+
+/** Validate only the applicable fields. Funding never carries exchange amounts or participant identities. */
+export function validScenario(input: FeeScenario, units: MinorUnits): boolean {
+  return configurableFeeTypes.includes(input.type) && validFeeGross(input.amount, units[input.currency])
+    && (!isExchangeFee(input.type) || (input.currency !== input.receiveCurrency
+      && validFeeGross(input.receiveAmount, units[input.receiveCurrency])));
+}
+
+/**
+ * Request a single indicative price using only the signed-in administrator's current session.
+ * @param input gross amounts as exact decimal strings in the selected active currencies
+ * @param units active currency scales from the pinned Fee catalogue
+ * @param signal retire the request on edits or when leaving this session
+ * @returns verified amounts and rule evidence, including a calculation ID only for funding
+ * @throws FeeApiError on missing authority, invalid terms, refusal or an unverifiable receipt
+ */
+export async function simulateFee(input: FeeScenario, units: MinorUnits, session: AdminSession, signal: AbortSignal) {
+  const { type, currency, amount, receiveCurrency, receiveAmount } = input;
+  const participant = isExchangeFee(type);
+  const permission = participant ? feeParticipantPermission : feePricingPermission;
+  if (!session?.csrf) throw new FeeApiError('Sign in to preview fees.', 401);
+  if (!validScenario(input, units)) throw new FeeApiError('Check the amounts and currencies.', 400);
+  const payload = participant
+    ? JSON.stringify({ role: type === 'Offer creator' ? 'CREATOR' : 'MATCHER', sendCurrency: currency,
+        sendAmount: amount, receiveCurrency, receiveAmount })
+    : fundingBody(type, currency, amount);
+  const init = command('POST', permission, session, payload);
+  const active = AbortSignal.any([signal, init.signal!]);
+  active.throwIfAborted();
+  const path = participant ? '/api/v1/fees/settlements/participant-preview' : '/api/v1/fees/preview';
+  const { body, correlationId } = await apiRequest(path, {
+    service: 'Fee', error: FeeApiError, parse: parseFinancialEvidence, expectedStatus: 200,
+    init: { ...init, signal: active },
+  });
+  active.throwIfAborted();
+  if (participant) {
+    const price = participantReceipt(body, amount, receiveAmount, receiveCurrency, units[receiveCurrency]);
+    if (price && !Object.hasOwn(price, 'feeCalculationId') && !Object.hasOwn(price, 'status')) {
+      return { feeConfigId: price.feeConfigId, version: price.feeConfigVersion, debit: price.totalSendDebitAmount,
+        gross: receiveAmount, fee: price.feeAmount, net: price.netReceiveAmount };
+    }
+  } else {
+    const price = fundingReceipt(body, type, currency, amount, correlationId);
+    if (typeof price.feeCalculationId === 'string' && uuid.test(price.feeCalculationId) && isInstant(price.calculatedAt)
+        && !Object.hasOwn(price, 'status') && decimalUnits(price.feeAmount, units[currency], 13) !== null
+        && decimalUnits(price.netAmount, units[currency], 13) !== null) {
+      return { feeConfigId: price.feeConfigId, version: price.feeConfigVersion, debit: price.totalDebitAmount,
+        gross: price.grossAmount, fee: price.feeAmount, net: price.netAmount,
+        calculationId: price.feeCalculationId, calculatedAt: price.calculatedAt };
+    }
+  }
+  throw new FeeApiError('Could not verify the price.', undefined, undefined, undefined, correlationId, true);
 }
 
 /** Share the exact proposed terms between preview and creation. Collection follows the fee type. */
