@@ -37,13 +37,16 @@ function validCurrency(row: CurrencyRevenue, filters: RevenueFilters): boolean {
     row.categories.reduce((sum, item) => sum + decimalUnits(item[key], 4, 40)!, 0n) === decimalUnits(row[key], 4, 40));
 }
 
-/** Read one complete Wallet snapshot. Reject partial or misdirected evidence before displaying any totals. */
-export async function getRevenue(filters: RevenueFilters): Promise<CurrencyRevenue[]> {
+/**
+ * Return a complete Wallet snapshot for the selected filters or reject invalid evidence.
+ * The optional signal cancels a superseded report when the session or filters change.
+ */
+export async function getRevenue(filters: RevenueFilters, signal?: AbortSignal): Promise<CurrencyRevenue[]> {
   const params = new URLSearchParams();
   if (filters.currency) params.set('currency', filters.currency);
   if (filters.category) params.set('category', filters.category);
   const { body, correlationId } = await apiRequest('/api/v1/admin/wallets/revenue' + (params.size ? '?' + params : ''), {
-    service: 'Wallet', expectedStatus: 200, parse: parseFinancialEvidence, init: { cache: 'no-store' },
+    service: 'Wallet', expectedStatus: 200, parse: parseFinancialEvidence, init: { cache: 'no-store', credentials: 'same-origin', redirect: 'error', signal },
   });
   const rows = (body as { currencies?: CurrencyRevenue[] } | null)?.currencies;
   if (!Array.isArray(rows) || !rows.length || !rows.every(row => validCurrency(row, filters))

@@ -1,4 +1,4 @@
-import { CalculateOutlined, PercentRounded, PersonOutlineRounded, ReceiptLongRounded } from '@mui/icons-material';
+import { AccountBalanceOutlined, CalculateOutlined, PercentRounded, PersonOutlineRounded, ReceiptLongRounded } from '@mui/icons-material';
 import { Button, Stack, Typography } from '@mui/material';
 import { Link, Navigate, Route, Routes } from 'react-router-dom';
 import AdminLayout from '../layouts/AdminLayout';
@@ -7,6 +7,7 @@ import {
   feePricingPermission, feeRoundingPermission,
 } from '../features/fees/api/feesApi';
 import FeeCalculationHistoryPage from '../features/fees/pages/FeeCalculationHistoryPage';
+import FeeRevenuePage from '../features/fees/pages/FeeRevenuePage';
 import FeeSettingsPage from '../features/fees/pages/FeeSettingsPage';
 import FeeSimulatorPage from '../features/fees/pages/FeeSimulatorPage';
 import { AccountMenu, MyAccount } from '../features/session/Account';
@@ -20,7 +21,7 @@ interface DashboardPage {
   anyOf?: string[];
 }
 
-/** Apply the same entitlement checks to links and direct entry, independently for each Fee page. */
+/** Apply the same entitlement checks to links and direct entry, for every Fee and Wallet page. */
 export function AppRoutes({ session, signOut, recheck }: {
   session: AdminSession; signOut: () => void; recheck: () => void;
 }) {
@@ -35,6 +36,9 @@ export function AppRoutes({ session, signOut, recheck }: {
       path: '/fees/simulator', label: 'Fee Simulator', icon: <CalculateOutlined />,
       anyOf: [feePricingPermission, feeParticipantPermission],
       element: <FeeSimulatorPage session={session} recheck={recheck} />,
+    }, {
+      path: '/fees/revenue', label: 'Revenue', icon: <AccountBalanceOutlined />, anyOf: ['wallet.revenue.read'],
+      element: <FeeRevenuePage recheck={recheck} />,
     }, {
       path: '/fees/settings', label: 'Fee settings', icon: <PercentRounded />,
       anyOf: [feeConfigPermission, feeRoundingPermission, feePreviewPermission, feeCreatePermission],

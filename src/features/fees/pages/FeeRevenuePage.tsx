@@ -1,9 +1,10 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Alert, Box, Button, Card, MenuItem, Stack, Table, TableBody, TableCell, TableContainer,
   TableFooter, TableHead, TableRow, TextField, Typography,
 } from '@mui/material';
+import { DashboardApiError } from '../../../shared/http/apiErrors';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { categories, getRevenue, type Category, type RevenueFilters } from '../api/revenueApi';
 
@@ -15,14 +16,19 @@ function formatRevenue(amount: string) {
   return groupDigits.format(BigInt(whole)) + (fraction ? '.' + fraction : '');
 }
 
-/** Show each currency independently. A category filter scopes both the rows and Wallet's subtotal. */
-export default function FeeRevenuePage() {
+/** Display one verified report. Recheck the browser session after a denial in the authenticated workspace. */
+export default function FeeRevenuePage({ recheck }: { recheck?: () => void }) {
   const [currency, setCurrency] = useState('');
   const [category, setCategory] = useState<Category | ''>('');
   const [filters, setFilters] = useState<RevenueFilters>({});
   const report = useQuery({
-    queryKey: ['wallet-revenue', filters], queryFn: () => getRevenue(filters), retry: false, gcTime: 0,
+    queryKey: ['wallet-revenue', filters], queryFn: ({ signal }) => getRevenue(filters, signal),
+    retry: false, gcTime: 0, networkMode: 'always',
   });
+  const failure = report.error instanceof DashboardApiError ? report.error : null;
+  useEffect(() => {
+    if (failure?.status === 401 || failure?.status === 403 || failure?.code === 'SESSION_UNAVAILABLE') recheck?.();
+  }, [failure, recheck]);
   const invalid = currency !== '' && !/^[A-Z]{3}$/.test(currency);
 
   /** Refresh even when an operator reapplies the same filter after a refund. */
@@ -54,7 +60,12 @@ export default function FeeRevenuePage() {
       </Stack>
     </Card>
     {report.isFetching ? <LoadingStatus label="Loading revenue…" /> : report.isError ?
-      <Alert severity="error">Revenue unavailable. {report.error.message}</Alert> :
+      <Alert severity="error">
+        {failure?.status === 401 || failure?.status === 403
+          ? 'Revenue access could not be verified.'
+          : 'Revenue unavailable. Refresh to try again.'}
+        {failure?.correlationId && ' Reference ' + failure.correlationId}
+      </Alert> :
       report.data?.map(row => <Card key={row.currency} component="section" variant="outlined">
         <Stack direction="row" alignItems="baseline" justifyContent="space-between" flexWrap="wrap" gap={1} sx={{ p: 2.5 }}>
           <Typography component="h2" variant="h6">{row.currency} · {filters.category ? categories[filters.category] : 'All fees'}</Typography>

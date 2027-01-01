@@ -98,3 +98,16 @@ test('preview selects the exact effective version and refuses legacy additive or
     }
   }
 });
+
+test('an obsolete report is cancelled without following redirection or returning prior data', async () => {
+  const controller = new AbortController();
+  globalThis.fetch = async (_, init) => {
+    assert.equal(init.signal, controller.signal);
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.credentials, 'same-origin');
+    controller.abort();
+    init.signal.throwIfAborted();
+  };
+  await assert.rejects(getRevenue({ currency: 'CAD' }, controller.signal));
+  assert.ok(controller.signal.aborted);
+});

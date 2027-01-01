@@ -34,7 +34,7 @@ function workspace(path, roles, permissions, { AppRoutes, ColorModeProvider } = 
   client.clear();
   assert.match(html, /aria-label="Account menu"/);
   assert.match(html, /href="\/account"/);
-  assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/(?:history|settings|simulator)")|offers|deposits|transfers|users-wallets|transactions)/);
+  assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/(?:history|settings|simulator|revenue)")|offers|deposits|transfers|users-wallets|transactions)/);
   if (!permissions.some(p => ['fee.pricing.preview', 'fee.participant.preview'].includes(p))) {
     assert.doesNotMatch(html, /href="\/fees\/simulator"/);
   }
@@ -42,6 +42,7 @@ function workspace(path, roles, permissions, { AppRoutes, ColorModeProvider } = 
     .some(permission => permissions.includes(permission))) {
     assert.doesNotMatch(html, /href="\/fees\/settings"/);
   }
+  if (!permissions.includes('wallet.revenue.read')) assert.doesNotMatch(html, /href="\/fees\/revenue"/);
   if (!permissions.includes('fee.history.read')) assert.doesNotMatch(html, /href="\/fees\/history"/);
   return html;
 }
@@ -177,4 +178,15 @@ test('conditional updates require the matching read and change grants together',
   assert.match(workspace('/fees/settings', [], ['fee.rounding.read', 'fee.rounding.update']), /Rounding charge/);
   assert.doesNotMatch(workspace('/fees/settings', [], ['fee.rounding.read', 'fee.config.activate']), /Change rounding/);
   assert.match(workspace('/fees/settings', [], ['fee.config.activate']), /Page unavailable/);
+});
+
+test('Wallet Revenue navigation and direct entry require the exact grant in the verified workspace', () => {
+  const page = workspace('/fees/revenue', ['FINANCE_ADMIN'], ['wallet.revenue.read']);
+  assert.match(page, /href="\/fees\/revenue"/);
+  assert.match(page, /Fee revenue/);
+  assert.doesNotMatch(page, /href="\/fees\/history"/);
+  for (const grants of [[], ['fee.history.read'], ['wallet.revenue.read.all']]) {
+    assert.match(workspace('/fees/revenue', ['SUPER_ADMIN'], grants), /Page unavailable/);
+  }
+  assert.match(workspace('/fees/revenue', ['SUPER_ADMIN'], ['wallet.revenue.read'], ordinary), /Page unavailable/);
 });
