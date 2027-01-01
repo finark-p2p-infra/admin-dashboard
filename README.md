@@ -40,6 +40,25 @@ account until a successful recheck. Use **Try again** after recovery.
 Run `npm run typecheck` and `npm test` to verify the application. For the
 focused boundary tests use `node --test tests/session-api.test.mjs tests/dashboard-fetch-interceptor.test.mjs`.
 
+## Read-only Deposit review
+
+Once the [Deposit overlay](https://github.com/finark-p2p-infra/API/blob/main/docs/authentication/deposit-access.md#private-https-routing)
+is approved and active, sign in to the `fee-history-verification` build. The ordinary build keeps
+Deposit pages closed. The signed-in workspace uses the bundled Commons currency catalogue.
+
+| Current permission | Available reads |
+| --- | --- |
+| `deposit.records.read` | Open **Deposits** at `/deposits`, filter by status, page through 20 records at a time and look up a deposit by ID. |
+| Both `deposit.records.read` and `deposit.payment-history.read` | Open **View payment history** on a provider deposit to read stored events in receipt order. |
+
+The history grant alone gives no page access. **Refresh status** reloads the saved deposit.
+It never asks a provider for a new status or checks a Wallet receipt. Creation, decisions,
+recovery and saved command retries stay outside this workspace. Use synthetic records for tests.
+
+Run `node --test tests/deposits-api.test.mjs tests/session-navigation.test.mjs` for request,
+permission and rendering checks. Verify that switching records, losing permission or signing out
+during a slow lookup discards the previous response.
+
 ## Read-only Exchange access
 
 The `fee-history-verification` build also supports the ten
@@ -277,6 +296,9 @@ Fee rejects the same calculation on CAD 10 because the net must be positive.
 Zero pricing cannot have a positive minimum.
 
 ### Deposits and transfers
+
+The following instructions cover the isolated development rehearsal only. Its placeholder
+headers cannot authorize operations on the protected Deposit API.
 
 The local stack supplies Deposit at `http://127.0.0.1:8082` and Transfer at
 `http://127.0.0.1:8087`. Use `DEPOSIT_API_URL` and `TRANSFER_API_URL` only for

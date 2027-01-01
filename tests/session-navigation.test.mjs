@@ -38,7 +38,8 @@ function workspace(path, roles, permissions, { AppRoutes, ColorModeProvider } = 
   client.clear();
   assert.match(html, /aria-label="Account menu"/);
   assert.match(html, /href="\/account"/);
-  assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/(?:history|settings|simulator|revenue)")|offers\/|deposits|transfers|users-wallets)/);
+  assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/(?:history|settings|simulator|revenue)")|offers\/|deposits\/|transfers|users-wallets)/);
+  assert.equal(html.includes('href="/deposits"'), permissions.includes('deposit.records.read') && AppRoutes === verification.AppRoutes);
   for (const [path, grant] of Object.entries(exchangeLinks)) {
     if (!permissions.includes(grant) || AppRoutes === ordinary.AppRoutes) assert.ok(!html.includes('href="' + path + '"'));
   }
@@ -196,6 +197,55 @@ test('Wallet Revenue navigation and direct entry require the exact grant in the 
     assert.match(workspace('/fees/revenue', ['SUPER_ADMIN'], grants), /Page unavailable/);
   }
   assert.match(workspace('/fees/revenue', ['SUPER_ADMIN'], ['wallet.revenue.read'], ordinary), /Page unavailable/);
+});
+
+test('Deposit navigation and direct entry require the exact records grant in the verified build', () => {
+  const path = '/deposits?depositId=00000000-0000-4000-8000-000000000090';
+  const grants = ['deposit.records.read', 'deposit.payment-history.read'];
+  for (const permissions of [[], [grants[1]], ['deposit.records.read.all'], ['deposit.read']]) {
+    assert.match(workspace(path, ['SUPER_ADMIN'], permissions), /Page unavailable/);
+  }
+  assert.match(workspace(path, ['OPERATIONS_ADMIN'], grants, ordinary), /Page unavailable/);
+  assert.match(workspace('/deposits/new', ['SUPER_ADMIN'], grants), /Page unavailable/);
+  assert.match(workspace('/account', ['FINANCE_ADMIN'], grants), /href="\/deposits"/);
+  assert.match(workspace(path, [], [grants[0]]), /Review queue/);
+});
+
+test('Deposit review never restores a command or offers writes and gates only provider history separately', () => {
+  const id = 'abcdef01-0000-4000-8000-000000000010';
+  const base = { depositId: id, userId: id, depositReference: 'MANUAL-1', proofFileUrl: 'https://proof.invalid/1',
+    externalBankReference: 'BANK-1', amount: '12345678901234.1234', currency: 'CAD', createdAt: '2026-12-14T00:00:00Z',
+    status: 'PENDING', paymentSource: 'MANUAL', recovery: { action: 'RECOVER', reference: id, version: '1' } };
+  const payment = { paymentId: id, status: 'PENDING', provider: 'SIMULATED', canCheckStatus: true,
+    createdAt: base.createdAt, updatedAt: base.createdAt };
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  let accesses = 0;
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { accesses++; return undefined; } });
+  try {
+    for (const provider of [false, true]) {
+      for (const history of [false, true]) {
+        const client = new QueryClient();
+        const row = provider ? { ...base, paymentSource: 'PROVIDER', payment, depositReference: 'PROVIDER-1' } : base;
+        client.setQueryData(['admin-deposits', 'PENDING', 0], { content: [row], page: 0, size: 20, totalElements: 1 });
+        client.setQueryData(['admin-deposit', id], row);
+        const grants = ['deposit.records.read', history ? 'deposit.payment-history.read' : 'deposit.payment-history.read.more'];
+        const page = workspace('/deposits?depositId=' + id, ['SUPER_ADMIN'], grants, verification, client);
+        assert.equal(page.includes('View payment history'), provider && history);
+        assert.match(page, /12,345,678,901,234\.1234/);
+        assert.match(page, /Fee breakdown unavailable/);
+        assert.match(page, /Recovery reference/);
+        if (!provider) {
+          assert.match(page, /BANK-1/);
+          assert.match(page, /proof\.invalid/);
+        }
+        assert.doesNotMatch(page, /Approve deposit|Reject deposit|Check payment status|Check credit status|Recover deposit|Resume recovery|Retry same request|View user|Create Deposit/);
+      }
+    }
+    assert.equal(accesses, 0);
+  } finally {
+    if (saved) Object.defineProperty(globalThis, 'localStorage', saved);
+    else delete globalThis.localStorage;
+  }
 });
 
 test('Exchange links and direct pages follow each signed permission, including combined grants', () => {

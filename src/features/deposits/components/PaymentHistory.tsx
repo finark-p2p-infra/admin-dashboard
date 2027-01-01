@@ -1,28 +1,32 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useAdminRead } from '../../../shared/http/AdminReadAccess';
 import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Stack, Typography } from '@mui/material';
 import HistoryRounded from '@mui/icons-material/HistoryRounded';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import { getPaymentHistory } from '../api/depositsApi';
+import { depositGrants, getPaymentHistory } from '../api/depositsApi';
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
 
-/** Read recorded delivery events only on demand. Distinct deliveries can share a provider event ID. */
-export default function PaymentHistory({ depositId, paymentId, reference }: {
-  depositId: string; paymentId: string; reference: string;
-}) {
-  const [open, setOpen] = useState(false);
-  const history = useQuery({
-    queryKey: ['deposit-payment-history', depositId, paymentId],
-    queryFn: () => getPaymentHistory(depositId, paymentId),
-    enabled: open, retry: false, refetchOnWindowFocus: false,
-  });
+type Selection = { depositId: string; paymentId: string; reference: string };
 
+/** Mount the history query only while the administrator is viewing this provider payment. */
+export default function PaymentHistory(selection: Selection) {
+  const [open, setOpen] = useState(false);
   return <>
     <Button variant="outlined" startIcon={<HistoryRounded />} onClick={() => setOpen(true)} aria-haspopup="dialog">
       View payment history
     </Button>
-    <Dialog open={open} onClose={() => setOpen(false)} fullWidth maxWidth="sm" aria-labelledby="payment-history-title">
+    {open && <HistoryDialog {...selection} close={() => setOpen(false)} />}
+  </>;
+}
+
+/** Unmount on close to abort late replies. Keep distinct deliveries in server receipt order. */
+function HistoryDialog({ depositId, paymentId, reference, close }: Selection & { close: () => void }) {
+  const history = useAdminRead(depositGrants.history, ['deposit-payment-history', depositId, paymentId],
+    signal => getPaymentHistory(depositId, paymentId, signal));
+
+  return (
+    <Dialog open onClose={close} fullWidth maxWidth="sm" aria-labelledby="payment-history-title">
       <DialogTitle id="payment-history-title">Payment history</DialogTitle>
       <DialogContent dividers sx={{ overflowWrap: 'anywhere' }}>
         <Typography variant="subtitle2">Deposit {reference} · Simulated</Typography>
@@ -51,8 +55,8 @@ export default function PaymentHistory({ depositId, paymentId, reference }: {
       </DialogContent>
       <DialogActions>
         <Button disabled={history.isFetching} onClick={() => void history.refetch()}>Refresh history</Button>
-        <Button onClick={() => setOpen(false)}>Close</Button>
+        <Button onClick={close}>Close</Button>
       </DialogActions>
     </Dialog>
-  </>;
+  );
 }

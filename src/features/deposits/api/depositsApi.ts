@@ -1,6 +1,10 @@
-import { apiRequest, DashboardApiError, isSafeReference } from '../../../shared/http/apiErrors';
+import { adminGet, apiRequest, DashboardApiError, isSafeReference } from '../../../shared/http/apiErrors';
 import { parseFinancialEvidence, parseLosslessJson } from '../../fees/api/feesApi';
 import { sameStoredAmount, validIncludedAmounts } from '../../../shared/utils/matchAmount';
+
+export const depositGrants = { records: 'deposit.records.read', history: 'deposit.payment-history.read' } as const;
+export const depositStatuses = ['PENDING', 'VERIFIED', 'CREDIT_PENDING', 'FAILED_REQUIRES_REVIEW',
+  'FAILED', 'REJECTED', 'COMPLETED', 'INITIATED'];
 
 interface RecoveryView {
   action: 'RECOVER' | 'RESUME' | 'WAIT' | 'NONE';
@@ -45,9 +49,9 @@ const decimal = /^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 function object(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value); }
 export const providerUnavailable = 'Provider funding is unavailable. No deposit was created.';
 
-/** Share error classification between new deposits and review decisions. The pages supply retry guidance. */
-export async function depositRequest(path: string, init?: RequestInit) {
-  return apiRequest(path, { service: 'Deposit', init, parse: init ? parseLosslessJson : parseFinancialEvidence, error: DepositApiError, uncertain: '',
+/** Preserve the existing error and replay semantics for development rehearsal commands only. */
+export async function depositRequest(path: string, init: RequestInit) {
+  return apiRequest(path, { service: 'Deposit', init, parse: parseLosslessJson, error: DepositApiError, uncertain: '',
     expectedStatus: path === '/api/v1/deposits' ? 201 : 200,
     confirmsRefusal: (body, status) => status === 409 && !('detail' in body || 'errorCode' in body || 'code' in body)
       && ((path.endsWith('/approve') && body.message === 'Confirmed amount does not match deposit amount')
@@ -117,22 +121,38 @@ function validDeposit(value: unknown): value is Deposit {
       && sameStoredAmount(value.amount, value.pricing.grossAmount)
       && validIncludedAmounts(value.pricing.grossAmount, value.pricing.feeAmount, value.pricing.netAmount)
       && value.pricing.posted === (value.status === 'COMPLETED')))
-    && typeof value.status === 'string' && timestamp(value.createdAt);
+    && typeof value.status === 'string' && depositStatuses.includes(value.status) && timestamp(value.createdAt);
 }
-/** List a single deposit status with bounded server pagination. */
-export async function listDeposits(status: string, page: number): Promise<DepositPage> {
-  if (!Number.isSafeInteger(page) || page < 0) throw new Error('Invalid page.');
+
+/** Read stored Deposit evidence losslessly and cancel when the page, grant or selection changes. */
+function depositRead(path: string, signal?: AbortSignal) {
+  return adminGet(path, { service: 'Deposit', error: DepositApiError, parse: parseFinancialEvidence }, signal);
+}
+
+/** Load one status page. Reject mismatched filters, duplicate records and inconsistent page metadata. */
+export async function listDeposits(status: string, page: number, signal?: AbortSignal): Promise<DepositPage> {
+  if (!depositStatuses.includes(status)) throw new Error('Invalid deposit status.');
+  if (!Number.isSafeInteger(page) || page < 0 || page > 2147483647) throw new Error('Invalid page.');
   const params = new URLSearchParams({ status, page: String(page), size: '20' });
-  const { body: value, correlationId } = await depositRequest(`/api/v1/admin/deposits?${params}`);
-  if (!object(value) || !Array.isArray(value.content) || !value.content.every(validDeposit)) throw new Error('Deposit service returned an invalid list. Reference ' + correlationId);
-  const numbers = ['page', 'size', 'totalElements'].map(k => Number(value[k]));
-  if (!numbers.every(n => Number.isSafeInteger(n) && n >= 0) || numbers[1] < 1) throw new Error('Deposit service returned invalid pagination.');
-  return { content: value.content as Deposit[], page: numbers[0], size: numbers[1], totalElements: numbers[2] };
+  const { body: value, correlationId } = await depositRead(`/api/v1/admin/deposits?${params}`, signal);
+  if (!object(value) || !Array.isArray(value.content) || !value.content.every(validDeposit)
+      || value.content.some(row => row.status !== status)
+      || new Set(value.content.map(row => row.depositId)).size !== value.content.length) {
+    throw new Error('Deposit service returned an invalid list. Reference ' + correlationId);
+  }
+  // The lossless parser preserves JSON number tokens as strings, including page counters.
+  const totalElements = Number(value.totalElements);
+  if (value.page !== String(page) || value.size !== '20' || typeof value.totalElements !== 'string'
+      || !/^(0|[1-9]\d*)$/.test(value.totalElements) || !Number.isSafeInteger(totalElements)
+      || value.content.length !== Math.max(0, Math.min(20, totalElements - page * 20))) {
+    throw new Error('Deposit service returned invalid pagination. Reference ' + correlationId);
+  }
+  return { content: value.content, page, size: 20, totalElements };
 }
-/** Retrieve the current state even when a deposit leaves its previous queue. */
-export async function getDeposit(id: string): Promise<Deposit> {
-  if (!uuid.test(id)) throw new Error('Enter a valid deposit ID.');
-  const { body: value, correlationId } = await depositRequest(`/api/v1/admin/deposits/${id}`);
+/** Retrieve the selected deposit even after it leaves the queue. Abort when the selection changes. */
+export async function getDeposit(id: string, signal?: AbortSignal): Promise<Deposit> {
+  if (!uuid.test(id) || id !== id.toLowerCase()) throw new Error('Enter a valid deposit ID.');
+  const { body: value, correlationId } = await depositRead(`/api/v1/admin/deposits/${id}`, signal);
   if (!validDeposit(value) || value.depositId !== id) throw new Error('Deposit service returned invalid deposit details. Reference ' + correlationId);
   return value;
 }
@@ -166,10 +186,12 @@ function validEvent(value: unknown, paymentId: string): value is PaymentEvent {
     && displayText(value.decision) && isSafeReference(value.correlationId);
 }
 
-/** Read the chronological admin timeline without contacting the provider or initiating Wallet credit. */
-export async function getPaymentHistory(depositId: string, paymentId: string): Promise<PaymentEvent[]> {
-  if (!uuid.test(depositId) || !uuid.test(paymentId)) throw new Error('Select a valid provider payment.');
-  const { body, correlationId } = await depositRequest(`/api/v1/admin/deposits/${depositId}/payment/history`);
+/** Read only the selected payment's recorded deliveries in receipt order. Cancel when its dialog closes. */
+export async function getPaymentHistory(depositId: string, paymentId: string, signal?: AbortSignal): Promise<PaymentEvent[]> {
+  if (!uuid.test(depositId) || depositId !== depositId.toLowerCase() || !uuid.test(paymentId)) {
+    throw new Error('Select a valid provider payment.');
+  }
+  const { body, correlationId } = await depositRead(`/api/v1/admin/deposits/${depositId}/payment/history`, signal);
   if (!Array.isArray(body) || !body.every(event => validEvent(event, paymentId))
       || new Set(body.map(event => event.eventId)).size !== body.length) {
     throw new Error('Unable to read payment history. Reference ' + correlationId);

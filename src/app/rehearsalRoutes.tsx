@@ -12,10 +12,18 @@ import CreateOfferPage from '../features/offers/pages/CreateOfferPage';
 import DiscoverOffersPage from '../features/offers/pages/DiscoverOffersPage';
 import TransactionsPage from '../features/transactions/pages/TransactionsPage';
 import NeedsReviewPage from '../features/exchanges/pages/NeedsReviewPage';
+import { useQuery } from '@tanstack/react-query';
+import { currencyMetadataQuery } from '../features/users-wallets/api/usersApi';
 import DepositsPage from '../features/deposits/pages/DepositsPage';
 import CreateDepositPage from '../features/deposits/pages/CreateDepositPage';
 import TransfersPage from '../features/transfers/pages/TransfersPage';
 import PlaceholderPage from '../shared/components/PlaceholderPage';
+
+/** The private Wallet currency lookup belongs only to the standalone development rehearsal. */
+function RehearsalDeposits() {
+  const units = useQuery(currencyMetadataQuery).data?.minorUnits;
+  return <DepositsPage units={units} />;
+}
 
 /** Keep the existing business rehearsals confined to the loopback Vite development servers. */
 export default function RehearsalRoutes() {
@@ -24,7 +32,7 @@ export default function RehearsalRoutes() {
       <Route element={<AdminLayout rehearsal />}>
         <Route index element={<Navigate replace to="/users-wallets" />} />
         <Route path="overview" element={<OverviewPage />} />
-        <Route path="deposits" element={<DepositsPage />} />
+        <Route path="deposits" element={<RehearsalDeposits />} />
         <Route path="deposits/new" element={<CreateDepositPage />} />
         <Route path="transfers" element={<TransfersPage />} />
         <Route path="transactions" element={<TransactionsPage />} />

@@ -134,6 +134,61 @@ test('only a saved deposit can replay historical precision and it needs a matchi
   assertSameCommand(...calls);
 });
 
+test('all three reads use only the same-origin session, preserve filters and discard late responses', async () => {
+  const list = '/api/v1/admin/deposits';
+  const empty = { content: [], page: 2, size: 20, totalElements: 40 };
+  for (const [url, body, read] of [
+    [list + '?status=CREDIT_PENDING&page=2&size=20', empty, signal => api.listDeposits('CREDIT_PENDING', 2, signal)],
+    [list + '/' + id, providerDeposit, signal => api.getDeposit(id, signal)],
+    [list + '/' + id + '/payment/history', [], signal => api.getPaymentHistory(id, paymentId, signal)],
+  ]) {
+    const controller = new AbortController();
+    let count = 0;
+    globalThis.fetch = async (path, init) => {
+      assert.equal(path, url);
+      assert.equal(init.method, 'GET');
+      assert.equal(init.mode, 'same-origin');
+      assert.equal(init.credentials, 'same-origin');
+      assert.equal(init.redirect, 'error');
+      assert.equal(init.cache, 'no-store');
+      assert.equal(init.referrerPolicy, 'no-referrer');
+      assert.equal(init.body, undefined);
+      assert.deepEqual([...new Headers(init.headers).keys()], ['accept', 'x-correlation-id']);
+      if (++count === 2) controller.abort();
+      assert.equal(init.signal.aborted, count === 2);
+      return Response.json(body);
+    };
+    assert.deepEqual(await read(controller.signal), body);
+    await assert.rejects(read(controller.signal), { name: 'AbortError' });
+    await assert.rejects(read(controller.signal), { name: 'AbortError' });
+    assert.equal(count, 2);
+  }
+});
+
+test('reject malformed paths and unrelated queue records, without treating an outage as empty data', async () => {
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; throw new Error('Unexpected request'); };
+  for (const invalid of ['1-2-3-4-5', 'ABCDEF01-0000-4000-8000-000000000001', id + '/approve', id + '?extra']) {
+    await assert.rejects(api.getDeposit(invalid));
+    await assert.rejects(api.getPaymentHistory(invalid, paymentId));
+  }
+  await assert.rejects(api.listDeposits('ANY', 0));
+  await assert.rejects(api.listDeposits('PENDING', -1));
+  assert.equal(calls, 0);
+  const page = { content: [providerDeposit], page: 0, size: 20, totalElements: 1 };
+  for (const change of [{ page: null }, { page: 1 }, { size: 19 }, { totalElements: 0 },
+    { content: [providerDeposit, providerDeposit], totalElements: 2 }, { content: [{ ...providerDeposit, status: 'COMPLETED' }] }]) {
+    globalThis.fetch = async () => Response.json({ ...page, ...change });
+    await assert.rejects(api.listDeposits('PENDING', 0), /invalid/);
+  }
+  for (const [status, code] of [[401, 'UNAUTHORIZED'], [403, 'FORBIDDEN'], [503, 'SESSION_UNAVAILABLE'],
+    [503, 'UPSTREAM_UNAVAILABLE'], [504, 'UPSTREAM_TIMEOUT']]) {
+    globalThis.fetch = async () => Response.json({ code, message: 'private provider evidence' }, { status });
+    await assert.rejects(api.listDeposits('PENDING', 0), error => error instanceof api.DepositApiError
+      && error.status === status && error.code === code && !error.message.includes('private'));
+  }
+});
+
 test('deposit search and detail preserve amounts and validate identity', async () => {
   globalThis.fetch = async url => new Response(url.includes('?') ? `{"content":[${deposit}],"page":0,"size":20,"totalElements":1}` : deposit);
   assert.equal((await api.listDeposits('PENDING', 0)).content[0].amount, '12345678901234.1234');

@@ -233,3 +233,18 @@ export async function apiRequest(path: string, options: RequestOptions) {
   }
   return { body, status, correlationId };
 }
+
+/**
+ * Read a fixed business path using only the same-origin browser session.
+ * Keep the service's parser and error type. Discard late replies even after body parsing.
+ */
+export async function adminGet(path: string, options: Pick<RequestOptions, 'service' | 'error' | 'parse'>, signal?: AbortSignal) {
+  const active = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(15000)]);
+  active.throwIfAborted();
+  const result = await apiRequest(path, { ...options, expectedStatus: 200,
+    init: { method: 'GET', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      referrerPolicy: 'no-referrer', headers: { Accept: 'application/json' }, signal: active },
+  });
+  active.throwIfAborted();
+  return result;
+}

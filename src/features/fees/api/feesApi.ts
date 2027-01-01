@@ -1,5 +1,5 @@
 import type { AdminSession } from '../../session/sessionApi';
-import { apiRequest, DashboardApiError, uniqueFields } from '../../../shared/http/apiErrors';
+import { adminGet, apiRequest, DashboardApiError, uniqueFields } from '../../../shared/http/apiErrors';
 import { decimalUnits, sameStoredAmount, validIncludedAmounts, type MinorUnits } from '../../../shared/utils/matchAmount';
 import { validFeeGross, validateFeeAmounts } from '../feeAmounts';
 
@@ -111,14 +111,7 @@ export function parseFinancialEvidence(raw: string): unknown {
  * @param parse response parser for the endpoint, preserving financial decimals by default
  */
 async function readFee(url: string, signal?: AbortSignal, parse = parseFinancialEvidence) {
-  const active = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(15000)]);
-  active.throwIfAborted();
-  const result = await apiRequest(url, { service: 'Fee', error: FeeApiError, parse, expectedStatus: 200,
-    init: { method: 'GET', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
-      referrerPolicy: 'no-referrer', headers: { Accept: 'application/json' }, signal: active },
-  });
-  active.throwIfAborted();
-  return result;
+  return adminGet(url, { service: 'Fee', error: FeeApiError, parse }, signal);
 }
 
 /** Identify write failures where the service may have committed the request. */

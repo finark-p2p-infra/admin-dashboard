@@ -1,9 +1,12 @@
-import { AccountBalanceOutlined, CalculateOutlined, CompareArrowsRounded, LocalOfferOutlined, PercentRounded, PersonOutlineRounded, ReceiptLongRounded, RuleOutlined, SwapHorizRounded } from '@mui/icons-material';
+import { AccountBalanceOutlined, ArrowDownwardRounded, CalculateOutlined, CompareArrowsRounded, LocalOfferOutlined, PercentRounded, PersonOutlineRounded, ReceiptLongRounded, RuleOutlined, SwapHorizRounded } from '@mui/icons-material';
 import { Button, Stack, Typography } from '@mui/material';
 import { Link, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import OffersPage from '../features/offers/pages/OffersPage';
 import TransactionsPage from '../features/transactions/pages/TransactionsPage';
-import { ExchangeAccess, exchangeGrants } from '../features/exchanges/ExchangeAccess';
+import { AdminReadAccess } from '../shared/http/AdminReadAccess';
+import DepositsPage from '../features/deposits/pages/DepositsPage';
+import { depositGrants } from '../features/deposits/api/depositsApi';
+import { exchangeGrants } from '../features/exchanges/ExchangeAccess';
 import ExchangeHistoryView from '../features/exchanges/components/ExchangeHistoryView';
 import OperationsCaseQueue from '../features/exchanges/components/OperationsCaseQueue';
 import AdminLayout from '../layouts/AdminLayout';
@@ -51,6 +54,12 @@ export function AppRoutes({ session, signOut, recheck }: {
     { path: '/account', label: 'My account', icon: <PersonOutlineRounded />, element: <MyAccount session={session} /> },
   ];
   if (import.meta.env.MODE === 'fee-history-verification') {
+    pages.push({
+      path: '/deposits', label: 'Deposits', icon: <ArrowDownwardRounded />, anyOf: [depositGrants.records],
+      element: <AdminReadAccess service="Deposit" permissions={session.permissions} recheck={recheck}>
+        <DepositsPage />
+      </AdminReadAccess>,
+    });
     const exchangePages = [
       { path: '/offers', label: 'Offers', icon: <LocalOfferOutlined />, permission: exchangeGrants.offers, view: <OffersPage /> },
       { path: '/transactions/exchanges', label: 'Exchanges', icon: <CompareArrowsRounded />, permission: exchangeGrants.batches, view: <ExchangePage /> },
@@ -59,7 +68,7 @@ export function AppRoutes({ session, signOut, recheck }: {
     ];
     for (const { permission, view, ...link } of exchangePages) {
       pages.push({ ...link, anyOf: [permission], element:
-        <ExchangeAccess key={link.path} permissions={session.permissions} recheck={recheck}>{view}</ExchangeAccess> });
+        <AdminReadAccess service="Exchange" key={link.path} permissions={session.permissions} recheck={recheck}>{view}</AdminReadAccess> });
     }
     pages.push({
       path: '/fees/history', label: 'Fee history', icon: <ReceiptLongRounded />, anyOf: [feeHistoryPermission],

@@ -1,13 +1,16 @@
-import { currencyMetadataQuery } from '../../users-wallets/api/usersApi';
-import { displayAmount } from '../../../shared/utils/matchAmount';
+import { rehearsal } from '../../../shared/fullAmount';
+import { useAdminRead } from '../../../shared/http/AdminReadAccess';
+import { feeCurrencies } from '../../fees/feeAmounts';
+import type { MinorUnits } from '../../../shared/utils/matchAmount';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { Alert, Box, Button, Card, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
-import { actOnDeposit, canCheckPayment, checkPayment, getDeposit, isDefinitiveFirstRejection, listDeposits, recoverDeposit } from '../api/depositsApi';
+import { actOnDeposit, canCheckPayment, checkPayment, depositGrants, depositStatuses, getDeposit, isDefinitiveFirstRejection, listDeposits, recoverDeposit } from '../api/depositsApi';
 import type { DepositAction, DepositAttempt, DepositCommand, DepositOutcome, RecoveryOutcome } from '../api/depositsApi';
-import DepositDetails from '../components/DepositDetails';
+import DepositDetails, { formatAmount } from '../components/DepositDetails';
 
+const wideColumn = { display: { xs: 'none', md: 'table-cell' } };
 const STORAGE_KEY = 'p2p-deposit-action-v1';
 const outcomes = {
   CREDIT_PENDING: { severity: 'warning', text: 'Wallet credit is still unconfirmed. Check again later or investigate this deposit.' },
@@ -21,7 +24,6 @@ const recoveryOutcomes = {
   REQUIRES_REVIEW: { severity: 'warning', text: 'Wallet declined the credit. Correct the issue before trying recovery again.' },
   CONFLICT: { severity: 'error', text: 'Wallet evidence conflicts with this deposit. Investigate before proceeding.' },
 } as const;
-const statuses = ['PENDING', 'VERIFIED', 'CREDIT_PENDING', 'FAILED_REQUIRES_REVIEW', 'FAILED', 'REJECTED', 'COMPLETED', 'INITIATED'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Restore unfinished review decisions only. Legacy Wallet retries must never be resubmitted. */
 function loadAttempt(): DepositAttempt | null {
@@ -33,25 +35,26 @@ function loadAttempt(): DepositAttempt | null {
 }
 /** Explain service or network failures without assuming whether a write committed. */
 function message(error: unknown): string { return error instanceof Error ? error.message : 'The deposit request failed.'; }
-/** Open the queue and optional deposit specified by the current URL. */
-export default function DepositsPage() {
+type CurrencyUnits = { units?: MinorUnits };
+
+/** Use the bundled catalogue for signed-in reads. The development rehearsal supplies its own scales. */
+export default function DepositsPage({ units = feeCurrencies?.minorUnits }: CurrencyUnits) {
   const [params] = useSearchParams();
   const requestedStatus = params.get('status') ?? '';
   const requestedDeposit = params.get('depositId') ?? '';
-  const initialStatus = statuses.includes(requestedStatus) ? requestedStatus : 'PENDING';
+  const initialStatus = depositStatuses.includes(requestedStatus) ? requestedStatus : 'PENDING';
   const initialDeposit = uuid.test(requestedDeposit) ? requestedDeposit.toLowerCase() : '';
-  return <DepositReview key={`${initialStatus}:${initialDeposit}`} initialStatus={initialStatus} initialDeposit={initialDeposit} />;
+  return <DepositReview key={`${initialStatus}:${initialDeposit}`} initialStatus={initialStatus} initialDeposit={initialDeposit} units={units} />;
 }
 
-/** Keep manual decisions, explicit payment enquiries and Wallet checks separate under one busy state. */
-function DepositReview({ initialStatus, initialDeposit }: { initialStatus: string; initialDeposit: string }) {
-  const units = useQuery(currencyMetadataQuery).data?.minorUnits;
+/** Read the queue and selected record independently. Only development rehearsals can restore commands. */
+function DepositReview({ initialStatus, initialDeposit, units }: CurrencyUnits & { initialStatus: string; initialDeposit: string }) {
   const client = useQueryClient();
   const [status, setStatus] = useState(initialStatus);
   const [page, setPage] = useState(0);
   const [reference, setReference] = useState(initialDeposit);
   const [selected, setSelected] = useState<string | null>(initialDeposit || null);
-  const [attempt, setAttempt] = useState<DepositAttempt | null>(loadAttempt);
+  const [attempt, setAttempt] = useState<DepositAttempt | null>(rehearsal ? loadAttempt : null);
   const recovering = useRef(false);
   const checkingPayment = useRef(false);
   const [checkedPayment, setCheckedPayment] = useState('');
@@ -59,8 +62,10 @@ function DepositReview({ initialStatus, initialDeposit }: { initialStatus: strin
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<DepositOutcome | null>(null);
-  const list = useQuery({queryKey: ['admin-deposits', status, page], queryFn: () => listDeposits(status, page), retry: false});
-  const detail = useQuery({queryKey: ['admin-deposit', selected], queryFn: () => getDeposit(selected!), enabled: Boolean(selected), retry: false});
+  const list = useAdminRead(depositGrants.records, ['admin-deposits', status, page],
+    signal => listDeposits(status, page, signal));
+  const detail = useAdminRead(depositGrants.records, ['admin-deposit', selected],
+    signal => getDeposit(selected!, signal), Boolean(selected));
   const item = detail.isSuccess ? detail.data : undefined;
   const detailsRef = useRef<HTMLDivElement>(null);
   const lastFocusedId = useRef<string | null>(null);
@@ -100,8 +105,18 @@ function DepositReview({ initialStatus, initialDeposit }: { initialStatus: strin
   /** Look up a deposit by ID, including one no longer present in the current queue. */
   function find(event: FormEvent) {
     event.preventDefault();
-    openDeposit(reference.trim().toLowerCase());
+    if (uuid.test(reference.trim())) openDeposit(reference.trim().toLowerCase());
   }
+
+  /** Retire the previous record and any open history when moving to a different queue page. */
+  function changePage(next: number) {
+    setPage(next);
+    if (!rehearsal) {
+      setSelected(null);
+      setReference('');
+    }
+  }
+
   /** Retain interrupted manual review writes for exact replay. A credit check needs no stored request. */
   async function submit(value: DepositCommand) {
     if (value.action !== 'check-credit' && item?.paymentSource === 'PROVIDER') return;
@@ -189,7 +204,7 @@ function DepositReview({ initialStatus, initialDeposit }: { initialStatus: strin
     try { localStorage.removeItem(STORAGE_KEY); setAttempt(null); setError(''); }
     catch { setError('Could not clear local recovery details.'); }
   }
-  const actionFeedback = (attempt || error || result || recovery || busy || checkedPayment) && <Stack spacing={1}>
+  const actionFeedback = rehearsal && (attempt || error || result || recovery || busy || checkedPayment) && <Stack spacing={1}>
     {busy && recovering.current && <Alert severity="info">Checking the original credit with Wallet…</Alert>}
     {busy && checkingPayment.current && <Alert severity="info">Checking the original provider payment…</Alert>}
     {!busy && checkedPayment && item?.payment?.status === checkedPayment &&
@@ -216,34 +231,88 @@ function DepositReview({ initialStatus, initialDeposit }: { initialStatus: strin
 
   return <Box>
     <Typography variant="h4" component="h1" fontWeight={750}>Deposits</Typography>
-    <Typography color="text.secondary" sx={{mt: 1, mb: 3}}>Review deposits and their wallet credit status.</Typography>
-    <Alert severity="info" sx={{mb:3}}>Verify manual payments before approval. Provider deposits use automatic verification. Check credit status only looks up the existing Wallet receipt.</Alert>
+    <Typography color="text.secondary" sx={{mt: 1, mb: 3}}>Review recorded payments and Wallet credit status.{!rehearsal && ' This view is read-only.'}</Typography>
+    {rehearsal && <Alert severity="info" sx={{ mb: 3 }}>Verify manual payments before approval. Provider deposits use automatic verification.</Alert>}
     {!selected && actionFeedback && <Box sx={{ mb: 3 }}>{actionFeedback}</Box>}
-    <Card variant="outlined" sx={{p:3, mb:3}}><Typography variant="h6">Review queue</Typography>
-      <Stack direction={{xs:'column', md:'row'}} spacing={2} sx={{mt:2}}><TextField select label="Status" value={status} onChange={e => {setStatus(e.target.value); setPage(0);}} sx={{minWidth:240}}>{statuses.map(s => <MenuItem key={s} value={s}>{s.replaceAll('_',' ')}</MenuItem>)}</TextField><Button onClick={() => void list.refetch()} disabled={list.isFetching}>Refresh</Button></Stack>
-      <Box component="form" onSubmit={find} sx={{mt:2}}><Stack direction={{xs:'column', md:'row'}} spacing={2}><TextField fullWidth label="Deposit ID" value={reference} onChange={e=>setReference(e.target.value)} /><Button type="submit" disabled={busy || !reference.trim()}>Find deposit</Button></Stack></Box>
+    <Card variant="outlined" sx={{ p: { xs: 2, sm: 3 }, mb: 3 }}>
+      <Typography variant="h6" component="h2">Review queue</Typography>
+      <Stack direction="row" spacing={2} sx={{ mt: 2 }}>
+        <TextField select label="Status" value={status} onChange={event => {
+          setStatus(event.target.value);
+          changePage(0);
+        }} sx={{ width: { xs: '100%', md: 240 }, minWidth: 0 }}>
+          {depositStatuses.map(value => <MenuItem key={value} value={value}>{value.replaceAll('_', ' ')}</MenuItem>)}
+        </TextField>
+        <Button onClick={() => void list.refetch()} disabled={list.isFetching}>Refresh</Button>
+      </Stack>
+      <Stack component="form" onSubmit={find} direction="row" spacing={2} sx={{ mt: 2 }}>
+        <TextField fullWidth label="Deposit ID" value={reference} onChange={event => setReference(event.target.value)}
+          error={!!reference.trim() && !uuid.test(reference.trim())}
+          helperText={reference.trim() && !uuid.test(reference.trim()) ? 'Enter a complete deposit ID.' : undefined} />
+        <Button type="submit" sx={{ whiteSpace: 'nowrap', alignSelf: 'center', flexShrink: 0 }}
+          disabled={busy || !uuid.test(reference.trim())}>Find deposit</Button>
+      </Stack>
     </Card>
-    <Card variant="outlined" sx={{mb:3}}>{list.isLoading && <Typography sx={{p:3}}>Loading deposits…</Typography>}{list.isError && <Alert severity="error">{message(list.error)} <Button onClick={() => void list.refetch()}>Retry</Button></Alert>}
-      {list.isSuccess && <><TableContainer><Table aria-label="Deposits"><TableHead><TableRow>
-        <TableCell>Reference</TableCell><TableCell>User</TableCell><TableCell>Amount</TableCell><TableCell>Source</TableCell>
-        <TableCell>Deposit status</TableCell><TableCell>Created</TableCell><TableCell>Action</TableCell>
-      </TableRow></TableHead><TableBody>{list.data.content.map(row => <TableRow key={row.depositId} selected={selected === row.depositId}>
-        <TableCell>{row.depositReference}</TableCell><TableCell sx={{overflowWrap:'anywhere'}}>{row.userId}</TableCell>
-        <TableCell>{displayAmount(row.amount, units?.[row.currency])} {row.currency}</TableCell>
-        <TableCell>{row.payment ? 'Provider · Simulated' : 'Manual'}
-          {row.payment && <Typography variant="body2" color="text.secondary">Collection · {row.payment.status}</Typography>}
-          {row.payment?.reviewRequired && <Typography variant="body2" color="warning.main">Review required</Typography>}
-        </TableCell>
-        <TableCell>{row.status.replaceAll('_',' ')}</TableCell><TableCell>{new Date(row.createdAt).toLocaleString()}</TableCell>
-        <TableCell><Button disabled={busy} onClick={() => openDeposit(row.depositId)} aria-label={`View deposit ${row.depositReference}`}>View</Button></TableCell>
-      </TableRow>)}</TableBody></Table></TableContainer>
-        {!list.data.content.length && <Typography sx={{p:3}}>No deposits in this queue.</Typography>}
-        <Stack direction="row" alignItems="center" spacing={2} sx={{p:2}}><Button disabled={page===0 || list.isFetching} onClick={()=>setPage(page-1)}>Previous</Button><Typography>Page {page+1} · {list.data.totalElements} deposits</Typography><Button disabled={(page+1)*list.data.size >= list.data.totalElements || list.isFetching} onClick={()=>setPage(page+1)}>Next</Button></Stack></>}
+    <Card variant="outlined" sx={{ mb: 3 }}>
+      {list.isLoading && <Typography sx={{ p: 3 }}>Loading deposits…</Typography>}
+      {list.isError && <Alert severity="error">
+        {message(list.error)} <Button onClick={() => void list.refetch()}>Retry</Button>
+      </Alert>}
+      {list.isSuccess && <>
+        <TableContainer>
+          <Table aria-label="Deposits">
+            <TableHead><TableRow>
+              <TableCell>Reference</TableCell>
+              <TableCell sx={wideColumn}>User</TableCell>
+              <TableCell sx={wideColumn}>Amount</TableCell>
+              <TableCell sx={wideColumn}>Source</TableCell>
+              <TableCell sx={wideColumn}>Status</TableCell>
+              <TableCell sx={wideColumn}>Created</TableCell>
+              <TableCell align="right">Details</TableCell>
+            </TableRow></TableHead>
+            <TableBody>{list.data.content.map(row => {
+              const amount = formatAmount(row.amount, units?.[row.currency]) + ' ' + row.currency;
+              const source = row.payment ? 'Provider · Simulated' : 'Manual';
+              const label = row.status.replaceAll('_', ' ');
+              return <TableRow key={row.depositId} selected={selected === row.depositId}>
+                <TableCell sx={{ overflowWrap: 'anywhere' }}>
+                  <Typography variant="body2" fontWeight={600}>{row.depositReference}</Typography>
+                  <Box sx={{ display: { md: 'none' }, mt: 0.5 }}>
+                    <Typography variant="body2">{amount}</Typography>
+                    <Typography variant="caption" color="text.secondary">{source} · {label}</Typography>
+                    {row.payment?.reviewRequired && <Typography variant="body2" color="warning.main">Review required</Typography>}
+                  </Box>
+                </TableCell>
+                <TableCell sx={{ ...wideColumn, minWidth: 150, overflowWrap: 'anywhere' }}>{row.userId}</TableCell>
+                <TableCell sx={{ ...wideColumn, fontVariantNumeric: 'tabular-nums' }}>{amount}</TableCell>
+                <TableCell sx={wideColumn}>
+                  {source}
+                  {row.payment && <Typography variant="body2" color="text.secondary">Collection · {row.payment.status}</Typography>}
+                  {row.payment?.reviewRequired && <Typography variant="body2" color="warning.main">Review required</Typography>}
+                </TableCell>
+                <TableCell sx={wideColumn}>{label}</TableCell>
+                <TableCell sx={wideColumn}>{new Date(row.createdAt).toLocaleString()}</TableCell>
+                <TableCell align="right">
+                  <Button disabled={busy} onClick={() => openDeposit(row.depositId)}
+                    aria-label={`View deposit ${row.depositReference}`}>View</Button>
+                </TableCell>
+              </TableRow>;
+            })}</TableBody>
+          </Table>
+        </TableContainer>
+        {!list.data.content.length && <Typography sx={{ p: 3 }}>No deposits in this queue.</Typography>}
+        <Stack direction="row" alignItems="center" spacing={{ xs: 0.5, sm: 2 }} sx={{ p: 2 }}>
+          <Button disabled={page === 0 || list.isFetching} onClick={() => changePage(page - 1)}>Previous</Button>
+          <Typography variant="body2">Page {page + 1} · {list.data.totalElements} {list.data.totalElements === 1 ? 'deposit' : 'deposits'}</Typography>
+          <Button disabled={(page + 1) * list.data.size >= list.data.totalElements || list.isFetching}
+            onClick={() => changePage(page + 1)}>Next</Button>
+        </Stack>
+      </>}
     </Card>
     {selected && <Box ref={detailsRef} sx={{ scrollMarginTop: { xs: 80, md: 88 } }}>
       <DepositDetails deposit={item} scale={item && units?.[item.currency]} loading={detail.isLoading} refreshing={detail.isFetching}
-        error={detail.isError ? message(detail.error) : undefined} actionFeedback={actionFeedback || null} actionsDisabled={actionsDisabled}
-        onRefresh={() => void detail.refetch()} onAction={act} onRecover={recover} onCheckPayment={enquire} />
+        error={detail.isError ? message(detail.error) : undefined} onRefresh={() => void detail.refetch()}
+        commands={rehearsal ? { actionFeedback, actionsDisabled, onAction: act, onRecover: recover, onCheckPayment: enquire } : undefined} />
     </Box>}
   </Box>;
 }
