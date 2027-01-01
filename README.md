@@ -40,6 +40,28 @@ account until a successful recheck. Use **Try again** after recovery.
 Run `npm run typecheck` and `npm test` to verify the application. For the
 focused boundary tests use `node --test tests/session-api.test.mjs tests/dashboard-fetch-interceptor.test.mjs`.
 
+## Read-only Exchange access
+
+The `fee-history-verification` build also supports the ten
+[Exchange GET routes](https://github.com/finark-p2p-infra/API/blob/main/docs/authentication/exchange-access.md#administrator-reads).
+Use the Gateway session behind the HTTPS proxy. The Exchange overlay requires separate local activation.
+The ordinary build keeps these pages closed. Standalone Vite does not supply a session.
+
+| Page | Required permission | Optional reads |
+| --- | --- | --- |
+| Offers · `/offers` | `exchange.offers.read` | `exchange.capacity.read` enables capacity and completed matches |
+| Exchanges · `/transactions/exchanges?batchId=…` | `exchange.batches.read` | Case links require `exchange.cases.read`. Leg fees require `exchange.fees.read` |
+| Exchange cases · `/transactions/review?matchId=…` | `exchange.cases.read` | Includes the case evidence and paged audit history |
+| Transactions · `/transactions?transactionId=…` | `exchange.transactions.read` | Includes status history. Participant fees require `exchange.fees.read` |
+
+Omit the query to open a list. Each permission comes from the current session. A refusal hides the
+affected view and rechecks the session. A changed grant, tab suspension or logout discards the previous
+workspace. Missing fee snapshots display as unavailable. The signed-in pages never look up customer
+profiles, replay saved commands or expose investigation and recovery actions. The development
+rehearsal described later uses a separate local proxy.
+
+Run `node --test tests/exchange-reads.test.mjs tests/session-navigation.test.mjs` for alias, access and panel checks.
+
 ## Fee history, simulator and settings verification
 
 [Fee history](https://github.com/finark-p2p-infra/admin-dashboard/issues/34)

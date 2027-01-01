@@ -1,5 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useExchangePermission, useExchangeRead } from '../../exchanges/ExchangeAccess';
+import { rehearsal } from '../../exchanges/api/exchangeRead';
+import { useQueryClient } from '@tanstack/react-query';
 import { Link as RouterLink, useLocation } from 'react-router-dom';
 import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded';
@@ -59,11 +61,12 @@ function Detail({ label, value }: { label: string; value: string }) {
   </Stack>;
 }
 
-/** Filter the operator list on the service and keep cancellation reconciliation independent of list exclusions. */
+/** Show the permitted offer list and independent capacity panel. Rehearsal alone owns pending commands. */
 export default function OffersPage() {
   const location = useLocation();
-  const navigation = location.state as { createdOfferId?: string; createdUserId?: string } | null;
-  const [storage, setStorage] = useState<RecoveryState>(readPendingCancellation);
+  const showCapacity = useExchangePermission('capacity');
+  const navigation = (rehearsal ? location.state : null) as { createdOfferId?: string; createdUserId?: string } | null;
+  const [storage, setStorage] = useState<RecoveryState>(rehearsal ? readPendingCancellation : { pending: null, unavailable: false });
   const [userInput, setUserInput] = useState(navigation?.createdUserId ?? '');
   const [userId, setUserId] = useState(navigation?.createdUserId ?? '');
   const [userError, setUserError] = useState('');
@@ -82,14 +85,11 @@ export default function OffersPage() {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const queryClient = useQueryClient();
-  const result = useQuery({
-    queryKey: ['offers', status, userId, exclusions, page],
-    queryFn: () => listOffers({ status: status === 'All' ? undefined : status, userId: userId || undefined, ...exclusions, page, size: 20 }),
-    retry: false, placeholderData: keepPreviousData,
-  });
-  const offers = result.isPlaceholderData ? [] : result.data?.content ?? [];
+  const result = useExchangeRead('offers', ['offers', status, userId, exclusions, page], signal =>
+    listOffers({ status: status === 'All' ? undefined : status, userId: userId || undefined, ...exclusions, page, size: 20 }, signal));
+  const offers = result.isSuccess ? result.data.content : [];
   const selected = offers.find((offer) => offer.offerId === selectedId) ?? offers[0];
-  const updating = result.isFetching || result.isPlaceholderData;
+  const updating = result.isFetching;
   const pending = storage.pending;
   const confirmationIsCurrent = confirmation && selected?.offerId === confirmation.offerId
     && (selected.status === 'OPEN' || selected.status === 'PARTIALLY_FILLED') && !updating && !result.isError;
@@ -191,11 +191,12 @@ export default function OffersPage() {
     <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} spacing={2} sx={{ mb: 2.5 }}>
       <Box><Typography variant="h4" component="h1" sx={{ mb: 0.75 }}>Offers</Typography>
         <Typography color="text.secondary">Claimed amounts include both settled and pending exchanges.</Typography></Box>
-      <Stack direction="row" spacing={1} sx={{ alignSelf: { xs: 'flex-start', sm: 'center' } }}>
+      {rehearsal && <Stack direction="row" spacing={1} sx={{ alignSelf: { xs: 'flex-start', sm: 'center' } }}>
         <Button component={RouterLink} to="/offers/discover" variant="outlined">Find offers</Button>
         <Button component={RouterLink} to="/offers/new" variant="contained" startIcon={<AddRoundedIcon />}>Create offer</Button>
-      </Stack>
+      </Stack>}
     </Stack>
+    {rehearsal && <>
     {navigation?.createdOfferId && <Alert severity="success" sx={{ mb: 2.5 }}>Offer created. Its current status may have changed since creation.</Alert>}
     {success && <Alert severity="success" sx={{ mb: 2.5 }} onClose={() => setSuccess('')}>{success}</Alert>}
     {message && !pending && <Alert severity="error" sx={{ mb: 2.5 }} onClose={() => setMessage('')}>{message}</Alert>}
@@ -214,12 +215,13 @@ export default function OffersPage() {
           : <Button size="small" onClick={acknowledgeReview} disabled={busy} sx={{ mt: 1 }}>I reviewed the current status</Button>}
       </Box>}
     </Alert>}
+    </>}
 
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', xl: 'minmax(0, 1fr) 360px' }, gap: 2.5, alignItems: 'start' }}>
       <Card component="section" aria-label="Offer list" variant="outlined" sx={{ minWidth: 0 }}>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} justifyContent="space-between" alignItems={{ sm: 'center' }} sx={{ p: 2.5 }}>
           <Box><Typography variant="h6" component="h2">All offers</Typography><Typography variant="body2" color="text.secondary">Select an offer to inspect its details.</Typography></Box>
-          {result.data && !result.isPlaceholderData && <Chip label={`${result.data.totalElements} found`} size="small" variant="outlined" />}
+          {result.isSuccess && <Chip label={`${result.data.totalElements} found`} size="small" variant="outlined" />}
         </Stack>
         <Divider />
         <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} sx={{ p: 2.5, pb: 0 }}>
@@ -254,7 +256,7 @@ export default function OffersPage() {
           </TableRow>)}
           {result.isSuccess && !updating && !offers.length && <TableRow><TableCell colSpan={6} align="center" sx={{ py: 5 }}><Typography fontWeight={650}>No offers found</Typography><Typography variant="body2" color="text.secondary">Try a different filter.</Typography></TableCell></TableRow>}
           </TableBody></Table></TableContainer>
-        {result.data && !result.isPlaceholderData && <Stack direction="row" alignItems="center" spacing={1} sx={{ p: 2.5 }}><Button disabled={updating || page === 0} onClick={() => setPage((current) => current - 1)}>Previous</Button>
+        {result.isSuccess && <Stack direction="row" alignItems="center" spacing={1} sx={{ p: 2.5 }}><Button disabled={updating || page === 0} onClick={() => setPage((current) => current - 1)}>Previous</Button>
           <Typography variant="body2">Page {result.data.page + 1} of {Math.max(1, result.data.totalPages)}</Typography>
           <Button disabled={updating || page + 1 >= result.data.totalPages} onClick={() => setPage((current) => current + 1)}>Next</Button></Stack>}
       </Card>
@@ -265,30 +267,30 @@ export default function OffersPage() {
             <Box><Typography fontWeight={700}>{selected.fromCurrency} <ArrowForwardRoundedIcon sx={{ fontSize: 16, verticalAlign: 'middle' }} /> {selected.toCurrency}</Typography><Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{selected.offerId}</Typography></Box></Stack>
           <Box sx={{ p: 2, bgcolor: 'action.hover', borderRadius: 2, mb: 2 }}><Typography variant="caption" color="text.secondary">Offer amount</Typography><Typography variant="h6">{selected.totalAmount} {selected.fromCurrency}</Typography>
             {selected.expectedReceiveAmount != null && <Typography variant="body2" color="text.secondary">Expected {selected.expectedReceiveAmount} {selected.toCurrency} before fees</Typography>}</Box>
-          <OfferCapacitySummary offer={selected} />
+          {showCapacity && <OfferCapacitySummary offer={selected} />}
           <Divider sx={{ my: 2 }} /><Detail label="Offer ID" value={selected.offerId} /><Detail label="User ID" value={selected.userId} /><Detail label="Rate" value={`1 ${selected.fromCurrency} = ${selected.rate} ${selected.toCurrency}`} />
           <Detail label="Minimum match" value={selected.minMatchAmount == null ? 'Not set' : `${selected.minMatchAmount} ${selected.fromCurrency}`} /><Detail label="Maximum match" value={selected.maxMatchAmount == null ? 'Not set' : `${selected.maxMatchAmount} ${selected.fromCurrency}`} />
           <Detail label="Created" value={displayDate(selected.createdAt)} /><Detail label="Expiry" value={selected.expiresAt === null ? 'No expiry' : displayDate(selected.expiresAt)} />
-          {(selected.status === 'OPEN' || selected.status === 'PARTIALLY_FILLED') && <Button fullWidth variant="outlined" sx={{ mt: 2 }} disabled={Boolean(pending) || storage.unavailable || updating || result.isError || busy}
+          {rehearsal && (selected.status === 'OPEN' || selected.status === 'PARTIALLY_FILLED') && <Button fullWidth variant="outlined" sx={{ mt: 2 }} disabled={Boolean(pending) || storage.unavailable || updating || result.isError || busy}
             onClick={() => { setReason(''); setConfirmation(selected); }}>Cancel offer</Button>}
-          <Button fullWidth variant="outlined" sx={{ mt: 1 }} disabled={result.isPlaceholderData || result.isError}
-            onClick={() => setMatchHistoryOffer(selected)}>View match history</Button>
+          {showCapacity && <Button fullWidth variant="outlined" sx={{ mt: 1 }} disabled={updating}
+            onClick={() => setMatchHistoryOffer(selected)}>View match history</Button>}
           <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1.5 }}>Fee amounts are calculated separately for each participant when the offer is matched.</Typography>
-          {result.isSuccess && !result.isPlaceholderData && (selected.status === 'CANCELLED' || selected.status === 'EXPIRED')
+          {rehearsal && result.isSuccess && (selected.status === 'CANCELLED' || selected.status === 'EXPIRED')
             && <OfferRecoveryPanel key={selected.offerId} offer={selected} />}
         </> : <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>Select an offer to see its details.</Typography>}
       </Card>
     </Box>
-    {matchHistoryOffer && <OfferMatchHistoryDialog key={matchHistoryOffer.offerId}
+    {showCapacity && result.isSuccess && matchHistoryOffer && <OfferMatchHistoryDialog key={matchHistoryOffer.offerId}
       offer={offers.find((offer) => offer.offerId === matchHistoryOffer.offerId) ?? matchHistoryOffer} formatDate={displayDate}
       onClose={() => setMatchHistoryOffer(null)} />}
-    <Dialog open={Boolean(confirmation)} onClose={() => { if (!busy) setConfirmation(null); }} fullWidth maxWidth="sm" aria-labelledby="cancel-offer-title">
+    {rehearsal && <Dialog open={Boolean(confirmation)} onClose={() => { if (!busy) setConfirmation(null); }} fullWidth maxWidth="sm" aria-labelledby="cancel-offer-title">
       <Box component="form" onSubmit={confirmCancellation}><DialogTitle id="cancel-offer-title">Cancel offer?</DialogTitle><DialogContent>
         <Typography sx={{ mb: 2 }}>Cancellation stops new matches for offer {confirmation?.offerId}. Funds stay reserved until you or the owner recover eligible funds separately.</Typography>
         {confirmation && !updating && !confirmationIsCurrent && <Alert severity="warning" sx={{ mb: 2 }}>Close this dialog and review the current offer status.</Alert>}
         <TextField label="Reason" value={reason} onChange={(event) => setReason(event.target.value)} fullWidth required multiline minRows={2}
           helperText={`${reason.length}/500 characters`} slotProps={{ htmlInput: { maxLength: 500 } }} />
       </DialogContent><DialogActions><Button disabled={busy} onClick={() => setConfirmation(null)}>Back</Button><Button variant="contained" type="submit" disabled={!confirmationIsCurrent || busy || !reason.trim()} startIcon={busy ? <CircularProgress size={16} color="inherit" /> : undefined}>{busy ? 'Cancelling…' : 'Cancel offer'}</Button></DialogActions></Box>
-    </Dialog>
+    </Dialog>}
   </Box>;
 }

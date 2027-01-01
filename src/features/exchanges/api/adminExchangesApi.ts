@@ -1,3 +1,4 @@
+import { exchangePath, exchangeRead } from './exchangeRead';
 import { apiRequest } from '../../../shared/http/apiErrors';
 import { parseFinancialEvidence } from '../../fees/api/feesApi';
 import { sameStoredAmount } from '../../../shared/utils/matchAmount';
@@ -55,29 +56,25 @@ function exchange(value: unknown, detail: boolean): value is AdminExchange {
     && typeof leg.status === 'string' && (leg.transactionId === null || (typeof leg.transactionId === 'string' && uuid.test(leg.transactionId)))
     && decimal(leg.matchedAmount) && decimal(leg.counterAmount) && decimal(leg.rate)));
 }
-/** Read exact exchange history and preserve the reference for unverifiable evidence. */
-function request(path: string) {
-  return apiRequest(path, { service: 'Matching', init: { method: 'GET' }, parse: parseFinancialEvidence, expectedStatus: 200 });
-}
 /** Search durable exchanges using optional filters and bounded server pagination. */
-export async function searchAdminExchanges(filters: ExchangeFilters = {}): Promise<ExchangePage> {
+export async function searchAdminExchanges(filters: ExchangeFilters = {}, signal?: AbortSignal): Promise<ExchangePage> {
   const params = new URLSearchParams();
   if (filters.userId) { if (!uuid.test(filters.userId)) throw new Error('Enter a valid user ID.'); params.set('userId', filters.userId); }
   if (filters.status) params.set('status', filters.status);
   if (filters.fromDate) params.set('fromDate', filters.fromDate);
   if (filters.toDate) params.set('toDate', filters.toDate);
   params.set('page', String(filters.page ?? 0)); params.set('size', String(filters.size ?? 20));
-  const { body: result, correlationId } = await request(`/internal/admin/exchanges?${params}`);
+  const { body: result, correlationId } = await exchangeRead(`${exchangePath}?${params}`, signal);
   if (!object(result) || !Array.isArray(result.content) || !result.content.every(item => exchange(item, false))) throw new Error('The Matching service returned an invalid exchange list. Reference ' + correlationId);
   const ints = ['page', 'size', 'totalElements', 'totalPages'].map(key => Number(result[key]));
   if (!ints.every(n => Number.isSafeInteger(n) && n >= 0) || ints[1] === 0) throw new Error('The Matching service returned invalid pagination.');
   return {content: result.content as AdminExchange[], page: ints[0], size: ints[1], totalElements: ints[2], totalPages: ints[3]};
 }
 /** Load the durable exchange and all its legs by reference. */
-export async function getAdminExchange(id: string): Promise<AdminExchange> {
+export async function getAdminExchange(id: string, signal?: AbortSignal): Promise<AdminExchange> {
   if (!uuid.test(id)) throw new Error('Enter a valid exchange ID.');
-  const { body: result, correlationId } = await request(`/internal/admin/exchanges/${id}`);
-  if (!exchange(result, true) || result.batchId !== id) throw new Error('The Matching service returned invalid exchange details. Reference ' + correlationId);
+  const { body: result, correlationId } = await exchangeRead(`${exchangePath}/${id.toLowerCase()}`, signal);
+  if (!exchange(result, true) || result.batchId !== id.toLowerCase()) throw new Error('The Matching service returned invalid exchange details. Reference ' + correlationId);
   return result;
 }
 

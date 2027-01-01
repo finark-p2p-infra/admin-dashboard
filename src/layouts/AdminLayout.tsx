@@ -226,6 +226,7 @@ export default function AdminLayout({ navigation = [], accountMenu, rehearsal = 
               key={item.path}
               component={NavLink}
               to={item.path}
+              end={!local}
               aria-label={item.label}
               title={compact ? item.label : undefined}
               onClick={() => { setOpenGroup(null); setMenuOpen(false); }}

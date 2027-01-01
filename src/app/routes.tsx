@@ -1,6 +1,11 @@
-import { AccountBalanceOutlined, CalculateOutlined, PercentRounded, PersonOutlineRounded, ReceiptLongRounded } from '@mui/icons-material';
+import { AccountBalanceOutlined, CalculateOutlined, CompareArrowsRounded, LocalOfferOutlined, PercentRounded, PersonOutlineRounded, ReceiptLongRounded, RuleOutlined, SwapHorizRounded } from '@mui/icons-material';
 import { Button, Stack, Typography } from '@mui/material';
-import { Link, Navigate, Route, Routes } from 'react-router-dom';
+import { Link, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
+import OffersPage from '../features/offers/pages/OffersPage';
+import TransactionsPage from '../features/transactions/pages/TransactionsPage';
+import { ExchangeAccess, exchangeGrants } from '../features/exchanges/ExchangeAccess';
+import ExchangeHistoryView from '../features/exchanges/components/ExchangeHistoryView';
+import OperationsCaseQueue from '../features/exchanges/components/OperationsCaseQueue';
 import AdminLayout from '../layouts/AdminLayout';
 import {
   feeConfigPermission, feeCreatePermission, feeHistoryPermission, feeParticipantPermission, feePreviewPermission,
@@ -21,7 +26,24 @@ interface DashboardPage {
   anyOf?: string[];
 }
 
-/** Apply the same entitlement checks to links and direct entry, for every Fee and Wallet page. */
+/** Keep the original batch and case deep links without mounting the rehearsal trading screens. */
+function ExchangePage({ cases = false }: { cases?: boolean }) {
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  if (cases && (params.get('view') === 'history' || params.has('status'))) {
+    return <Navigate replace to={'/transactions/exchanges?' + params} />;
+  }
+  const batch = params.get('batchId') ?? '';
+  const status = params.get('status') ?? '';
+  return <Stack spacing={2.5}>
+    <Typography component="h1" variant="h4">{cases ? 'Exchange cases' : 'Exchange history'}</Typography>
+    {cases ? <OperationsCaseQueue key={params.get('offerId') ?? 'all'} /> :
+      <ExchangeHistoryView key={status + ':' + batch} initialStatus={status} initialReference={batch} isQuoteLink={false}
+        onOpenCase={id => navigate('/transactions/review?matchId=' + encodeURIComponent(id))} />}
+  </Stack>;
+}
+
+/** Apply the same signed permission checks to the navigation and direct entry for each business page. */
 export function AppRoutes({ session, signOut, recheck }: {
   session: AdminSession; signOut: () => void; recheck: () => void;
 }) {
@@ -29,6 +51,16 @@ export function AppRoutes({ session, signOut, recheck }: {
     { path: '/account', label: 'My account', icon: <PersonOutlineRounded />, element: <MyAccount session={session} /> },
   ];
   if (import.meta.env.MODE === 'fee-history-verification') {
+    const exchangePages = [
+      { path: '/offers', label: 'Offers', icon: <LocalOfferOutlined />, permission: exchangeGrants.offers, view: <OffersPage /> },
+      { path: '/transactions/exchanges', label: 'Exchanges', icon: <CompareArrowsRounded />, permission: exchangeGrants.batches, view: <ExchangePage /> },
+      { path: '/transactions/review', label: 'Exchange cases', icon: <RuleOutlined />, permission: exchangeGrants.cases, view: <ExchangePage cases /> },
+      { path: '/transactions', label: 'Transactions', icon: <SwapHorizRounded />, permission: exchangeGrants.transactions, view: <TransactionsPage /> },
+    ];
+    for (const { permission, view, ...link } of exchangePages) {
+      pages.push({ ...link, anyOf: [permission], element:
+        <ExchangeAccess key={link.path} permissions={session.permissions} recheck={recheck}>{view}</ExchangeAccess> });
+    }
     pages.push({
       path: '/fees/history', label: 'Fee history', icon: <ReceiptLongRounded />, anyOf: [feeHistoryPermission],
       element: <FeeCalculationHistoryPage permissions={session.permissions} recheck={recheck} />,

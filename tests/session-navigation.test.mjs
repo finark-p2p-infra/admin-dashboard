@@ -21,6 +21,10 @@ async function routesFor(mode) {
 }
 const verification = await routesFor('fee-history-verification');
 const ordinary = await routesFor('production');
+const exchangeLinks = {
+  '/offers': 'exchange.offers.read', '/transactions/exchanges': 'exchange.batches.read',
+  '/transactions/review': 'exchange.cases.read', '/transactions': 'exchange.transactions.read',
+};
 
 /** Render the real workspace with the supplied grants and optional isolated query results. */
 function workspace(path, roles, permissions, { AppRoutes, ColorModeProvider } = verification, client = new QueryClient()) {
@@ -34,7 +38,10 @@ function workspace(path, roles, permissions, { AppRoutes, ColorModeProvider } = 
   client.clear();
   assert.match(html, /aria-label="Account menu"/);
   assert.match(html, /href="\/account"/);
-  assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/(?:history|settings|simulator|revenue)")|offers|deposits|transfers|users-wallets|transactions)/);
+  assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/(?:history|settings|simulator|revenue)")|offers\/|deposits|transfers|users-wallets)/);
+  for (const [path, grant] of Object.entries(exchangeLinks)) {
+    if (!permissions.includes(grant) || AppRoutes === ordinary.AppRoutes) assert.ok(!html.includes('href="' + path + '"'));
+  }
   if (!permissions.some(p => ['fee.pricing.preview', 'fee.participant.preview'].includes(p))) {
     assert.doesNotMatch(html, /href="\/fees\/simulator"/);
   }
@@ -189,4 +196,62 @@ test('Wallet Revenue navigation and direct entry require the exact grant in the 
     assert.match(workspace('/fees/revenue', ['SUPER_ADMIN'], grants), /Page unavailable/);
   }
   assert.match(workspace('/fees/revenue', ['SUPER_ADMIN'], ['wallet.revenue.read'], ordinary), /Page unavailable/);
+});
+
+test('Exchange links and direct pages follow each signed permission, including combined grants', () => {
+  const operational = ['exchange.offers.read', 'exchange.capacity.read', 'exchange.batches.read', 'exchange.cases.read'];
+  const finance = ['exchange.transactions.read', 'exchange.fees.read'];
+  for (const [roles, grants] of [
+    [['OPERATIONS_ADMIN'], operational], [['FINANCE_ADMIN'], finance],
+    [['OPERATIONS_ADMIN', 'FINANCE_ADMIN'], [...operational, ...finance]], [['SUPER_ADMIN'], [...operational, ...finance]],
+    [['SUPER_ADMIN'], []], [['SUPPORT_ADMIN'], ['exchange.transactions.read.all', 'exchange.capacity.read', 'exchange.fees.read']],
+  ]) {
+    const menu = workspace('/account', roles, grants);
+    for (const [path, permission] of Object.entries(exchangeLinks)) {
+      assert.equal(menu.includes('href="' + path + '"'), grants.includes(permission));
+    }
+  }
+  for (const [path, permission] of Object.entries(exchangeLinks)) {
+    const link = path + '?matchId=private-record&transactionId=private-record&batchId=private-record';
+    for (const denied of [workspace(link, ['SUPER_ADMIN'], []), workspace(link, [], [permission], ordinary)]) {
+      assert.match(denied, /Page unavailable/);
+      assert.doesNotMatch(denied, /private-record/);
+    }
+    assert.doesNotMatch(workspace(path, [], [permission]), /Page unavailable|Create offer|Find offers|Cancel offer|Resume settlement/);
+  }
+});
+
+test('read-only offers require a separate capacity grant for summaries and match history', () => {
+  for (const extra of [[], ['exchange.capacity.read']]) {
+    const client = new QueryClient();
+    const offer = { offerId: '00000000-0000-4000-8000-000000000002', userId: 'owner', status: 'OPEN',
+      fromCurrency: 'CAD', toCurrency: 'NGN', totalAmount: '10000000000000.0001', rate: '2.0000',
+      filledAmount: '0', remainingAmount: '10000000000000.0001', expiresAt: null, createdAt: '2026-12-12T14:00:00Z' };
+    client.setQueryData(['offers', 'All', '', { excludeCancelled: false, excludeExpired: false }, 0],
+      { content: [offer], page: 0, totalPages: 1, totalElements: 1 });
+    const page = workspace('/offers', [], ['exchange.offers.read', ...extra], verification, client);
+    assert.match(page, /10000000000000\.0001/);
+    assert.equal(page.includes('View match history'), !!extra.length);
+    assert.equal(page.includes('Offer capacity'), !!extra.length);
+    assert.doesNotMatch(page, /Cancel offer|Create offer|Find offers|Fund recovery/);
+  }
+});
+
+test('batch links and transaction detail do not imply access to case or fee panels', () => {
+  const id = '00000000-0000-4000-8000-000000000003';
+  for (const extra of [[], ['exchange.fees.read'], ['exchange.cases.read']]) {
+    const client = new QueryClient();
+    client.setQueryData(['admin-exchange', id], { batchId: id, status: 'REQUIRES_REVIEW', legs: [
+      { transactionId: id, matchId: id, offerId: id, status: 'REQUIRES_REVIEW' },
+    ] });
+    const detail = workspace('/transactions/exchanges?batchId=' + id, [], ['exchange.batches.read', ...extra], verification, client);
+    assert.equal(detail.includes('Participant fees'), extra.includes('exchange.fees.read'));
+    assert.equal(detail.includes('Open case for match'), extra.includes('exchange.cases.read'));
+    assert.doesNotMatch(detail, /Resume settlement|Retry confirmation|Collect rounding|Release rounding/);
+    const transactions = new QueryClient();
+    transactions.setQueryData(['admin-transaction-history', id], []);
+    const history = workspace('/transactions?transactionId=' + id, [], ['exchange.transactions.read', ...extra], verification, transactions);
+    assert.match(history, /No history recorded/);
+    assert.equal(history.includes('Participant fees'), extra.includes('exchange.fees.read'));
+  }
 });

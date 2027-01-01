@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useExchangePermission, useExchangeRead } from '../../exchanges/ExchangeAccess';
 import { useSearchParams } from 'react-router-dom';
 import { Alert, Box, Button, Card, Chip, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import DateTimeField from '../../../shared/components/DateTimeField';
@@ -20,9 +20,11 @@ export default function TransactionsPage() {
   const [error, setError] = useState('');
   const requestedId = params.get('transactionId') ?? '';
   const selectedId = uuid.test(requestedId) ? requestedId.toLowerCase() : '';
-  const results = useQuery({ queryKey: ['admin-transactions', filters], queryFn: () => searchTransactions(filters), retry: false });
+  const showFees = useExchangePermission('fees');
+  const results = useExchangeRead('transactions', ['admin-transactions', filters], signal => searchTransactions(filters, signal));
   const selected = results.data?.content.find((item) => item.transactionId === selectedId);
-  const history = useQuery({ queryKey: ['admin-transaction-history', selectedId], queryFn: () => transactionHistory(selectedId), enabled: Boolean(selectedId), retry: false });
+  const history = useExchangeRead('transactions', ['admin-transaction-history', selectedId],
+    signal => transactionHistory(selectedId, signal), Boolean(selectedId));
 
   /** Update the shareable history selection without changing other URL parameters. */
   function selectTransaction(transactionId: string) {
@@ -99,7 +101,7 @@ export default function TransactionsPage() {
             <Typography variant="body2">Matcher debit: {selected.matcherDebitAmount}</Typography>
             <Typography variant="caption" color="text.secondary">Currency details are not included in this API response.</Typography>
           </>}
-          {(selected || history.isSuccess) && <ParticipantFees transactionId={selectedId} />}
+          {showFees && (selected || history.isSuccess) && <ParticipantFees transactionId={selectedId} />}
           {history.isFetching && <LoadingStatus label="Loading history…" />}
           {history.isError && <Alert severity="error" sx={{ mt: 2 }}>{history.error instanceof Error ? history.error.message : 'Unable to load history.'} <Button onClick={() => void history.refetch()}>Retry</Button></Alert>}
           {history.isSuccess && <Stack spacing={1.5} sx={{ mt: 2 }}>{history.data.length ? history.data.map((item) => <Box key={item.historyId} sx={{ borderLeft: 2, borderColor: 'primary.main', pl: 1.5 }}><Typography variant="body2" fontWeight={700}>{item.previousStatus ? `${item.previousStatus} → ` : ''}{item.newStatus}</Typography><Typography variant="caption" color="text.secondary">{new Date(item.createdAt).toLocaleString()}</Typography>{item.reason && <Typography variant="body2">{item.reason}</Typography>}</Box>) : <Typography variant="body2" color="text.secondary">No history recorded.</Typography>}</Stack>}

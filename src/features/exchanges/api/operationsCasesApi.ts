@@ -1,3 +1,4 @@
+import { exchangeRead, rehearsal } from './exchangeRead';
 import { parseLosslessJson } from '../../fees/api/feesApi';
 
 export type SettlementOutcome = 'UNKNOWN' | 'FENCED' | 'SETTLED';
@@ -121,7 +122,7 @@ export interface OperationsExchangeCase {
   correlationId: string;
 }
 
-const casesPath = '/internal/matching/operations/exchange-cases';
+const casesPath = rehearsal ? '/internal/matching/operations/exchange-cases' : '/api/v1/admin/exchange-cases';
 const invalidResponse = 'Matching returned invalid exchange case data.';
 const correlationHeader = 'X-Correlation-Id';
 type CaseSnapshot = Pick<OperationsExchangeCase, 'summary' | 'evidence' | 'actions'>;
@@ -379,6 +380,11 @@ async function caseRequest(path: string, method: 'GET' | 'POST', signal?: AbortS
 /** Report case read failures with a trace and safe troubleshooting steps for the shared dashboard operator. */
 async function readCase<T>(path: string, signal: AbortSignal | undefined,
   parse: (data: unknown, reference: string) => T): Promise<T> {
+  if (!rehearsal) {
+    const { body, correlationId } = await exchangeRead(path, signal);
+    try { return parse(body, correlationId); }
+    catch { throw new OperationsCaseError(invalidResponse, correlationId); }
+  }
   const { response, correlationId } = await caseRequest(path, 'GET', signal);
   const status = response.status;
   if (status !== 200) {
@@ -448,6 +454,8 @@ export async function getOperationsExchangeCase(matchId: string, filters: Operat
       actions.reason = reason as string | null;
     }
     const item = { summary: current, evidence, actions, audit, correlationId };
+    // Evidence may describe a possible action. A signed-in read never grants it.
+    if (!rehearsal) return { ...item, actions: { canInvestigate: false, canRecover: false, reason: actions.reason } };
     if (actions.available?.length && !caseAction(item)) throw new Error(invalidResponse);
     return item;
   });
@@ -476,7 +484,7 @@ function receipt(item: CaseSnapshot, action: CaseAction, status: number, data: u
 /** Submit one explicitly confirmed action without retries. Matching rechecks current authority and original terms. */
 export async function submitCaseAction({ item, action }: { item: OperationsExchangeCase; action: CaseAction }): Promise<CaseActionReceipt> {
   const { matchId, batchId } = item.summary;
-  if (!action || !isOperationsCaseId(matchId) || !isOperationsCaseId(batchId) || action !== caseAction(item)) {
+  if (!rehearsal || !action || !isOperationsCaseId(matchId) || !isOperationsCaseId(batchId) || action !== caseAction(item)) {
     throw new OperationsCaseError('Refresh case evidence before choosing an action.', item.correlationId);
   }
   const path = action === 'COMPENSATE' ? `/internal/matching/recovery/batches/${batchId}/legs/${matchId}/recovery`

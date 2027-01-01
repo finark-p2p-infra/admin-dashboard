@@ -1,5 +1,7 @@
 import { useId, useState } from 'react';
-import { useQueries, useQuery } from '@tanstack/react-query';
+import { useExchangeRead } from '../../exchanges/ExchangeAccess';
+import { rehearsal } from '../../exchanges/api/exchangeRead';
+import { useQueries } from '@tanstack/react-query';
 import {
   Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, Stack, Table, TableBody, TableCell,
   TableContainer, TableHead, TableRow, Typography,
@@ -25,21 +27,18 @@ function matcherName(userId: string, profile: UserRecord | undefined): string | 
   return undefined;
 }
 
-/** Show the offer's capacity alongside completed matches, resolving customer names independently. */
+/** Show recorded matcher IDs with completed amounts. Only the rehearsal performs profile lookups. */
 export default function OfferMatchHistoryDialog({ offer, formatDate, onClose }: OfferMatchHistoryDialogProps) {
   const titleId = useId();
   const [page, setPage] = useState(0);
-  const history = useQuery({
-    queryKey: ['offer-match-history', offer.offerId, page],
-    queryFn: () => listOfferMatches(offer.offerId, page),
-    retry: false,
-  });
-  const matches = history.data?.content ?? [];
+  const history = useExchangeRead('capacity', ['offer-match-history', offer.offerId, page],
+    signal => listOfferMatches(offer.offerId, page, signal));
+  const matches = history.isSuccess ? history.data.content : [];
   const matcherIds = Array.from(new Set(matches.map((match) => match.matcherUserId.toLowerCase())));
   const profiles = useQueries({
-    queries: matcherIds.map((userId) => ({ queryKey: ['user', userId], queryFn: () => getUser(userId), retry: false })),
+    queries: !rehearsal ? [] : matcherIds.map((userId) => ({ queryKey: ['user', userId], queryFn: () => getUser(userId), retry: false })),
   });
-  const names = new Map(matcherIds.map((userId, index) => {
+  const names = new Map(!rehearsal ? [] : matcherIds.map((userId, index) => {
     const profile = profiles[index];
     return [userId, profile.isPending ? 'Loading…' : matcherName(userId, profile.data) ?? 'Unavailable'];
   }));
@@ -60,12 +59,12 @@ export default function OfferMatchHistoryDialog({ offer, formatDate, onClose }: 
         {matches.length > 0 && <TableContainer>
           <Table size="small" aria-label="Completed offer matches" sx={{ minWidth: 680 }}>
             <TableHead><TableRow>
-              <TableCell>Matcher ID</TableCell><TableCell>Name</TableCell><TableCell align="right">Amount used</TableCell>
+              <TableCell>Matcher ID</TableCell>{rehearsal && <TableCell>Name</TableCell>}<TableCell align="right">Amount used</TableCell>
               <TableCell>Date and time matched</TableCell><TableCell align="right">Exchange amount</TableCell>
             </TableRow></TableHead>
             <TableBody>{matches.map((match) => <TableRow key={match.matchId}>
               <TableCell component="th" scope="row" sx={{ overflowWrap: 'anywhere' }}>{match.matcherUserId}</TableCell>
-              <TableCell>{names.get(match.matcherUserId.toLowerCase())}</TableCell>
+              {rehearsal && <TableCell>{names.get(match.matcherUserId.toLowerCase())}</TableCell>}
               <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>{match.counterAmount} {offer.toCurrency}</TableCell>
               <TableCell sx={{ whiteSpace: 'nowrap' }}>{formatDate(match.matchedAt)}</TableCell>
               <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>{match.matchedAmount} {offer.fromCurrency}</TableCell>

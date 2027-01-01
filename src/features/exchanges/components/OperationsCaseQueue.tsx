@@ -1,6 +1,6 @@
 import { type FormEvent, useRef, useState } from 'react';
 import { Alert, Box, Button, Card, Chip, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
-import { useQuery } from '@tanstack/react-query';
+import { useExchangeRead } from '../ExchangeAccess';
 import { useSearchParams } from 'react-router-dom';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { isOperationsCaseId, OperationsCaseError, searchOperationsExchangeCases, type OperationsExchangeCaseFilters, type OperationsExchangeCaseSummary } from '../api/operationsCasesApi';
@@ -21,12 +21,8 @@ export default function OperationsCaseQueue() {
   const [transactionId, setTransactionId] = useState('');
   const [invalid, setInvalid] = useState({ batch: false, transaction: false });
   const [filters, setFilters] = useState<OperationsExchangeCaseFilters>({ page: 0, size: pageSize });
-  const query = useQuery({
-    queryKey: ['operations-exchange-cases', { ...filters, offerId }],
-    queryFn: ({ signal }) => searchOperationsExchangeCases({ ...filters, offerId }, signal),
-    enabled: !invalidOffer,
-    retry: false,
-  });
+  const query = useExchangeRead('cases', ['operations-exchange-cases', { ...filters, offerId }],
+    signal => searchOperationsExchangeCases({ ...filters, offerId }, signal), !invalidOffer);
 
   /** A manual lookup can target any offer. Keep the filter only when opening a scoped queue row. */
   function leaveOfferScope(matchId?: string) {

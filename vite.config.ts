@@ -431,6 +431,14 @@ function serviceOrigin(key: keyof typeof proxyDefaults, value: string | undefine
  * configuration exposed to the client is the environment label.
  */
 export default defineConfig(({ mode, command, isPreview }) => {
+  // Session builds must never give the Vite proxy a chance to inject a local actor or bypass Gateway.
+  if (mode === 'fee-history-verification') {
+    return {
+      plugins: [react()],
+      define: { __FEE_CURRENCIES__: JSON.stringify(loadFeeCurrencies()) },
+      server: { host: '127.0.0.1' }, preview: { host: '127.0.0.1' },
+    };
+  }
   const serving = command === 'serve' && !isPreview;
   // An obsolete performance launch must never fall back to development services.
   if (serving && mode.startsWith('fma-')) throw new Error('Use npm run dev or npm run dev:performance.');
@@ -502,7 +510,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     plugins: [localApiRoutes, react()],
     define: {
       'import.meta.env.FULL_AMOUNT_LABEL': JSON.stringify(dashboardPort ? label : ''),
-      __FEE_CURRENCIES__: JSON.stringify(mode === 'fee-history-verification' ? loadFeeCurrencies() : null),
+      __FEE_CURRENCIES__: 'null',
     },
     server: { host: '127.0.0.1', proxy: serverProxy, ...(dashboardPort ? { port: dashboardPort, strictPort: true } : {}) },
     preview: { host: '127.0.0.1', proxy },

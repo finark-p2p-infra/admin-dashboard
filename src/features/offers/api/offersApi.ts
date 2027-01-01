@@ -1,3 +1,4 @@
+import { exchangePath, exchangeRead } from '../../exchanges/api/exchangeRead';
 import { parseFinancialEvidence, parseLosslessJson, participantReceipt } from '../../fees/api/feesApi';
 import { apiRequest, DashboardApiError, isSafeReference } from '../../../shared/http/apiErrors';
 import { amountHint, decimalUnits, isCurrencyScale, matchAmountUnits, sameStoredAmount, type MinorUnits } from '../../../shared/utils/matchAmount';
@@ -208,7 +209,7 @@ function mapOffer(value: unknown): Offer {
 /** Let Offer apply effective status and independent exclusions before counting and paging. */
 export async function listOffers(filters: {
   status?: OfferStatus; userId?: string; excludeCancelled?: boolean; excludeExpired?: boolean; page?: number; size?: number;
-} = {}): Promise<OfferPage> {
+} = {}, signal?: AbortSignal): Promise<OfferPage> {
   const query = new URLSearchParams({ page: String(filters.page ?? 0), size: String(filters.size ?? 20) });
   // Stable sorting makes paginated navigation deterministic when timestamps tie.
   query.append('sort', 'createdAt,desc');
@@ -217,7 +218,7 @@ export async function listOffers(filters: {
   if (filters.userId) query.set('userId', filters.userId);
   if (filters.excludeCancelled) query.set('excludeCancelled', 'true');
   if (filters.excludeExpired) query.set('excludeExpired', 'true');
-  const result = await request(`/api/v1/admin/offers?${query}`) as { content?: unknown; page?: unknown; size?: unknown; totalElements?: unknown } | null;
+  const result = (await exchangeRead(`/api/v1/admin/offers?${query}`, signal, OfferApiError)).body as { content?: unknown; page?: unknown; size?: unknown; totalElements?: unknown } | null;
   const raw = [result?.page, result?.size, result?.totalElements];
   const [page, size, totalElements] = raw.map(Number);
   if (!Array.isArray(result?.content) || !raw.every((v) => typeof v === 'string' && /^\d+$/.test(v))
@@ -244,13 +245,10 @@ function mapOfferMatch(value: unknown, offerId: string): OfferMatch {
 }
 
 /** Request a completed history page or its independent capacity aggregate through the admin gateway. */
-async function readOfferMatchingData(offerId: string, pageQuery?: URLSearchParams): Promise<unknown> {
+async function readOfferMatchingData(offerId: string, signal?: AbortSignal, pageQuery?: URLSearchParams): Promise<unknown> {
   if (!uuidPattern.test(offerId)) throw new OfferApiError('Select a valid offer.');
   const resource = pageQuery ? `matches?${pageQuery}` : 'capacity';
-  const result = await apiRequest(`/internal/admin/exchanges/offers/${offerId}/${resource}`, {
-    service: 'Matching', error: OfferApiError, expectedStatus: 200, parse: parseLosslessJson,
-    init: { method: 'GET', credentials: 'same-origin', redirect: 'error', cache: 'no-store', headers: { Accept: 'application/json' } },
-  });
+  const result = await exchangeRead(`${exchangePath}/offers/${offerId.toLowerCase()}/${resource}`, signal, OfferApiError);
   return result.body;
 }
 
@@ -263,8 +261,8 @@ function sameAmount(actual: string, expected: string): boolean {
 }
 
 /** Reject stale or unrelated summaries. Offer may withhold the full remainder based on either currency. */
-export async function getOfferCapacity(offer: Offer): Promise<OfferCapacity> {
-  const data = await readOfferMatchingData(offer.offerId) as OfferCapacity | null;
+export async function getOfferCapacity(offer: Offer, signal?: AbortSignal): Promise<OfferCapacity> {
+  const data = await readOfferMatchingData(offer.offerId, signal) as OfferCapacity | null;
   const active = offer.status === 'OPEN' || offer.status === 'PARTIALLY_FILLED';
   if (!data || data.offerId !== offer.offerId || data.currency !== offer.fromCurrency || !/^[A-Z]{3}$/.test(data.currency)
       || data.status !== offer.status || !offerStatuses.includes(data.status)
@@ -278,11 +276,11 @@ export async function getOfferCapacity(offer: Offer): Promise<OfferCapacity> {
 }
 
 /** Read one page of completed matches for an offer, preserving Matching's ordering and exact decimals. */
-export async function listOfferMatches(offerId: string, page = 0): Promise<OfferMatchPage> {
+export async function listOfferMatches(offerId: string, page = 0, signal?: AbortSignal): Promise<OfferMatchPage> {
   if (!Number.isSafeInteger(page) || page < 0) throw new OfferApiError('Select a valid offer and match history page.');
   const size = 20;
   const query = new URLSearchParams({ page: String(page), size: String(size) });
-  const result = await readOfferMatchingData(offerId, query) as { content?: unknown; page?: unknown; size?: unknown;
+  const result = await readOfferMatchingData(offerId, signal, query) as { content?: unknown; page?: unknown; size?: unknown;
     totalElements?: unknown; totalPages?: unknown; first?: unknown; last?: unknown } | null;
   const raw = [result?.page, result?.size, result?.totalElements, result?.totalPages];
   if (!Array.isArray(result?.content) || !raw.every((value) => typeof value === 'string' && /^\d+$/.test(value))

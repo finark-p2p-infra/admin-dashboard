@@ -2,7 +2,9 @@ import { type FormEvent, useState } from 'react';
 import { Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material';
 import { fullAmountLabel } from '../../../shared/fullAmount';
 import { resolveRounding, roundingAction } from '../api/adminExchangesApi';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { rehearsal } from '../api/exchangeRead';
+import { useExchangePermission, useExchangeRead } from '../ExchangeAccess';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Alert, Box, Button, Card, Chip, Divider, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import CaseFields from './CaseFields';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
@@ -11,7 +13,7 @@ import { exchangeResolutions, getAdminExchange, searchAdminExchanges, type Admin
 import { resumeExchangeConfirmation, savedExchangeConfirmations } from '../api/exchangeConfirmations';
 import { caseDate, readableCaseCode } from '../casePresentation';
 
-/** Restrict replay to eligible confirmations and never look up a retired quote link as a batch. */
+/** Read batch history and legs. Only the standalone rehearsal may consult saved quote confirmations. */
 export default function ExchangeHistoryView({ initialStatus, initialReference, isQuoteLink, onOpenCase }: {
   initialStatus: string; initialReference: string; isQuoteLink: boolean; onOpenCase: (matchId: string) => void;
 }) {
@@ -23,14 +25,14 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, i
   const [reference, setReference] = useState(defaultReference);
   const [filters, setFilters] = useState<ExchangeFilters>({ page: 0, size: 20, status: defaultStatus || undefined });
   const [selectedReference, setSelectedReference] = useState<string | null>(defaultReference || null);
-  const confirmations = savedExchangeConfirmations();
+  const confirmations = rehearsal ? savedExchangeConfirmations() : [];
   const savedQuote = confirmations.find(item => item.quoteId.toLowerCase() === selectedReference);
   const unknownQuotes = confirmations.filter(item => !item.batchId);
   const selectingQuote = savedQuote || (isQuoteLink && selectedReference === defaultReference);
   const selectedBatchId = selectingQuote ? savedQuote?.batchId?.toLowerCase() ?? null : selectedReference;
-  const list = useQuery({ queryKey: ['admin-exchanges', filters], queryFn: () => searchAdminExchanges(filters), retry: false });
-  const detail = useQuery({ queryKey: ['admin-exchange', selectedBatchId], queryFn: () => getAdminExchange(selectedBatchId!),
-    enabled: !!selectedBatchId, retry: false });
+  const list = useExchangeRead('batches', ['admin-exchanges', filters], signal => searchAdminExchanges(filters, signal));
+  const detail = useExchangeRead('batches', ['admin-exchange', selectedBatchId],
+    signal => getAdminExchange(selectedBatchId!, signal), !!selectedBatchId);
   const exchange = detail.isSuccess ? detail.data : undefined;
   // A rejected leg can report a returned hold while later offers can still proceed.
   // Only the operational resolution and the closed-queue marker restrict an otherwise processing replay.
@@ -41,7 +43,7 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, i
     item.quoteId === exchange.quoteId && item.userId === exchange.userId && (!item.batchId || item.batchId === exchange.batchId)) : undefined;
   const confirmation = selectedBatchId ? pendingConfirmation : savedQuote;
   const replay = useMutation({
-    mutationFn: resumeExchangeConfirmation,
+    mutationFn: rehearsal ? resumeExchangeConfirmation : undefined,
     networkMode: 'always',
     retry: false,
     /** Retire only the expired selection, or open the reported batch and refresh settlement views. */
@@ -157,7 +159,7 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, i
         <Typography variant="h6" component="h2">Exchange details</Typography>
         <Stack direction="row" gap={1} flexWrap="wrap">
           {selectedBatchId && <Button variant="outlined" disabled={detail.isFetching} onClick={refreshStatus}>Refresh status</Button>}
-          {confirmation && <Button variant="outlined" disabled={replay.isPending || detail.isFetching}
+          {rehearsal && confirmation && <Button variant="outlined" disabled={replay.isPending || detail.isFetching}
             onClick={() => replay.mutate(selectedBatchId ? { ...confirmation, batchId: selectedBatchId } : confirmation)}>
             {selectedBatchId ? 'Resume settlement' : 'Retry confirmation'}
           </Button>}
@@ -171,7 +173,7 @@ export default function ExchangeHistoryView({ initialStatus, initialReference, i
         {detail.error instanceof Error ? detail.error.message : 'Unable to load the exchange.'}
       </Alert>}
       {detail.isSuccess && <HistoricalExchange exchange={detail.data} onOpenCase={onOpenCase} />}
-      {fullAmountLabel && detail.isSuccess && <RoundingControl key={detail.data.batchId} exchange={detail.data} fetching={detail.isFetching} />}
+      {rehearsal && fullAmountLabel && detail.isSuccess && <RoundingControl key={detail.data.batchId} exchange={detail.data} fetching={detail.isFetching} />}
     </Card>}
   </Stack>;
 }
@@ -305,6 +307,8 @@ function HistoryAmounts({ exchange }: { exchange: AdminExchange }) {
 
 /** Show settlement, recorded execution and audited leg decisions without treating skipped amounts as transfers. */
 function HistoricalExchange({ exchange, onOpenCase }: { exchange: AdminExchange; onOpenCase: (matchId: string) => void }) {
+  const showFees = useExchangePermission('fees');
+  const canReview = useExchangePermission('cases');
   return <Stack spacing={1.3}>
     <Typography sx={{ overflowWrap: 'anywhere' }}>Exchange: {exchange.batchId}</Typography>
     <Typography sx={{ overflowWrap: 'anywhere' }}>User: {exchange.userId}</Typography>
@@ -324,11 +328,11 @@ function HistoricalExchange({ exchange, onOpenCase }: { exchange: AdminExchange;
           : recovery === 'FUNDS_RETURNED' ? <Typography>Returned to available balance · {leg.counterAmount} {exchange.sourceCurrency}</Typography>
           : <Typography>{leg.status === 'SETTLED' ? 'Gross settled' : 'Planned exchange'} · {leg.counterAmount} {exchange.sourceCurrency} → {leg.matchedAmount} {exchange.targetCurrency} · Rate: {leg.rate}</Typography>}
         <Typography sx={{ overflowWrap: 'anywhere' }}>Transaction: {leg.transactionId ?? 'Unavailable'}</Typography>
-        {(recovery === 'RECOVERY_PENDING' || (!recovery && (leg.status === 'REQUIRES_REVIEW' || leg.status === 'DISPATCH_PENDING'))) && <Button size="small"
+        {canReview && (recovery === 'RECOVERY_PENDING' || (!recovery && (leg.status === 'REQUIRES_REVIEW' || leg.status === 'DISPATCH_PENDING'))) && <Button size="small"
           aria-label={'Open case for match ' + leg.matchId} onClick={() => onOpenCase(leg.matchId)}>
           Open case
         </Button>}
-        {leg.transactionId && <ParticipantFees transactionId={leg.transactionId} />}
+        {showFees && leg.transactionId && <ParticipantFees transactionId={leg.transactionId} />}
       </Box>;
     })}
   </Stack>;

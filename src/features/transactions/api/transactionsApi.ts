@@ -1,5 +1,4 @@
-import { apiRequest } from '../../../shared/http/apiErrors';
-import { parseLosslessJson } from '../../fees/api/feesApi';
+import { exchangeRead, transactionPath } from '../../exchanges/api/exchangeRead';
 
 export interface Transaction {
   transactionId: string; transactionRef: string; matchId: string; status: string;
@@ -21,18 +20,13 @@ function object(value: unknown): value is Record<string, unknown> { return value
 function decimal(value: unknown): value is string { return typeof value === 'string' && amount.test(value); }
 /** Validate ISO timestamps before displaying or accepting them. */
 function timestamp(value: unknown): value is string { return typeof value === 'string' && Number.isFinite(Date.parse(value)); }
-/** Read JSON losslessly and surface service failures to the operator. */
-async function request(path: string): Promise<unknown> {
-  const result = await apiRequest(path, { service: 'Settlement', init: { method: 'GET' }, parse: parseLosslessJson });
-  return result.body;
-}
 /** Search the Settlement admin API with supported filters and server-side pagination. */
-export async function searchTransactions(filters: TransactionFilters): Promise<TransactionPage> {
+export async function searchTransactions(filters: TransactionFilters, signal?: AbortSignal): Promise<TransactionPage> {
   if (filters.userId && !uuid.test(filters.userId)) throw new Error('Enter a valid user ID.');
   if (!Number.isSafeInteger(filters.page) || filters.page < 0) throw new Error('Invalid page.');
   const query = new URLSearchParams({ page: String(filters.page), size: '20', sort: 'createdAt,desc' });
   for (const key of ['userId', 'status', 'fromDate', 'toDate'] as const) if (filters[key]) query.set(key, filters[key]!);
-  const value = await request(`/internal/admin/transactions?${query}`);
+  const { body: value } = await exchangeRead(`${transactionPath}?${query}`, signal);
   if (!object(value) || !Array.isArray(value.content) || !value.content.every(validTransaction)
       || !['page', 'totalPages', 'totalElements'].every((key) => typeof value[key] === 'string' && /^\d+$/.test(value[key] as string) && Number.isSafeInteger(Number(value[key])))
       || typeof value.first !== 'boolean' || typeof value.last !== 'boolean') throw new Error('Settlement service returned an invalid transaction page.');
@@ -48,11 +42,11 @@ function validTransaction(value: unknown): boolean {
     && (value.completedAt === null || timestamp(value.completedAt));
 }
 /** Retrieve ordered history entries for one exact transaction. */
-export async function transactionHistory(id: string): Promise<TransactionHistory[]> {
+export async function transactionHistory(id: string, signal?: AbortSignal): Promise<TransactionHistory[]> {
   if (!uuid.test(id)) throw new Error('Invalid transaction ID.');
-  const value = await request(`/internal/admin/transactions/${id}/history`);
+  const { body: value } = await exchangeRead(`${transactionPath}/${id.toLowerCase()}/history`, signal);
   if (!Array.isArray(value) || !value.every((row) => object(row) && typeof row.historyId === 'string' && uuid.test(row.historyId)
-    && row.transactionId === id && (row.previousStatus === null || typeof row.previousStatus === 'string')
+    && row.transactionId === id.toLowerCase() && (row.previousStatus === null || typeof row.previousStatus === 'string')
     && typeof row.newStatus === 'string' && (row.reason === null || typeof row.reason === 'string') && timestamp(row.createdAt)))
     throw new Error('Settlement service returned invalid transaction history.');
   return value as TransactionHistory[];

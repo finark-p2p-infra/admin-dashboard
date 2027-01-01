@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, Card, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Stack, Typography } from '@mui/material';
-import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useExchangeRead } from '../ExchangeAccess';
+import { rehearsal } from '../api/exchangeRead';
+import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
 import CaseFields from './CaseFields';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import {
@@ -12,21 +14,18 @@ import {
 
 const auditSize = 10;
 
-/** Observe the original case and issue one confirmed Matching command per operator decision. */
+/** Read the original evidence and audit page. Only the separate local rehearsal offers commands. */
 export default function OperationsCaseDetail({ matchId, onClose }: { matchId: string; onClose: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [auditPage, setAuditPage] = useState(0);
   const startingRecovery = useRef(false);
   const queryClient = useQueryClient();
-  const query = useQuery({
-    queryKey: ['operations-exchange-case', matchId, auditPage],
-    queryFn: ({ signal }) => getOperationsExchangeCase(matchId, { auditPage, auditSize }, signal),
-    retry: false,
-  });
+  const query = useExchangeRead('cases', ['operations-exchange-case', matchId, auditPage],
+    signal => getOperationsExchangeCase(matchId, { auditPage, auditSize }, signal));
   const mutationKey = ['operations-case-action', matchId];
   const recovery = useMutation({
     mutationKey,
-    mutationFn: submitCaseAction,
+    mutationFn: rehearsal ? submitCaseAction : undefined,
     networkMode: 'always',
     retry: false,
     /** A lost reply can cover a committed action. Re-read evidence and affected records on every outcome. */
@@ -53,7 +52,7 @@ export default function OperationsCaseDetail({ matchId, onClose }: { matchId: st
   const receipt = recovery.data;
   const notice = receipt && query.data?.actions.reason !== 'EVIDENCE_CONFLICT'
     && caseActionNotice(receipt, query.data?.evidence.recovery);
-  const action = query.isSuccess && !query.isFetching ? caseAction(query.data) : null;
+  const action = rehearsal && query.isSuccess && !query.isFetching ? caseAction(query.data) : null;
   // A stale refresh must not re-offer a command that just completed.
   const confirmed = receipt && ('outcome' in receipt || receipt.recovery.status === 'COMPLETED');
   const available = confirmed && action === recovery.variables?.action ? null : action;
@@ -153,7 +152,7 @@ function CaseEvidence({ item, action, onConfirm, recovering }: {
       {recovery && <Chip variant="outlined" size="small" sx={{ mt: 0.75 }} label={recoveryLabel(recovery.status)}
         color={recovery.status === 'COMPLETED' ? 'success' : 'warning'} />}
       {recovery?.status !== 'COMPLETED' && <Typography variant="body2" sx={{ mt: 0.75 }}>
-        {recoveryAvailability(item)}
+        {rehearsal ? recoveryAvailability(item) : 'Read-only evidence. Recovery actions are unavailable here.'}
       </Typography>}
       {recovery && <CaseFields fields={[
         ['Recovery ID', recovery.recoveryId],

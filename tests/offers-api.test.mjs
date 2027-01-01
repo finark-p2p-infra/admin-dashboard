@@ -51,7 +51,9 @@ test('offer capacity uses one read-only aggregate and preserves exact settled, p
     claimedAmount: '123456789012345.6789', settledAmount: '123456789012345.6788',
     pendingAmount: '0.0001', remainingAmount: '0.5000', availableAmount: '0.5',
   });
+  assert.ok(calls[0].init.signal instanceof AbortSignal);
   assert.deepEqual(calls, [{ url: `/internal/admin/exchanges/offers/${matchedOfferId}/capacity`, init: {
+    mode: 'same-origin', referrerPolicy: 'no-referrer', signal: calls[0].init.signal,
     method: 'GET', credentials: 'same-origin', redirect: 'error', cache: 'no-store', headers: { Accept: 'application/json', 'X-Correlation-ID': calls[0].init.headers['X-Correlation-ID'] },
   } }]);
 });
@@ -138,7 +140,7 @@ test('offer match history distinguishes empty pages from unavailable or invalid 
   globalThis.fetch = async () => matchHistoryResponse('', empty.replace('"page":0', '"page":1'));
   await assert.rejects(api.listOfferMatches(matchedOfferId), /invalid match history pagination/);
   globalThis.fetch = async () => new Response('upstream diagnostic', { status: 503 });
-  await assert.rejects(api.listOfferMatches(matchedOfferId), { message: /^Matching request failed .*Reference [a-f0-9-]{36}$/, status: 503 });
+  await assert.rejects(api.listOfferMatches(matchedOfferId), { message: /^Exchange request failed .*Reference [a-f0-9-]{36}$/, status: 503 });
 });
 
 test('offer listing uses admin filters and preserves decimal precision', async () => {
