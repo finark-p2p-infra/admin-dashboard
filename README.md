@@ -52,8 +52,27 @@ Deposit pages closed. The signed-in workspace uses the bundled Commons currency 
 | Both `deposit.records.read` and `deposit.payment-history.read` | Open **View payment history** on a provider deposit to read stored events in receipt order. |
 
 The history grant alone gives no page access. **Refresh status** reloads the saved deposit.
-It never asks a provider for a new status or checks a Wallet receipt. Approval, rejection and
-credit recovery remain unavailable.
+It never asks a provider for a new status or checks a Wallet receipt.
+
+### Manage a deposit
+
+After [management routing is activated](https://github.com/finark-p2p-infra/API/blob/main/docs/authentication/deposit-administration.md#phase-13e-gateway-and-local-https),
+sign in again. Open **Deposits**, then **View**. Each action also requires the records read grant
+and current evidence from Deposit.
+
+| Permission | Action |
+| --- | --- |
+| `deposit.records.approve` | On a pending manual deposit created by another known administrator, enter the exact gross amount and confirm receipt before approving the net Wallet credit. |
+| `deposit.records.reject` | Give a reason and confirm rejection of a pending manual deposit. |
+| `deposit.payment.check` | **Check payment status** asks the original simulator about an unresolved collection. A verified success can initiate the first Wallet credit. |
+| `deposit.wallet-credit.check` | **Check Wallet credit** looks for the original receipt. It can complete the deposit without posting another credit. |
+| `deposit.wallet-credit.recover` | Review the eligible record version, original reference and terms. Enter a reason and confirm that the payment has not been reversed. A resume requires fresh confirmation. |
+
+Keep the tab open after a lost decision response. Return as the same administrator and choose
+**Check deposit status**. If still pending, **Retry same request** preserves the original key
+and terms. If already decided, review the evidence before acknowledging it. For a lost enquiry
+or recovery response, refresh the saved record before taking any further action. No command is
+automatically retried. Keep private customer information out of notes and reasons.
 
 ### Create a deposit
 

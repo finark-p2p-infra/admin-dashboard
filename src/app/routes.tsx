@@ -81,7 +81,7 @@ export function AppRoutes({ session, signOut, recheck }: {
     }, {
       path: '/deposits', label: 'Deposits', icon: <ArrowDownwardRounded />, anyOf: [depositGrants.records],
       element: <AdminReadAccess key="deposits" service="Deposit" permissions={session.permissions} recheck={recheck}>
-        <DepositsPage canCreate={createDeposit} />
+        <DepositsPage canCreate={createDeposit} session={session} />
       </AdminReadAccess>,
     }, {
       path: '/transfers', label: 'Transfers', icon: <ArrowUpwardRounded />, anyOf: [transferGrants.records],

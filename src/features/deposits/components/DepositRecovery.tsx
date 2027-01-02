@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle,
   FormControlLabel, Stack, TextField, Typography } from '@mui/material';
+import { rehearsal } from '../../../shared/fullAmount';
 import { canRecover, validRecoveryReason, type Deposit } from '../api/depositsApi';
 
 interface Props {
@@ -36,7 +37,7 @@ export default function DepositRecovery({ deposit, disabled, onConfirm }: Props)
     </Alert>}
     {recovery.action === 'NONE' && deposit.status === 'CREDIT_PENDING' &&
       <Alert severity="warning">Recovery is unavailable. Investigate the original Wallet credit.</Alert>}
-    {recovery.reference && <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+    {rehearsal && recovery.reference && <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
       Recovery reference {recovery.reference}
     </Typography>}
     {canRecover(deposit) && <>
@@ -49,6 +50,8 @@ export default function DepositRecovery({ deposit, disabled, onConfirm }: Props)
               <Typography fontWeight={700}>{deposit.amount} {deposit.currency} · {deposit.status.replaceAll('_', ' ')}</Typography>
               <Typography variant="body2">Deposit {deposit.depositReference}</Typography>
               <Typography variant="body2">Customer {deposit.userId}</Typography>
+              <Typography variant="body2">Record version {recovery.version}</Typography>
+              {recovery.reference && <Typography variant="body2">Recovery reference {recovery.reference}</Typography>}
             </Box>
             <Alert severity="warning">Wallet will check the original credit. If missing and eligible,
               it will add {deposit.pricing?.netAmount ?? deposit.amount} {deposit.currency} to this customer’s available balance.</Alert>

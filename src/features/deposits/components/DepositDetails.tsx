@@ -3,14 +3,15 @@ import { Link } from 'react-router-dom';
 import ArrowOutwardRounded from '@mui/icons-material/ArrowOutwardRounded';
 import ReceiptLongRounded from '@mui/icons-material/ReceiptLongRounded';
 import RefreshRounded from '@mui/icons-material/RefreshRounded';
-import { alpha, Alert, Box, Button, Card, Chip, Divider, Stack, TextField, Typography } from '@mui/material';
+import { alpha, Alert, Box, Button, Card, Checkbox, Chip, Divider, FormControlLabel, Stack, TextField, Typography } from '@mui/material';
 import DepositRecovery from './DepositRecovery';
 import PaymentHistory from './PaymentHistory';
 import { displayAmount, sameStoredAmount } from '../../../shared/utils/matchAmount';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { rehearsal } from '../../../shared/fullAmount';
 import { useAdminPermission } from '../../../shared/http/AdminReadAccess';
-import { canCheckCredit, canCheckPayment, depositGrants, type Deposit, type DepositAction, type DepositAttempt } from '../api/depositsApi';
+import type { AdminSession } from '../../session/sessionApi';
+import { allowsDepositAction, hasDepositGrant, depositGrants, type Deposit, type DepositAction, type DepositAttempt } from '../api/depositsApi';
 
 const states = {
   INITIATED: { label: 'Initiated', color: 'default', title: 'Review has not started', description: 'The deposit is waiting to enter the review queue.' },
@@ -35,6 +36,7 @@ interface DepositDetailsProps {
   error?: string;
   onRefresh: () => void;
   commands?: {
+    session?: AdminSession;
     actionFeedback: ReactNode;
     actionsDisabled: boolean;
     onAction: SubmitAction;
@@ -72,6 +74,7 @@ export default function DepositDetails({ deposit, scale, loading, refreshing, er
   const showHistory = useAdminPermission(depositGrants.history);
   const state = deposit && depositState(deposit);
   const payment = deposit?.payment;
+  const session = commands?.session;
 
   return (
     <Card variant="outlined" component="section" aria-labelledby="deposit-details-heading">
@@ -95,7 +98,7 @@ export default function DepositDetails({ deposit, scale, loading, refreshing, er
       <Stack spacing={2.5} sx={{ p: { xs: 2, sm: 3 } }}>
         {loading && <LoadingStatus label="Loading deposit…" />}
         {error && <Alert severity="error">{error}</Alert>}
-        {rehearsal && commands?.actionFeedback}
+        {commands?.actionFeedback}
         {deposit && <>
           {payment?.reviewRequired && <Alert severity="warning">
             Payment evidence requires investigation.
@@ -134,6 +137,14 @@ export default function DepositDetails({ deposit, scale, loading, refreshing, er
                 <Box><Box component="dt">Created</Box><Box component="dd">{dateFormat.format(new Date(deposit.createdAt))}</Box></Box>
                 <Box><Box component="dt">Deposit ID</Box><Box component="dd">{deposit.depositId}</Box></Box>
                 <Box><Box component="dt">User ID</Box><Box component="dd">{deposit.userId}</Box></Box>
+                {!rehearsal && <>
+                  <Box><Box component="dt">Created by</Box><Box component="dd">{deposit.createdByAdminId ?? 'Unknown'}</Box></Box>
+                  <Box><Box component="dt">Decision by</Box><Box component="dd">{deposit.decidedByAdminId
+                    ?? (payment ? 'Provider verification' : deposit.status === 'PENDING' ? 'Awaiting decision' : 'Unknown')}</Box></Box>
+                  {deposit.recovery && <Box><Box component="dt">Recovery</Box><Box component="dd">
+                    {{ NONE: 'No action available', WAIT: 'In progress', RECOVER: 'Eligible for review', RESUME: 'Awaiting confirmation to resume' }[deposit.recovery.action]}
+                  </Box></Box>}
+                </>}
                 {!rehearsal && deposit.recovery?.reference && <Box>
                   <Box component="dt">Recovery reference</Box><Box component="dd">{deposit.recovery.reference}</Box>
                 </Box>}
@@ -153,7 +164,7 @@ export default function DepositDetails({ deposit, scale, loading, refreshing, er
                 <Box><Box component="dt">Payment created</Box><Box component="dd">{dateFormat.format(new Date(payment.createdAt))}</Box></Box>
                 <Box><Box component="dt">Last payment update</Box><Box component="dd">{dateFormat.format(new Date(payment.updatedAt))}</Box></Box>
                 <Box><Box component="dt">Payment ID</Box><Box component="dd">{payment.paymentId}</Box></Box>
-                <Box><Box component="dt">Wallet credit reference</Box><Box component="dd">{payment.walletCreditReference}</Box></Box>
+                {rehearsal && <Box><Box component="dt">Wallet credit reference</Box><Box component="dd">{payment.walletCreditReference}</Box></Box>}
                 {payment.walletLedgerReference && <Box><Box component="dt">Wallet ledger entry</Box>
                   <Box component="dd">{payment.walletLedgerReference}</Box></Box>}
               </Box> : null}
@@ -167,16 +178,17 @@ export default function DepositDetails({ deposit, scale, loading, refreshing, er
             <PaymentHistory key={payment.paymentId} depositId={deposit.depositId}
               paymentId={payment.paymentId} reference={deposit.depositReference} />
           </Box>}
-          {rehearsal && commands && <>
-            {canCheckPayment(deposit) && <Stack spacing={1} alignItems="flex-start">
-              <Typography variant="body2" color="text.secondary">
-                Checking with the original provider can credit the wallet if the collection is confirmed.
-              </Typography>
+          {commands && <>
+            {allowsDepositAction('payment', deposit, session) && <Stack spacing={1.5} alignItems="flex-start">
+              <Alert severity="warning">Checking the original simulated payment can start the first Wallet credit
+                of {formatAmount(deposit.pricing?.netAmount ?? deposit.amount, scale)} {deposit.currency} if payment is confirmed.
+                This will not collect another payment.</Alert>
               <Button variant="contained" disabled={commands.actionsDisabled}
                 onClick={commands.onCheckPayment}>Check payment status</Button>
             </Stack>}
-            <DepositActions key={deposit.depositId} deposit={deposit} disabled={commands.actionsDisabled} onAction={commands.onAction} />
-            {deposit.recovery && <DepositRecovery key={JSON.stringify([deposit.depositId, deposit.userId, deposit.depositReference,
+            <DepositActions key={JSON.stringify([deposit.depositId, deposit.status, deposit.amount, deposit.createdByAdminId,
+              deposit.recovery?.version])} deposit={deposit} session={session} disabled={commands.actionsDisabled} onAction={commands.onAction} />
+            {deposit.recovery && hasDepositGrant('recover', session) && <DepositRecovery key={JSON.stringify([deposit.depositId, deposit.userId, deposit.depositReference,
               deposit.status, deposit.amount, deposit.currency, deposit.pricing, payment, deposit.recovery])}
               deposit={deposit} disabled={commands.actionsDisabled} onConfirm={commands.onRecover} />}
           </>}
@@ -187,48 +199,72 @@ export default function DepositDetails({ deposit, scale, loading, refreshing, er
 }
 
 /** Restrict approval and rejection to manual funding. Wallet checks can apply to either source. */
-function DepositActions({ deposit, disabled, onAction }: { deposit: Deposit; disabled: boolean; onAction: SubmitAction }) {
-  const [amount, setAmount] = useState<string | undefined>(undefined);
+function DepositActions({ deposit, session, disabled, onAction }: {
+  deposit: Deposit; session?: AdminSession; disabled: boolean; onAction: SubmitAction;
+}) {
+  const [amount, setAmount] = useState(rehearsal ? deposit.amount : '');
+  const [received, setReceived] = useState(rehearsal);
+  const [rejecting, setRejecting] = useState(rehearsal);
   const [note, setNote] = useState('');
   const [reason, setReason] = useState('');
-  const confirmedAmount = amount ?? deposit.amount;
-  const matchesDeposit = sameStoredAmount(deposit.amount, confirmedAmount.trim());
-  const canApprove = deposit.status === 'PENDING' || deposit.status === 'VERIFIED';
-  const canReject = deposit.status === 'PENDING';
+  const matchesDeposit = sameStoredAmount(deposit.amount, amount.trim());
+  const canApprove = allowsDepositAction('approve', deposit, session);
+  const canReject = allowsDepositAction('reject', deposit, session);
 
   /** Require the original deposit value even when that historical amount exceeds today's minor units. */
   function approve(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!disabled && matchesDeposit) onAction('approve', { confirmedAmount: confirmedAmount.trim(), adminNote: note });
+    if (canApprove && !disabled && matchesDeposit && received) onAction('approve', { confirmedAmount: amount.trim(), adminNote: note });
   }
 
   /** Require a nonblank rejection reason before sending the review decision. */
   function reject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!disabled && reason.trim()) onAction('reject', { rejectionReason: reason.trim() });
+    if (canReject && !disabled && reason.trim() && rejecting) onAction('reject', { rejectionReason: reason.trim() });
   }
 
-  if (canCheckCredit(deposit)) {
-    return <Box><Button variant="contained" disabled={disabled} onClick={() => onAction('check-credit', {})}>Check credit status</Button></Box>;
+  if (allowsDepositAction('check-credit', deposit, session)) {
+    return <Stack spacing={1.5} alignItems="flex-start">
+      <Typography variant="body2" color="text.secondary">
+        Look up the original Wallet receipt. A match can complete this deposit. This check cannot send another credit.
+      </Typography>
+      <Button variant="contained" disabled={disabled} onClick={() => onAction('check-credit', {})}>
+        {rehearsal ? 'Check credit status' : 'Check Wallet credit'}
+      </Button>
+    </Stack>;
   }
-  if (deposit.paymentSource === 'PROVIDER' || !canApprove) return null;
+  const independence = !canApprove && deposit.paymentSource === 'MANUAL' && deposit.status === 'PENDING'
+    && hasDepositGrant('approve', session) && !deposit.decidedByAdminId;
+  if (!canApprove && !canReject && !independence) return null;
 
   return (
     <Box component="section" aria-label="Review actions">
       <Divider sx={{ mb: 2 }} />
       <Typography component="h3" variant="subtitle2" sx={{ mb: 1.25 }}>Review actions</Typography>
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: canReject ? 'repeat(2, minmax(0, 1fr))' : 'minmax(0, 520px)' }, gap: 1.5 }}>
-        <Stack component="form" onSubmit={approve} spacing={1.5} sx={{ p: 2, border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
+      {independence && <Alert severity="info" sx={{ mb: 2 }}>{deposit.createdByAdminId
+        ? 'You created this deposit. A different administrator must approve it.'
+        : 'Approval is unavailable because the original administrator is unknown.'}</Alert>}
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: canApprove && canReject ? 'repeat(2, minmax(0, 1fr))' : 'minmax(0, 520px)' }, gap: 1.5 }}>
+        {canApprove && <Stack component="form" onSubmit={approve} spacing={1.5} sx={{ p: 2, border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
           <Typography fontWeight={700}>Approve deposit</Typography>
-          <TextField label="Confirmed amount" value={confirmedAmount} onChange={(event) => setAmount(event.target.value)} size="small"
-            error={!matchesDeposit} helperText={`Must match the recorded ${deposit.amount} ${deposit.currency}.`} slotProps={{ htmlInput: { inputMode: 'decimal' } }} disabled={disabled} />
+          <TextField required label="Confirmed amount" value={amount} onChange={event => {
+            setAmount(event.target.value); setReceived(rehearsal);
+          }} size="small" error={Boolean(amount) && !matchesDeposit} helperText={`Must match the recorded ${deposit.amount} ${deposit.currency}.`} slotProps={{ htmlInput: { inputMode: 'decimal' } }} disabled={disabled} />
           <TextField label="Admin note" value={note} onChange={(event) => setNote(event.target.value)} size="small" placeholder="Optional" disabled={disabled} />
-          <Button type="submit" variant="contained" disabled={disabled || !matchesDeposit} sx={{ alignSelf: 'flex-start' }}>Approve and credit wallet</Button>
-        </Stack>
+          {!rehearsal && <FormControlLabel disabled={disabled || !matchesDeposit}
+            control={<Checkbox checked={received} onChange={event => setReceived(event.target.checked)} />}
+            label={`I verified receipt of ${deposit.amount} ${deposit.currency}. Approval can credit ${deposit.pricing?.netAmount ?? deposit.amount} ${deposit.currency} to this customer’s Wallet.`} />}
+          <Button type="submit" variant="contained" disabled={disabled || !matchesDeposit || !received} sx={{ alignSelf: 'flex-start' }}>Approve and credit wallet</Button>
+        </Stack>}
         {canReject && <Stack component="form" onSubmit={reject} spacing={1.5} sx={{ p: 2, border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
           <Typography fontWeight={700}>Reject deposit</Typography>
-          <TextField label="Rejection reason" value={reason} onChange={(event) => setReason(event.target.value)} size="small" multiline minRows={2} disabled={disabled} />
-          <Button type="submit" color="error" variant="outlined" disabled={disabled || !reason.trim()} sx={{ alignSelf: 'flex-start' }}>Reject deposit</Button>
+          <TextField required label="Rejection reason" value={reason} onChange={event => {
+            setReason(event.target.value); setRejecting(rehearsal);
+          }} size="small" multiline minRows={2} disabled={disabled} />
+          {!rehearsal && <FormControlLabel disabled={disabled || !reason.trim()}
+            control={<Checkbox checked={rejecting} onChange={event => setRejecting(event.target.checked)} />}
+            label="I confirm rejection of this deposit without a Wallet credit." />}
+          <Button type="submit" color="error" variant="outlined" disabled={disabled || !reason.trim() || !rejecting} sx={{ alignSelf: 'flex-start' }}>Reject deposit</Button>
         </Stack>}
       </Box>
     </Box>

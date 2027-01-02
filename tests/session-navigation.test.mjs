@@ -312,7 +312,7 @@ test('only complete creation grants expose the queue action and direct deposit e
   assert.doesNotMatch(form, /Approve deposit|proof upload|Simulated pay-in/);
 });
 
-test('Deposit review never restores a command or offers writes and gates only provider history separately', () => {
+test('Deposit reads alone never restore a command or offer writes and gate provider history separately', () => {
   const id = 'abcdef01-0000-4000-8000-000000000010';
   const base = { depositId: id, userId: id, depositReference: 'MANUAL-1', proofFileUrl: 'https://proof.invalid/1',
     externalBankReference: 'BANK-1', amount: '12345678901234.1234', currency: 'CAD', createdAt: '2026-12-14T00:00:00Z',
@@ -405,4 +405,52 @@ test('batch links and transaction detail do not imply access to case or fee pane
     assert.match(history, /No history recorded/);
     assert.equal(history.includes('Participant fees'), extra.includes('exchange.fees.read'));
   }
+});
+
+test('Deposit controls follow current permissions and evidence, including combined roles and unknown creators', () => {
+  const id = crypto.randomUUID();
+  const creator = crypto.randomUUID();
+  const actor = '00000000-0000-4000-8000-000000000001';
+  const manual = { depositId: id, userId: crypto.randomUUID(), depositReference: 'TEST', createdByAdminId: creator,
+    amount: '100.00', currency: 'CAD', status: 'PENDING', createdAt: '2030-01-01T00:00:00Z', paymentSource: 'MANUAL' };
+  /** Render the real detail panel with cached authorized evidence and grant combinations. */
+  function detail(changes, ...permissions) {
+    const client = new QueryClient();
+    client.setQueryData(['admin-deposit', id], { ...manual, ...changes });
+    return workspace('/deposits?depositId=' + id, ['SUPER_ADMIN', 'FINANCE_ADMIN'],
+      ['deposit.records.read', ...permissions], verification, client);
+  }
+  const grants = ['deposit.records.approve', 'deposit.records.reject', 'deposit.payment.check',
+    'deposit.wallet-credit.check', 'deposit.wallet-credit.recover'];
+  const page = detail({}, ...grants);
+  assert.ok(page.includes(creator));
+  assert.match(page, /I verified receipt of 100.00 CAD/);
+  assert.match(page, /Rejection reason/);
+  assert.doesNotMatch(page, /Check payment status|Check Wallet credit|Recover deposit/);
+  const own = detail({ createdByAdminId: actor }, ...grants);
+  assert.match(own, /different administrator must approve/);
+  assert.match(own, /Rejection reason/);
+  assert.doesNotMatch(own, /Approve and credit/);
+  assert.doesNotMatch(detail({ createdByAdminId: null }, ...grants), /Approve and credit/);
+  assert.doesNotMatch(detail({ status: 'VERIFIED' }, ...grants), /Approve and credit|Rejection reason/);
+  assert.doesNotMatch(detail({}, 'deposit.records.reject'), /Approve and credit/);
+  const payment = { paymentId: id, provider: 'SIMULATED', canCheckStatus: true, status: 'UNKNOWN',
+    walletCreditReference: 'private-key', createdAt: manual.createdAt, updatedAt: manual.createdAt };
+  const provider = { paymentSource: 'PROVIDER', payment };
+  const check = detail(provider, ...grants);
+  assert.match(check, /Check payment status/);
+  assert.match(check, /first Wallet credit/);
+  assert.doesNotMatch(check, /private-key|Approve and credit|Rejection reason/);
+  assert.doesNotMatch(detail({ ...provider, payment: { ...payment, reviewRequired: true } }, ...grants), /Check payment status/);
+  const credit = { status: 'CREDIT_PENDING', decidedByAdminId: actor, recovery: { action: 'RECOVER', version: '2', reference: null } };
+  const ops = detail(credit, 'deposit.wallet-credit.check');
+  assert.match(ops, /Check Wallet credit/);
+  assert.match(ops, /cannot send another credit/);
+  assert.ok(ops.includes(actor));
+  assert.doesNotMatch(ops, /Recover deposit/);
+  assert.match(detail(credit, 'deposit.wallet-credit.recover'), /Recover deposit/);
+  assert.doesNotMatch(detail({ ...credit, recovery: { action: 'WAIT', reference: id, version: '3' } }, ...grants),
+    /Recover deposit|Resume recovery/);
+  assert.match(detail({ ...credit, recovery: { action: 'RESUME', reference: id, version: '4' } }, ...grants),
+    /Resume recovery/);
 });

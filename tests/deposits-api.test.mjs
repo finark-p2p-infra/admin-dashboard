@@ -232,9 +232,13 @@ test('manual checks use only the admin evidence route without submitting another
   await assert.rejects(api.actOnDeposit(check), /Unable to reach Deposit.*Reference [a-f0-9-]{36}/);
   assert.equal(calls.length, 1);
   for (const status of statuses) assert.equal(await api.actOnDeposit(check), status);
-  for (const call of calls) assert.deepEqual(call, {
-    url: `/api/v1/admin/deposits/${id}/wallet-credit/retry`, init: {method: 'POST', headers: { 'X-Correlation-ID': call.init.headers['X-Correlation-ID'] }},
-  });
+  for (const { url, init } of calls) {
+    assert.equal(url, `/api/v1/admin/deposits/${id}/wallet-credit/retry`);
+    assert.equal(init.method, 'POST');
+    assert.equal(init.body, undefined);
+    assert.equal(init.redirect, 'error');
+    assert.deepEqual(Object.keys(init.headers), ['X-Correlation-ID']);
+  }
 });
 test('foreign or unexpected status responses cannot confirm the selected credit', async () => {
   for (const value of [{depositId: 'other', status: 'COMPLETED'}, {depositId: id, status: 'REJECTED'},

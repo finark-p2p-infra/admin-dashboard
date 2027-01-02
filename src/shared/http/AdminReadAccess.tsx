@@ -24,6 +24,11 @@ export function AdminReadAccess({ service, permissions, recheck, children }: {
   return <Access.Provider value={{ permissions, deny }}>{children}</Access.Provider>;
 }
 
+/** Let a refused command retire the entire view and recheck the session just like a refused read. */
+export function useAdminDenial() {
+  return useContext(Access)?.deny;
+}
+
 /** Require the exact permission for an optional panel independently of its parent page. */
 export function useAdminPermission(permission: string) {
   const access = useContext(Access);
