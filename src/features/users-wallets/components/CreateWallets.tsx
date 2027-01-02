@@ -1,27 +1,34 @@
-import { useRef, useState } from 'react';
+import { useAdminRead } from '../../../shared/http/AdminReadAccess';
+import type { AdminSession } from '../../session/sessionApi';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from '@mui/material';
 import AccountBalanceWalletOutlinedIcon from '@mui/icons-material/AccountBalanceWalletOutlined';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, apiMessage, clearPendingWallet, createWallets, getAvailability, getPendingWallet, savePendingWallet, uncertainOutcome, withReference } from '../api/usersApi';
+import { useQueryClient } from '@tanstack/react-query';
+import { ApiError, apiMessage, walletGrants, clearPendingWallet, createWallets, getAvailability, getPendingWallet, savePendingWallet, uncertainOutcome, withReference } from '../api/usersApi';
 import type { PendingWallet } from '../api/usersApi';
 import type { UserRecord } from '../types';
 import CreateWalletDialog from './CreateWalletDialog';
 
 /** Present a wallet creation issue once, alongside its recovery action or in the active dialog. */
-export default function CreateWallets({ user, onSuccess, headingId, compact = false, initialError = '' }: {
-  user: UserRecord;
+export default function CreateWallets({ user, session, recheck, onSuccess, headingId, compact = false, initialError = '' }: {
+  user: Pick<UserRecord, 'id' | 'name'>;
+  session?: AdminSession;
+  recheck?: () => void;
   onSuccess?: () => void;
   headingId?: string;
   compact?: boolean;
   initialError?: string;
 }) {
   const queryClient = useQueryClient();
-  const availability = useQuery({ queryKey: ['wallet-availability', user.id], queryFn: () => getAvailability(user.id), retry: false });
+  const availability = useAdminRead(walletGrants.balances, ['wallet-availability', user.id],
+    signal => getAvailability(user.id, signal));
+  const live = useRef(false);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState(initialError);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
-  const [pending, setPending] = useState<PendingWallet | null>(() => getPendingWallet(user.id));
+  const [pending, setPending] = useState<PendingWallet | null>(() => getPendingWallet(user.id, session));
 
   /** Keep the original key until completion or verified prior failure followed by an availability refresh. */
   async function sendAttempt(attempt: PendingWallet) {
@@ -32,20 +39,29 @@ export default function CreateWallets({ user, onSuccess, headingId, compact = fa
     setBusy(true);
     try {
       // Save before sending so a reload can retry the same command safely.
-      savePendingWallet(attempt);
+      savePendingWallet(attempt, session);
       setPending(attempt);
-      await createWallets(attempt.userId, attempt.currencies, attempt.key);
-      clearPendingWallet(attempt.userId);
+      await createWallets(attempt.userId, attempt.currencies, attempt.key, session);
+      if (!live.current) return;
+      clearPendingWallet(attempt.userId, session);
       setPending(null);
       setOpen(false);
       onSuccess?.();
       await queryClient.invalidateQueries({ queryKey: ['wallet-availability', user.id] });
     } catch (cause) {
+      if (!live.current) return;
+      if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) {
+        recheck?.();
+        setOpen(false);
+        setError('Wallet access could not be verified. Check your permissions before retrying.');
+        return;
+      }
       if (cause instanceof ApiError && cause.confirmedRefusal) {
         // The service confirmed that this key failed. Refresh availability before allowing a new attempt.
         try {
-          await queryClient.fetchQuery({ queryKey: ['wallet-availability', user.id], queryFn: () => getAvailability(user.id), staleTime: 0 });
-          clearPendingWallet(attempt.userId);
+          await availability.refetch({ throwOnError: true });
+          if (!live.current) return;
+          clearPendingWallet(attempt.userId, session);
           setPending(null);
           setError(withReference('The earlier wallet request failed. Availability was refreshed. Select the missing wallets and try again.', cause));
           setOpen(true);
@@ -56,9 +72,9 @@ export default function CreateWallets({ user, onSuccess, headingId, compact = fa
           return;
         }
       }
-      if (uncertainOutcome(cause) && getPendingWallet(user.id)) setOpen(false);
+      if (uncertainOutcome(cause)) setOpen(false);
       if (!uncertainOutcome(cause)) {
-        clearPendingWallet(attempt.userId);
+        clearPendingWallet(attempt.userId, session);
         setPending(null);
       }
       setError(apiMessage(cause, 'Wallet creation could not be completed.'));

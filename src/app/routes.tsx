@@ -1,7 +1,8 @@
 import UsersWalletsPage from '../features/users-wallets/pages/UsersWalletsPage';
 import UserDetailsPage from '../features/users-wallets/pages/UserDetailsPage';
 import CreateUserContainer from '../features/users-wallets/pages/CreateUserContainer';
-import { profileGrants } from '../features/users-wallets/api/usersApi';
+import WalletLookupPage from '../features/users-wallets/pages/WalletLookupPage';
+import { profileGrants, walletGrants } from '../features/users-wallets/api/usersApi';
 import { AccountBalanceOutlined, PeopleOutlineRounded, ArrowDownwardRounded, ArrowUpwardRounded, CalculateOutlined, CompareArrowsRounded, LocalOfferOutlined, PercentRounded, PersonOutlineRounded, ReceiptLongRounded, RuleOutlined, SwapHorizRounded } from '@mui/icons-material';
 import { Button, Stack, Typography } from '@mui/material';
 import { Link, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
@@ -60,6 +61,15 @@ export function AppRoutes({ session, signOut, recheck }: {
     { path: '/account', label: 'My account', icon: <PersonOutlineRounded />, element: <MyAccount session={session} /> },
   ];
   if (import.meta.env.MODE === 'fee-history-verification') {
+    if (!session.permissions.includes(profileGrants.read)) {
+      pages.push({
+        path: '/wallets', label: 'Customer wallets', icon: <AccountBalanceOutlined />,
+        anyOf: [walletGrants.balances, walletGrants.ledger],
+        element: <AdminReadAccess key={session.account.id} service="Wallet" permissions={session.permissions} recheck={recheck}>
+          <WalletLookupPage />
+        </AdminReadAccess>,
+      });
+    }
     pages.push({
       path: '/users-wallets', label: 'Customers', icon: <PeopleOutlineRounded />, anyOf: [profileGrants.read],
       element: <AdminReadAccess key={session.account.id} service="Customer" permissions={session.permissions} recheck={recheck}>
@@ -112,7 +122,9 @@ export function AppRoutes({ session, signOut, recheck }: {
         <Route index element={<Navigate replace to="/account" />} />
         {allowed.map(({ path, element }) => <Route key={path} path={path} element={element} />)}
         {profiles && <Route path="/users-wallets/new" element={session.permissions.includes(profileGrants.create)
-          ? <CreateUserContainer key={session.account.id} session={session} recheck={recheck} />
+          ? <AdminReadAccess key={session.account.id} service="Customer" permissions={session.permissions} recheck={recheck}>
+              <CreateUserContainer session={session} recheck={recheck} />
+            </AdminReadAccess>
           : <Navigate replace to="/users-wallets" />} />}
         {profiles && <Route path="/users-wallets/:userId" element={
           <AdminReadAccess key={session.account.id} service="Customer" permissions={session.permissions} recheck={recheck}>

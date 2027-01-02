@@ -3,8 +3,8 @@ import type { AdminSession } from '../../session/sessionApi';
 import { useEffect, useRef, useState } from 'react';
 import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import { Button, Link, Stack } from '@mui/material';
-import { useQuery } from '@tanstack/react-query';
-import { ApiError, apiMessage, clearPendingWallet, createUser, createWallets, currencyMetadataQuery, savePendingWallet, uncertainOutcome, uncertainUserOutcome, withReference } from '../api/usersApi';
+import { useAdminRead } from '../../../shared/http/AdminReadAccess';
+import { ApiError, apiMessage, clearPendingWallet, createUser, createWallets, getCurrencyMetadata, walletGrants, savePendingWallet, uncertainOutcome, uncertainUserOutcome, withReference } from '../api/usersApi';
 import CreateUserPage from './CreateUserPage';
 import type { CreateUserFormValues } from './CreateUserPage';
 
@@ -14,7 +14,9 @@ export default function CreateUserContainer({ session, recheck }: { session?: Ad
   const live = useRef(false);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   const navigate = useNavigate();
-  const currencies = useQuery({ ...currencyMetadataQuery, enabled: rehearsal });
+  const allowWallet = rehearsal || Boolean(session?.permissions.includes(walletGrants.create)
+    && session.permissions.includes(walletGrants.balances));
+  const currencies = useAdminRead(walletGrants.balances, ['wallet-currencies'], getCurrencyMetadata, allowWallet);
   const [error, setError] = useState<React.ReactNode>('');
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
@@ -50,15 +52,18 @@ export default function CreateUserContainer({ session, recheck }: { session?: Ad
       // A late success from an abandoned page must not clear the next form's pending marker.
       if (!live.current) return;
       sessionStorage.removeItem(pendingKey);
-      if (rehearsal && values.createWallet) {
+      if (allowWallet && values.createWallet) {
         const pending = { userId: user.id, currencies: values.currencies, key: crypto.randomUUID() };
         try {
           // Retain the wallet key and payload before the request can have side effects.
-          savePendingWallet(pending);
-          await createWallets(user.id, pending.currencies, pending.key);
-          clearPendingWallet(user.id);
+          savePendingWallet(pending, session);
+          await createWallets(user.id, pending.currencies, pending.key, session);
+          if (!live.current) return;
+          clearPendingWallet(user.id, session);
         } catch (cause) {
-          if (!uncertainOutcome(cause)) clearPendingWallet(user.id);
+          if (!live.current) return;
+          if (!uncertainOutcome(cause)) clearPendingWallet(user.id, session);
+          if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) recheck?.();
           const walletError = 'User created. ' + apiMessage(cause, 'Wallet creation could not be completed.');
           navigate(`/users-wallets/${encodeURIComponent(user.id)}`, { state: { created: true, walletError } });
           return;
@@ -71,7 +76,7 @@ export default function CreateUserContainer({ session, recheck }: { session?: Ad
     }
   }
 
-  return <CreateUserPage onSubmit={handleSubmit} isSubmitting={submitting} isBlocked={Boolean(uncertainUser)} error={uncertainUser ? <Stack spacing={1}>
+  return <CreateUserPage allowWallet={allowWallet} onSubmit={handleSubmit} isSubmitting={submitting} isBlocked={Boolean(uncertainUser)} error={uncertainUser ? <Stack spacing={1}>
       <span>A previous creation request may have succeeded. Check the <Link component={RouterLink} to="/users-wallets">users list</Link> before creating another user.</span>
       {error}
       <Button color="inherit" size="small" onClick={() => { sessionStorage.removeItem(pendingKey); setUncertainUser(''); setError(''); }}>I checked the users list</Button>

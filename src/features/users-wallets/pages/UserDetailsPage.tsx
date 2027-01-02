@@ -7,13 +7,11 @@ import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
 import {
   Alert, Avatar, Box, Button, Card, Chip, Divider, Stack, Typography,
 } from '@mui/material';
-import { Link as RouterLink, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { Link as RouterLink, useLocation, useParams } from 'react-router-dom';
+import WalletBalances from '../components/WalletBalances';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import { ApiError, currencyMetadataQuery, getAvailability, getUser, mapWallets, withReference } from '../api/usersApi';
+import { ApiError, getCurrencyMetadata, getUser, walletGrants } from '../api/usersApi';
 import UpdateProfileDialog from '../components/UpdateProfileDialog';
-import WalletActions from '../components/WalletActions';
-import CreateWallets from '../components/CreateWallets';
 import WalletHistory from '../components/WalletHistory';
 
 /** Derive avatar initials from the user's display name. */
@@ -32,15 +30,14 @@ function formatJoinedDate(createdAt: string | undefined, fallback: string): stri
 export default function UserDetailsPage({ session, recheck }: { session?: AdminSession; recheck?: () => void }) {
   const { userId } = useParams<{ userId: string }>();
   const location = useLocation();
-  const navigate = useNavigate();
   const [updateOpen, setUpdateOpen] = useState(false);
   const canUpdate = useAdminPermission(profileGrants.update);
   const profile = useAdminRead(profileGrants.read, ['user', userId], signal => getUser(userId!, signal),
     Boolean(userId && (rehearsal || customerId.test(userId))));
-  const availability = useQuery({ queryKey: ['wallet-availability', userId], queryFn: () => getAvailability(userId!), enabled: rehearsal && Boolean(userId), retry: false });
   const user = profile.isError ? undefined : profile.data;
-  const units = useQuery({ ...currencyMetadataQuery, enabled: rehearsal }).data?.minorUnits;
-  const wallets = availability.data ? mapWallets(availability.data, units) : [];
+  const canReadBalances = useAdminPermission(walletGrants.balances);
+  const canReadLedger = useAdminPermission(walletGrants.ledger);
+  const units = useAdminRead(walletGrants.balances, ['wallet-currencies'], getCurrencyMetadata, Boolean(user)).data?.minorUnits;
 
   useEffect(() => {
     setUpdateOpen(false);
@@ -86,7 +83,7 @@ export default function UserDetailsPage({ session, recheck }: { session?: AdminS
 
       {location.state?.created && !location.state.walletError && <Alert severity="success" sx={{ mb: 3 }}>User created successfully.</Alert>}
 
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: rehearsal ? 'minmax(0, 1fr) minmax(0, 1fr)' : 'minmax(0, 1fr)' }, gap: 2.5 }}>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: canReadBalances ? 'minmax(0, 1fr) minmax(0, 1fr)' : 'minmax(0, 1fr)' }, gap: 2.5 }}>
         <Card variant="outlined" component="section" aria-labelledby="profile-heading" sx={{ p: { xs: 2.5, md: 3 } }}>
           <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
             <Typography id="profile-heading" variant="h6" component="h2">Profile</Typography>
@@ -120,42 +117,10 @@ export default function UserDetailsPage({ session, recheck }: { session?: AdminS
           </Box>
         </Card>
 
-        {rehearsal && <Card variant="outlined" component="section" aria-labelledby="wallets-heading" sx={{ p: { xs: 2.5, md: 3 } }}>
-          <CreateWallets key={user.id} user={user} headingId="wallets-heading" initialError={location.state?.walletError} onSuccess={() => {
-            // A successful retry resolves the wallet warning from the creation redirect.
-            if (location.state?.walletError) navigate(
-              { pathname: location.pathname, search: location.search, hash: location.hash },
-              { replace: true, state: { ...location.state, walletError: undefined } },
-            );
-          }} />
-          {availability.isFetching ? <LoadingStatus label="Loading wallets…" /> : availability.isError ? (
-            <Alert severity="error" sx={{ overflowWrap: 'anywhere' }}>{withReference('Unable to load wallets.', availability.error)} <Button size="small" onClick={() => void availability.refetch()}>Retry</Button></Alert>
-          ) : wallets.length === 0 ? (
-            <Typography variant="body2" color="text.secondary">No wallets for this user.</Typography>
-          ) : (
-            <Stack spacing={1.5}>
-              {wallets.map((wallet) => (
-                <Box key={wallet.currency} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 2 }}>
-                  <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} sx={{ mb: 1.5 }}>
-                    <Typography fontWeight={700}>{wallet.currency} wallet</Typography>
-                    <WalletActions currency={wallet.currency} />
-                  </Stack>
-                  <Stack direction="row" justifyContent="space-between" spacing={2}>
-                    <Typography variant="body2" color="text.secondary">Available</Typography>
-                    <Typography variant="body2" fontWeight={650}>{wallet.available} {wallet.currency}</Typography>
-                  </Stack>
-                  <Stack direction="row" justifyContent="space-between" spacing={2} sx={{ mt: 0.75 }}>
-                    <Typography variant="body2" color="text.secondary">Reserved</Typography>
-                    <Typography variant="body2" fontWeight={650}>{wallet.reserved} {wallet.currency}</Typography>
-                  </Stack>
-                </Box>
-              ))}
-            </Stack>
-          )}
-        </Card>}
+        {canReadBalances && <WalletBalances key={user.id} user={user} session={session} recheck={recheck} />}
       </Box>
 
-      {rehearsal && <WalletHistory key={user.id} userId={user.id} units={units} />}
+      {canReadLedger && <WalletHistory key={user.id} userId={user.id} units={units} />}
     </Box>
   );
 }

@@ -31,6 +31,7 @@ interface CreateUserPageProps {
   error?: ReactNode;
   success?: ReactNode;
   notice?: ReactNode;
+  allowWallet?: boolean;
   availableCurrencies?: string[];
   currencyError?: string;
   currenciesLoading?: boolean;
@@ -58,7 +59,7 @@ function validate(values: CreateUserFormValues): FieldErrors {
 }
 
 /** Render the profile form and optionally collect currencies to provision. */
-export default function CreateUserPage({ onSubmit, isSubmitting = false, isBlocked = false, error, success, notice, availableCurrencies = [], currencyError, currenciesLoading = false }: CreateUserPageProps) {
+export default function CreateUserPage({ onSubmit, isSubmitting = false, isBlocked = false, error, success, notice, allowWallet = rehearsal, availableCurrencies = [], currencyError, currenciesLoading = false }: CreateUserPageProps) {
   const isDisabled = isSubmitting || isBlocked;
   const [values, setValues] = useState<CreateUserFormValues>(initialValues);
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -142,7 +143,7 @@ export default function CreateUserPage({ onSubmit, isSubmitting = false, isBlock
           </Box>
         </Card>
 
-        {rehearsal && <Card variant="outlined" sx={{ mb: 3 }}>
+        {allowWallet && <Card variant="outlined" sx={{ mb: 3 }}>
           <Stack direction="row" spacing={1.5} alignItems="center" sx={{ p: { xs: 2.5, md: 3 } }}>
             <Box sx={(theme) => ({ width: 40, height: 40, display: 'grid', placeItems: 'center', borderRadius: 2,
               bgcolor: theme.palette.mode === 'dark' ? '#39365f' : '#eeedff', color: 'primary.main' })}>

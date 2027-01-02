@@ -1,9 +1,10 @@
 import { useId, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useAdminRead } from '../../../shared/http/AdminReadAccess';
+import { rehearsal } from '../../../shared/fullAmount';
 import { Alert, Box, Button, Card, Stack, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tabs, Typography } from '@mui/material';
 import { parseLosslessJson } from '../../fees/api/feesApi';
-import { apiRequest } from '../../../shared/http/apiErrors';
-import { ApiError, withReference } from '../api/usersApi';
+import { adminGet, apiRequest } from '../../../shared/http/apiErrors';
+import { ApiError, walletGrants, walletPath, withReference } from '../api/usersApi';
 import { displayAmount, type MinorUnits } from '../../../shared/utils/matchAmount';
 
 const balanceLabels = { AVAILABLE: 'Available Balance', RESERVED: 'Reserved Balance' };
@@ -16,12 +17,15 @@ interface Entry {
 interface LedgerPage { content: Entry[]; page: number; size: number; totalElements: number }
 
 /** Preserve exact movement amounts and the support trace if the ledger response cannot be verified. */
-async function loadHistory(userId: string, balanceType: BalanceType, page: number): Promise<LedgerPage> {
+export async function loadHistory(userId: string, balanceType: BalanceType, page: number, signal?: AbortSignal): Promise<LedgerPage> {
   const params = new URLSearchParams({ affectedBalanceType: balanceType, page: String(page), size: '20' });
-  const { body, correlationId } = await apiRequest(`/internal/wallets/users/${encodeURIComponent(userId)}/ledger?${params}`,
-    { service: 'Wallet', parse: parseLosslessJson, error: ApiError, expectedStatus: 200 });
+  const path = walletPath(userId) + '/ledger?' + params;
+  const options = { service: 'Wallet' as const, parse: parseLosslessJson, error: ApiError };
+  const { body, correlationId } = rehearsal ? await apiRequest(path, { ...options, expectedStatus: 200 })
+    : await adminGet(path, options, signal);
   const value = body as { content?: Entry[]; page?: string; size?: string; totalElements?: string };
-  if (!Array.isArray(value?.content) || !value.content.every(entry => entry && entry.balanceType === balanceType &&
+  if (!Array.isArray(value?.content) || value.content.length > 20 || Number(value.page) !== page
+      || Number(value.size) !== 20 || !Number.isSafeInteger(Number(value.totalElements)) || !value.content.every(entry => entry && entry.balanceType === balanceType &&
       typeof entry.ledgerEntryId === 'string' && typeof entry.amount === 'string' && balanceDecimal.test(entry.amount) &&
       typeof entry.currency === 'string' && /^[A-Z]{3}$/.test(entry.currency) && typeof entry.createdAt === 'string' &&
       (entry.direction === 'IN' || entry.direction === 'OUT') &&
@@ -36,12 +40,9 @@ async function loadHistory(userId: string, balanceType: BalanceType, page: numbe
 export default function WalletHistory({ userId, units }: { userId: string; units?: MinorUnits }) {
   const tabId = useId();
   const [{ balanceType, page }, setSelection] = useState<{ balanceType: BalanceType; page: number }>({ balanceType: 'AVAILABLE', page: 0 });
-  const query = useQuery({
-    queryKey: ['wallet-history', userId, { affectedBalanceType: balanceType, page }],
-    queryFn: () => loadHistory(userId, balanceType, page),
-    retry: false,
-  });
-  const data = query.data;
+  const query = useAdminRead(walletGrants.ledger, ['wallet-history', userId, { affectedBalanceType: balanceType, page }],
+    signal => loadHistory(userId, balanceType, page, signal));
+  const data = query.isError || query.isFetching ? undefined : query.data;
 
   return <Card variant="outlined" component="section" aria-labelledby={`${tabId}-heading`} sx={{ mt: 2.5 }}>
     <Stack direction={{ xs: 'column', sm: 'row' }} alignItems={{ sm: 'center' }} gap={{ sm: 3 }} sx={{ px: 3, pt: 1.5, borderBottom: 1, borderColor: 'divider' }}>

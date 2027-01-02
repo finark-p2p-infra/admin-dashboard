@@ -59,7 +59,27 @@ function workspace(path, roles, permissions, { AppRoutes, ColorModeProvider } = 
   return html;
 }
 
-test('customer screens require exact independent grants and never open Wallet controls', () => {
+test('administrators see only their granted Wallet panels and Finance never needs profiles', () => {
+  const reads = ['wallet.balances.read', 'wallet.ledger.read'];
+  const finance = workspace('/wallets', ['FINANCE_ADMIN'], reads);
+  assert.match(finance, /Customer ID/);
+  assert.doesNotMatch(finance, /Create wallet|Create customer|users-wallets/);
+  assert.match(workspace('/wallets', [], ['user.profiles.read']), /Page unavailable/);
+  const create = ['user.profiles.read', 'user.profiles.create', 'wallet.accounts.create', ...reads];
+  assert.match(workspace('/users-wallets/new', [], create), /Wallet setup/);
+  const id = '00000000-0000-4000-8000-000000000003';
+  for (const grant of reads) {
+    const client = new QueryClient();
+    client.setQueryData(['user', id], { id, name: 'Test Customer', status: 'Active', email: 'test@example.test',
+      kycStatus: 'NOT_STARTED', createdAt: '2026-01-01T00:00:00Z' });
+    const page = workspace('/users-wallets/' + id, [], ['user.profiles.read', grant], verification, client);
+    assert.equal(page.includes('Wallet balances'), grant === reads[0]);
+    assert.equal(page.includes('Wallet history'), grant === reads[1]);
+    assert.doesNotMatch(page, /Create wallet/);
+  }
+});
+
+test('customer screens require exact independent grants and profile-only roles never open Wallet controls', () => {
   const root = '/users-wallets';
   const id = '00000000-0000-4000-8000-000000000003';
   const read = ['user.profiles.read'];

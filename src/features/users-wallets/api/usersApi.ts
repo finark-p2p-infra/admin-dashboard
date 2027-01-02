@@ -8,6 +8,9 @@ import type { UserRecord, WalletSummary } from '../types';
 export const profileGrants = {
   read: 'user.profiles.read', create: 'user.profiles.create', update: 'user.profiles.update',
 } as const;
+export const walletGrants = {
+  balances: 'wallet.balances.read', ledger: 'wallet.ledger.read', create: 'wallet.accounts.create',
+} as const;
 export const customerId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** Keep User and Wallet failures recognizable to the existing manual recovery controls. */
@@ -25,8 +28,8 @@ export function withReference(message: string, error: unknown): string {
 
 /** Validate successful responses as well as errors so a malformed reply cannot retire a pending write. */
 async function request<T>(url: string, validate: (value: T) => boolean, init?: RequestInit): Promise<T> {
-  const service = url.startsWith('/internal/wallets/') ? 'Wallet' : 'User';
-  const { body, correlationId } = service === 'User' && !init?.method && !rehearsal
+  const service = url.startsWith(walletRoot + '/') ? 'Wallet' : 'User';
+  const { body, correlationId } = !init?.method && !rehearsal
     ? await adminGet(url, { service, error: ApiError }, init?.signal ?? undefined)
     : await apiRequest(url, { service, init, error: ApiError,
     expectedStatus: init?.method === 'POST' ? 201 : 200,
@@ -94,11 +97,11 @@ export async function getUser(id: string, signal?: AbortSignal): Promise<UserRec
   return mapUser(await request<ApiUser>(`/api/v1/admin/users/${encodeURIComponent(id)}`, user => validProfile(user) && user.userId === id, { signal }));
 }
 /**
- * Bind one profile write to the current administrator session. The rehearsal has no server session.
- * @param grant independent create or update permission, checked again by User Auth
+ * Bind one administrator write to the current administrator session. The rehearsal has no server session.
+ * @param grant operation permission, checked again by the owning service
  * @param session current Gateway projection, kept in memory only
  */
-function profileCommand(grant: string, session?: AdminSession): RequestInit {
+function adminCommand(grant: string, session?: AdminSession): RequestInit {
   if (rehearsal && !session) return { headers: { 'Content-Type': 'application/json' } };
   if (!session?.csrf || !session.permissions.includes(grant)) throw new ApiError('Access denied.', 403);
   return { credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
@@ -111,7 +114,7 @@ export async function updateProfile(userId: string, values: { firstName: string;
   if (!rehearsal && !customerId.test(userId)) throw new ApiError('Invalid customer identifier.');
   const local = rehearsal && !session;
   const path = local ? '/api/v1/users/me' : '/api/v1/admin/users/' + encodeURIComponent(userId);
-  const init = profileCommand(profileGrants.update, session);
+  const init = adminCommand(profileGrants.update, session);
   if (local) init.headers = { ...init.headers, 'X-User-Id': userId };
   const response = await request<ApiUser>(path, user => validProfile(user) && user.userId === userId,
     { ...init, method: 'PATCH',
@@ -123,20 +126,30 @@ export async function updateProfile(userId: string, values: { firstName: string;
 export async function createUser(values: CreateUserFormValues, session?: AdminSession): Promise<UserRecord> {
   const { firstName, lastName, email, phoneNumber, countryOfResidence, nationality } = values;
   return mapUser(await request<ApiUser>('/api/v1/users', user => validProfile(user)
-    && user.email.toLowerCase() === email.trim().toLowerCase(), { ...profileCommand(profileGrants.create, session), method: 'POST',
+    && user.email.toLowerCase() === email.trim().toLowerCase(), { ...adminCommand(profileGrants.create, session), method: 'POST',
     body: JSON.stringify({ firstName, lastName, email, phoneNumber: phoneNumber || null,
       countryOfResidence: countryOfResidence || null, nationality: nationality || null }) }));
 }
+export const walletRoot = rehearsal ? '/internal/wallets' : '/api/v1/admin/wallets';
+
+/** Build one unambiguous owner path for discovery, ledger history or creation. */
+export function walletPath(userId: string) {
+  if (!rehearsal && !customerId.test(userId)) throw new ApiError('Invalid customer identifier.');
+  return walletRoot + '/users/' + encodeURIComponent(userId);
+}
+
 export interface CurrencyMetadata { currencies: string[]; minorUnits: MinorUnits }
 
-/** Read the rehearsal-only Wallet catalogue and verify a scale for each active currency. */
-export async function getCurrencyMetadata(): Promise<CurrencyMetadata> {
-  if (!rehearsal) throw new ApiError('Private Wallet access is unavailable.', 403);
-  const { body, correlationId } = await apiRequest('/internal/wallets/currencies', {
-    service: 'Wallet', expectedStatus: 200, error: ApiError,
+/** Read the approved Wallet catalogue and verify a scale for each active currency. */
+export async function getCurrencyMetadata(signal?: AbortSignal): Promise<CurrencyMetadata> {
+  const options = {
+    service: 'Wallet' as const, error: ApiError,
     // Reject fractional or exponential scale tokens before JSON.parse can round them to an integer.
-    parse: raw => uniqueFields(raw) && !/:\s*-?\d+[.eE]/.test(raw) ? JSON.parse(raw) : null,
-  });
+    parse: (raw: string) => uniqueFields(raw) && !/:\s*-?\d+[.eE]/.test(raw) ? JSON.parse(raw) : null,
+  };
+  const path = walletRoot + '/currencies';
+  const { body, correlationId } = rehearsal ? await apiRequest(path, { ...options, expectedStatus: 200 })
+    : await adminGet(path, options, signal);
   const { currencies, minorUnits } = (body ?? {}) as Partial<CurrencyMetadata>;
   if (!Array.isArray(currencies) || !currencies.length || new Set(currencies).size !== currencies.length
       || !minorUnits || typeof minorUnits !== 'object' || Array.isArray(minorUnits)
@@ -149,48 +162,60 @@ export async function getCurrencyMetadata(): Promise<CurrencyMetadata> {
 }
 
 /** Share Wallet's versioned currency catalogue across forms and balance views. */
-export const currencyMetadataQuery = { queryKey: ['wallet-currencies'], queryFn: getCurrencyMetadata, retry: false };
-/** Verify the requested owner and exact balance strings before reconciling a rehearsal wallet. */
-export function getAvailability(userId: string): Promise<WalletAvailability> {
-  if (!rehearsal) throw new ApiError('Private Wallet access is unavailable.', 403);
-  return request<WalletAvailability>(`/internal/wallets/users/${encodeURIComponent(userId)}/availability`,
+export const currencyMetadataQuery = { queryKey: ['wallet-currencies'], queryFn: () => getCurrencyMetadata(), retry: false };
+/** Verify the requested owner and exact balance strings before reconciling a customer wallet. */
+export function getAvailability(userId: string, signal?: AbortSignal): Promise<WalletAvailability> {
+  const amount = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
+  return request<WalletAvailability>(walletPath(userId) + '/availability',
     value => value.userId === userId && Array.isArray(value.availableCurrencies)
-      && value.availableCurrencies.every(currency => typeof currency === 'string')
-      && Array.isArray(value.wallets) && value.wallets.every(wallet => wallet && typeof wallet.currency === 'string'
-        && typeof wallet.availableBalance === 'string' && typeof wallet.reservedBalance === 'string'));
+      && value.availableCurrencies.every(currency => /^[A-Z]{3}$/.test(currency))
+      && Array.isArray(value.wallets) && value.wallets.every(wallet => wallet && /^[A-Z]{3}$/.test(wallet.currency)
+        && (rehearsal || (wallet.userId === userId && customerId.test(wallet.walletId ?? '')))
+        && typeof wallet.availableBalance === 'string' && amount.test(wallet.availableBalance)
+        && typeof wallet.reservedBalance === 'string' && amount.test(wallet.reservedBalance))
+      && new Set([...value.availableCurrencies, ...value.wallets.map(w => w.currency)]).size
+        === value.availableCurrencies.length + value.wallets.length, { signal });
 }
-/** Create rehearsal wallets with the original key and verify one receipt per owner and currency. */
-export function createWallets(userId: string, currencies: string[], key: string): Promise<unknown> {
-  if (!rehearsal) throw new ApiError('Private Wallet access is unavailable.', 403);
+/** Submit one owner-bound currency selection with its original key and verify the complete receipt. */
+export function createWallets(userId: string, currencies: string[], key: string, session?: AdminSession): Promise<unknown> {
   // Wallet interprets an empty list as all supported currencies; never send it here.
-  if (!currencies.length) throw new Error('Select at least one currency.');
-  return request<{ userId: string; wallets: Array<{userId: string; currency: string; walletId: string}> }>(`/internal/wallets/users/${encodeURIComponent(userId)}`,
+  if (!currencies.length || currencies.length > 25 || new Set(currencies).size !== currencies.length
+      || currencies.some(code => !/^[A-Z]{3}$/.test(code)) || (!rehearsal && !customerId.test(key))) {
+    throw new ApiError('Select valid wallet currencies and retry with the original request.', 400);
+  }
+  const init = adminCommand(walletGrants.create, session);
+  return request<{ userId: string; wallets: Array<{userId: string; currency: string; walletId: string}> }>(walletPath(userId),
     value => value.userId === userId && Array.isArray(value.wallets) && value.wallets.length === currencies.length
       && value.wallets.every(row => row && row.userId === userId && currencies.includes(row.currency)
-        && typeof row.walletId === 'string' && row.walletId.length > 0)
+        && typeof row.walletId === 'string' && row.walletId.length > 0 && (rehearsal || customerId.test(row.walletId)))
       && new Set(value.wallets.map(row => row.currency)).size === currencies.length
-      && new Set(value.wallets.map(row => row.walletId)).size === currencies.length, { method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify({ currencies }) });
+      && new Set(value.wallets.map(row => row.walletId)).size === currencies.length, { ...init, method: 'POST',
+    headers: { ...init.headers, 'Idempotency-Key': key }, body: JSON.stringify({ currencies }) });
 }
 
 export interface PendingWallet { userId: string; currencies: string[]; key: string; }
-const pendingPrefix = 'p2p-admin.pending-wallet.';
+/** Scope saved request keys to the administrator and customer without persisting profile or balance data. */
+function pendingKey(userId: string, session?: AdminSession) {
+  return 'p2p-admin.pending-wallet.' + (session ? session.account.id + '.' : '') + userId;
+}
 /** Restore a valid pending wallet request from this tab's session storage. */
-export function getPendingWallet(userId: string): PendingWallet | null {
+export function getPendingWallet(userId: string, session?: AdminSession): PendingWallet | null {
   try {
-    const raw = sessionStorage.getItem(pendingPrefix + userId);
+    const raw = sessionStorage.getItem(pendingKey(userId, session));
     if (!raw) return null;
     const value = JSON.parse(raw) as PendingWallet;
-    return value.userId === userId && typeof value.key === 'string' && Array.isArray(value.currencies) && value.currencies.every((c) => typeof c === 'string') ? value : null;
+    return value.userId === userId && typeof value.key === 'string' && (!session || customerId.test(value.key))
+      && Array.isArray(value.currencies) && value.currencies.length > 0 && value.currencies.length <= 25
+      && value.currencies.every(c => typeof c === 'string' && /^[A-Z]{3}$/.test(c)) ? value : null;
   } catch { return null; }
 }
 /** Persist the exact wallet request before sending so an uncertain result can be retried. */
-export function savePendingWallet(pending: PendingWallet): void {
+export function savePendingWallet(pending: PendingWallet, session?: AdminSession): void {
   // Refuse to send a command if its retry key cannot be saved across navigation/reloads.
-  sessionStorage.setItem(pendingPrefix + pending.userId, JSON.stringify(pending));
+  sessionStorage.setItem(pendingKey(pending.userId, session), JSON.stringify(pending));
 }
 /** Remove a wallet request once its outcome is resolved. */
-export function clearPendingWallet(userId: string): void { sessionStorage.removeItem(pendingPrefix + userId); }
+export function clearPendingWallet(userId: string, session?: AdminSession): void { sessionStorage.removeItem(pendingKey(userId, session)); }
 /** Retain the manual reconciliation guard on transport failures, route misses or conflicting evidence. */
 export function uncertainUserOutcome(error: unknown): boolean {
   return !(error instanceof ApiError) || error.ambiguous || error.status === undefined || error.status >= 500
