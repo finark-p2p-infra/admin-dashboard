@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { createServer } from 'vite';
 
-/** Load each build's actual route catalogue without starting a development proxy. */
+/** Load each build's route catalogue and the independently authorized payout panel without a proxy. */
 async function routesFor(mode) {
   const server = await createServer({
     mode, configFile: false, server: { middlewareMode: true, watch: null, ws: false }, optimizeDeps: { noDiscovery: true },
@@ -17,7 +17,9 @@ async function routesFor(mode) {
   const { AppRoutes } = await server.ssrLoadModule('/src/app/routes.tsx');
   const { ColorModeProvider } = await server.ssrLoadModule('/src/shared/theme/ColorModeContext.tsx');
   const { FeeApiError } = await server.ssrLoadModule('/src/features/fees/api/feesApi.ts');
-  return { AppRoutes, ColorModeProvider, FeeApiError };
+  const { AdminReadAccess } = await server.ssrLoadModule('/src/shared/http/AdminReadAccess.tsx');
+  const { default: PayoutHistory, PayoutSummary } = await server.ssrLoadModule('/src/features/transfers/components/PayoutDetails.tsx');
+  return { AppRoutes, ColorModeProvider, FeeApiError, AdminReadAccess, PayoutHistory, PayoutSummary };
 }
 const verification = await routesFor('fee-history-verification');
 const ordinary = await routesFor('production');
@@ -26,7 +28,7 @@ const exchangeLinks = {
   '/transactions/review': 'exchange.cases.read', '/transactions': 'exchange.transactions.read',
 };
 
-/** Render the real workspace with the supplied grants and optional isolated query results. */
+/** Render the real workspace and check that signed-in links require the exact grants for that build. */
 function workspace(path, roles, permissions, { AppRoutes, ColorModeProvider } = verification, client = new QueryClient()) {
   const session = {
     account: { id: '00000000-0000-4000-8000-000000000001', email: 'admin@finark.test', accountType: 'ADMIN' },
@@ -38,7 +40,8 @@ function workspace(path, roles, permissions, { AppRoutes, ColorModeProvider } = 
   client.clear();
   assert.match(html, /aria-label="Account menu"/);
   assert.match(html, /href="\/account"/);
-  assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/(?:history|settings|simulator|revenue)")|offers\/|deposits\/|transfers|users-wallets)/);
+  assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/(?:history|settings|simulator|revenue)")|offers\/|deposits\/|transfers\/|users-wallets)/);
+  assert.equal(html.includes('href="/transfers"'), permissions.includes('transfer.records.read') && AppRoutes === verification.AppRoutes);
   assert.equal(html.includes('href="/deposits"'), permissions.includes('deposit.records.read') && AppRoutes === verification.AppRoutes);
   for (const [path, grant] of Object.entries(exchangeLinks)) {
     if (!permissions.includes(grant) || AppRoutes === ordinary.AppRoutes) assert.ok(!html.includes('href="' + path + '"'));
@@ -197,6 +200,45 @@ test('Wallet Revenue navigation and direct entry require the exact grant in the 
     assert.match(workspace('/fees/revenue', ['SUPER_ADMIN'], grants), /Page unavailable/);
   }
   assert.match(workspace('/fees/revenue', ['SUPER_ADMIN'], ['wallet.revenue.read'], ordinary), /Page unavailable/);
+});
+
+test('Transfer navigation and direct entry use only the records permission in the signed-in business build', () => {
+  const path = '/transfers?status=FAILED';
+  const grants = ['transfer.records.read', 'transfer.payout-history.read'];
+  for (const role of ['SUPER_ADMIN', 'FINANCE_ADMIN', 'OPERATIONS_ADMIN']) {
+    const html = workspace(path, [role], grants);
+    assert.match(html, /Find transfers/);
+    assert.match(html, /This view is read-only/);
+    assert.doesNotMatch(html, /Test transfer|Resume withdrawal|Confirm refund|Check payout status|View payout history/);
+  }
+  for (const role of ['COMPLIANCE_ADMIN', 'SUPPORT_ADMIN', 'AUDITOR', 'SUPER_ADMIN']) {
+    assert.match(workspace(path, [role], []), /Page unavailable/);
+  }
+  for (const permissions of [[grants[1]], ['transfer.records.read.more'], ['transfer.read']]) {
+    assert.match(workspace(path, ['SUPER_ADMIN'], permissions), /Page unavailable/);
+  }
+  assert.match(workspace(path, [], [grants[0]]), /Find transfers/);
+  assert.match(workspace('/transfers/new', ['SUPER_ADMIN'], grants), /Page unavailable/);
+  assert.match(workspace(path, ['SUPER_ADMIN'], grants, ordinary), /Page unavailable/);
+});
+
+test('payout history checks a separate permission and missing pricing stays distinct from a recorded zero fee', () => {
+  const { AdminReadAccess, PayoutHistory, PayoutSummary } = verification;
+  const item = { transferType: 'SELF_WITHDRAWAL', payoutMethod: 'INTERAC', payoutMode: 'SIMULATED',
+    status: 'FAILED', amount: '12345678901234.1234', fee: '0', totalDebitAmount: '12345678901234.1234',
+    currency: 'CAD', refundPending: true, refundEligible: true, maskedRecipient: 'T***' };
+  for (const history of [true, false]) {
+    const permissions = ['transfer.records.read', history ? 'transfer.payout-history.read' : 'transfer.payout-history.read.more'];
+    const html = renderToStaticMarkup(createElement(AdminReadAccess, { service: 'Transfer', permissions, recheck() {} },
+      createElement(PayoutSummary, { item, scale: 2 }), createElement(PayoutHistory, { item, disabled: false })));
+    assert.equal(html.includes('View payout history'), history);
+    assert.match(html, /Recorded fee · 0\.00 CAD/);
+    assert.match(html, /Net payout instruction · 12345678901234\.1234 CAD/);
+    assert.match(html, /Pricing breakdown · Unavailable/);
+    assert.match(html, /Recipient · T\*\*\*/);
+    assert.match(html, /Refund · Pending/);
+    assert.doesNotMatch(html, /Confirm refund|Check payout status|Resume refund/);
+  }
 });
 
 test('Deposit navigation and direct entry require the exact records grant in the verified build', () => {

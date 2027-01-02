@@ -1,10 +1,10 @@
 import HistoryRounded from '@mui/icons-material/HistoryRounded';
 import { Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Stack, Typography } from '@mui/material';
-import { useQuery } from '@tanstack/react-query';
+import { useAdminPermission, useAdminRead } from '../../../shared/http/AdminReadAccess';
 import { useState } from 'react';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
 import { displayAmount } from '../../../shared/utils/matchAmount';
-import { getPayoutHistory, type AdminTransfer } from '../api/transfersApi';
+import { getPayoutHistory, transferGrants, type AdminTransfer } from '../api/transfersApi';
 
 interface PayoutProps { item: AdminTransfer; scale: number | undefined }
 
@@ -16,7 +16,7 @@ export function payoutLabel(item: AdminTransfer): string {
   return item.payout.status === 'NOT_ATTEMPTED' ? 'No payout attempted' : item.payout.status;
 }
 
-/** Display the accepted instruction and confirmed Wallet evidence without deriving any financial terms. */
+/** Display recorded amounts and evidence. Legacy additive transfers store the payout in amount. */
 export function PayoutSummary({ item, scale }: PayoutProps) {
   const payout = item.payout;
   const net = payout?.payoutAmount ?? item.pricing?.payoutAmount ?? item.amount;
@@ -30,6 +30,8 @@ export function PayoutSummary({ item, scale }: PayoutProps) {
     <div>Transfer · {item.transferType.replaceAll('_', ' ')} · {item.status}</div>
     <div>Customer · {item.userId}</div>
     <div>Recipient · {item.maskedRecipient ?? 'Unavailable'}</div>
+    {item.failureCode && <div>Failure · {item.failureCode}</div>}
+    {item.failureReason && <div>Reason · {item.failureReason}</div>}
     <Divider />
     <Typography fontWeight={600}>Payout · {payoutLabel(item)}</Typography>
     <div>Method · {item.payoutMethod.replaceAll('_', ' ')}</div>
@@ -38,6 +40,7 @@ export function PayoutSummary({ item, scale }: PayoutProps) {
     {item.providerReference && <div>Provider reference · {item.providerReference}</div>}
     <div>Gross amount · {displayAmount(item.pricing?.grossAmount ?? item.totalDebitAmount, scale)} {item.currency}</div>
     <div>{item.pricing ? 'Included fee' : 'Recorded fee'} · {displayAmount(item.fee, scale)} {item.currency}</div>
+    {!item.pricing && <div>Pricing breakdown · Unavailable</div>}
     <div>Net payout instruction · {displayAmount(net, scale)} {item.currency}</div>
     {payout?.reviewRequired && <Alert severity="warning">Conflicting payout evidence requires investigation.</Alert>}
     <Divider />
@@ -51,18 +54,24 @@ export function PayoutSummary({ item, scale }: PayoutProps) {
   </Stack>;
 }
 
-/** Load recorded deliveries on demand. Preserve receipt order even when provider notifications arrive late. */
+/** Check the separate history grant before mounting any history controls or starting a request. */
 export default function PayoutHistory({ item, scale, disabled }: PayoutProps & { disabled: boolean }) {
   const [open, setOpen] = useState(false);
-  const history = useQuery({
-    queryKey: ['transfer-payout-history', item.transferId],
-    queryFn: () => getPayoutHistory(item.transferId),
-    enabled: open, retry: false, staleTime: 0, refetchOnWindowFocus: false,
-  });
+  const allowed = useAdminPermission(transferGrants.history);
+  if (!allowed) return null;
   return <>
     <Button variant="outlined" startIcon={<HistoryRounded />} disabled={disabled}
       onClick={() => setOpen(true)} aria-haspopup="dialog">View payout history</Button>
-    <Dialog open={open} onClose={() => setOpen(false)} fullWidth maxWidth="md" aria-labelledby="payout-history-title">
+    {open && <HistoryDialog item={item} scale={scale} close={() => setOpen(false)} />}
+  </>;
+}
+
+/** Read in receipt order only while the selected record's dialog is mounted. Closing cancels the request. */
+function HistoryDialog({ item, scale, close }: PayoutProps & { close: () => void }) {
+  const history = useAdminRead(transferGrants.history, ['transfer-payout-history', item.transferId],
+    signal => getPayoutHistory(item.transferId, signal));
+  return (
+    <Dialog open onClose={close} fullWidth maxWidth="md" aria-labelledby="payout-history-title">
       <DialogTitle id="payout-history-title">Payout history</DialogTitle>
       <DialogContent dividers sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '2fr 3fr' },
         gap: 2.5, alignItems: 'start', overflowWrap: 'anywhere' }}>
@@ -94,8 +103,8 @@ export default function PayoutHistory({ item, scale, disabled }: PayoutProps & {
       </DialogContent>
       <DialogActions>
         <Button disabled={history.isFetching} onClick={() => void history.refetch()}>Refresh history</Button>
-        <Button onClick={() => setOpen(false)}>Close</Button>
+        <Button onClick={close}>Close</Button>
       </DialogActions>
     </Dialog>
-  </>;
+  );
 }

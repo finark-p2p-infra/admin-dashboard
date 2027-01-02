@@ -1,7 +1,9 @@
-import { apiRequest, isSafeReference } from '../../../shared/http/apiErrors';
+import { adminGet, apiRequest, isSafeReference } from '../../../shared/http/apiErrors';
 import { parseFinancialEvidence } from '../../fees/api/feesApi';
 import { sameStoredAmount, validIncludedAmounts } from '../../../shared/utils/matchAmount';
 
+export const transferGrants = { records: 'transfer.records.read', history: 'transfer.payout-history.read' } as const;
+export const payoutMethods = ['INTERAC', 'LOCAL_BANK_TRANSFER'] as const;
 export const transferStatuses = ['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED'] as const;
 type TransferStatus = typeof transferStatuses[number];
 
@@ -39,8 +41,14 @@ export interface AdminTransfer {
   refundEligible: boolean; refundUnavailableReason: string | null; refundPending: boolean;
 }
 export interface TransferPage { content: AdminTransfer[]; page: number; totalPages: number; totalElements: number; first: boolean; last: boolean }
-export interface TransferFilters { userId?: string; status?: string; transferReference?: string; page: number }
+export interface TransferFilters {
+  userId?: string; status?: string; transferReference?: string; currency?: string; payoutMethod?: string; page: number;
+}
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Only canonical lower-case IDs can be used as a Gateway path segment. */
+function validTransferId(value: unknown): value is string {
+  return typeof value === 'string' && uuid.test(value) && value === value.toLowerCase();
+}
 const money = /^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 /** Check an untrusted JSON object before accessing its properties. */
 function object(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value); }
@@ -78,8 +86,11 @@ function validPayout(row: Record<string, unknown>): boolean {
 /** Check the recorded debit, payout and refund state, including transfers with additive fees. */
 function transfer(value: unknown): value is AdminTransfer {
   if (!object(value) || !isTransferStatus(value.status)) return false;
-  return ['transferId', 'userId', 'walletId'].every(key => typeof value[key] === 'string' && uuid.test(value[key] as string))
-    && ['transferReference', 'currency', 'payoutMethod', 'transferType', 'payoutMode'].every(key => typeof value[key] === 'string')
+  return validTransferId(value.transferId)
+    && ['userId', 'walletId'].every(key => typeof value[key] === 'string' && uuid.test(value[key] as string))
+    && text(value.transferReference) && text(value.payoutMode) && text(value.currency) && /^[A-Z]{3}$/.test(value.currency)
+    && payoutMethods.some(method => value.payoutMethod === method)
+    && (value.transferType === 'SELF_WITHDRAWAL' || value.transferType === 'THIRD_PARTY_TRANSFER')
     && ['amount', 'fee', 'totalDebitAmount'].every(key => typeof value[key] === 'string' && money.test(value[key] as string))
     && !(value.refunded && value.refundPending)
     && (value.pricing == null ? validIncludedAmounts(value.totalDebitAmount, value.fee, value.amount)
@@ -89,37 +100,53 @@ function transfer(value: unknown): value is AdminTransfer {
       && sameStoredAmount(value.amount as string, value.pricing.grossAmount)
       && sameStoredAmount(value.fee as string, value.pricing.feeAmount)
       && validIncludedAmounts(value.pricing.grossAmount, value.pricing.feeAmount, value.pricing.payoutAmount)
-      && (value.transferType === 'SELF_WITHDRAWAL' || value.transferType === 'THIRD_PARTY_TRANSFER')
       && (!value.refunded || (value.status === 'FAILED' && typeof value.walletDebitReference === 'string' && !!value.walletDebitReference.trim()
         && typeof value.walletRefundReference === 'string' && !!value.walletRefundReference.trim()
         && value.walletRefundReference !== value.walletDebitReference))))
     && ['providerReference', 'failureCode', 'failureReason', 'walletDebitReference', 'walletRefundReference', 'refundUnavailableReason']
-      .every(key => value[key] === null || typeof value[key] === 'string')
+      .every(key => value[key] === null || text(value[key]))
     && ['refunded', 'refundPending', 'refundEligible'].every(key => typeof value[key] === 'boolean')
     && ['createdAt', 'updatedAt'].every(key => typeof value[key] === 'string' && Number.isFinite(Date.parse(value[key] as string)))
     && validPayout(value);
 }
-/** Load exact transfer values and retain the trace for incomplete receipts. */
-function request(path: string) {
-  return apiRequest(path, { service: 'Transfer', parse: parseFinancialEvidence, expectedStatus: 200 });
+/** Read stored evidence through the browser session and discard cancelled responses before display. */
+function request(path: string, signal?: AbortSignal) {
+  return adminGet(path, { service: 'Transfer', parse: parseFinancialEvidence }, signal);
 }
-/** Reject unsupported filters before searching the paginated admin operations list. */
-export async function searchTransfers(filters: TransferFilters): Promise<TransferPage> {
+/** Fetch one filtered Spring page. Reject inconsistent counts, duplicate IDs and responses for another page. */
+export async function searchTransfers(filters: TransferFilters, signal?: AbortSignal): Promise<TransferPage> {
   if (filters.userId && !uuid.test(filters.userId)) throw new Error('Enter a valid user ID.');
   if (filters.status && !isTransferStatus(filters.status)) throw new Error('Invalid transfer status.');
-  if (!Number.isSafeInteger(filters.page) || filters.page < 0) throw new Error('Invalid page.');
+  if (filters.currency && !/^[A-Z]{3}$/.test(filters.currency)) throw new Error('Invalid currency.');
+  if (filters.payoutMethod && !payoutMethods.some(method => method === filters.payoutMethod)) throw new Error('Invalid payout method.');
+  if (!Number.isInteger(filters.page) || filters.page < 0 || filters.page > 2147483647) throw new Error('Invalid page.');
   const query = new URLSearchParams({ page: String(filters.page), size: '20' });
-  for (const key of ['userId', 'status', 'transferReference'] as const) if (filters[key]) query.set(key, filters[key]!);
-  const { body: result, correlationId } = await request(`/api/v1/admin/transfers?${query}`);
-  if (!object(result) || !Array.isArray(result.content) || !result.content.every(transfer)
-      || !['number', 'totalPages', 'totalElements'].every(key => typeof result[key] === 'string' && /^\d+$/.test(result[key] as string) && Number.isSafeInteger(Number(result[key])))
-      || typeof result.first !== 'boolean' || typeof result.last !== 'boolean') throw new Error('Transfer service returned an invalid page. Reference ' + correlationId);
-  return { content: result.content, page: Number(result.number), totalPages: Number(result.totalPages), totalElements: Number(result.totalElements), first: result.first, last: result.last };
+  for (const key of ['userId', 'status', 'currency', 'payoutMethod', 'transferReference'] as const) {
+    const value = filters[key]?.trim();
+    if (value) query.set(key, value);
+  }
+  const { body, correlationId } = await request(`/api/v1/admin/transfers?${query}`, signal);
+  const invalid = new Error('Transfer service returned an invalid page. Reference ' + correlationId);
+  if (!object(body) || !Array.isArray(body.content) || !body.content.every(transfer)
+      || new Set(body.content.map(row => row.transferId)).size !== body.content.length
+      || body.content.some(row => (filters.status && row.status !== filters.status)
+        || (filters.userId && row.userId !== filters.userId.toLowerCase())
+        || (filters.currency && row.currency !== filters.currency)
+        || (filters.payoutMethod && row.payoutMethod !== filters.payoutMethod))) throw invalid;
+  // The financial parser keeps JSON numbers as strings, including pagination fields.
+  const page = filters.page;
+  const totalElements = Number(body.totalElements);
+  const totalPages = Math.ceil(totalElements / 20);
+  if (body.number !== String(page) || body.size !== '20' || body.totalPages !== String(totalPages)
+      || !Number.isSafeInteger(totalElements) || totalElements < 0 || body.totalElements !== String(totalElements)
+      || body.content.length !== Math.max(0, Math.min(20, totalElements - page * 20))
+      || body.first !== (page === 0) || body.last !== (page + 1 >= totalPages)) throw invalid;
+  return { content: body.content, page, totalPages, totalElements, first: body.first, last: body.last };
 }
-/** Obtain current server-determined refund eligibility for one transfer. */
-export async function getTransfer(id: string): Promise<AdminTransfer> {
-  if (!uuid.test(id)) throw new Error('Enter a valid transfer ID.');
-  const { body: result, correlationId } = await request(`/api/v1/admin/transfers/${id}`);
+/** Load only the selected transfer and abort when the selection or session changes. */
+export async function getTransfer(id: string, signal?: AbortSignal): Promise<AdminTransfer> {
+  if (!validTransferId(id)) throw new Error('Enter a valid transfer ID.');
+  const { body: result, correlationId } = await request(`/api/v1/admin/transfers/${id}`, signal);
   if (!transfer(result) || result.transferId !== id) throw new Error('Transfer service returned invalid transfer details. Reference ' + correlationId);
   return result;
 }
@@ -153,10 +180,10 @@ function validEvent(event: unknown, transferId: string): event is PayoutEvent {
     && text(event.recordedAt) && Number.isFinite(Date.parse(event.recordedAt));
 }
 
-/** Retrieve only stored events in service receipt order, preserving delayed and duplicate deliveries. */
-export async function getPayoutHistory(id: string): Promise<PayoutEvent[]> {
-  if (!uuid.test(id)) throw new Error('Enter a valid transfer ID.');
-  const { body, correlationId } = await request(`/api/v1/admin/transfers/${id}/payout/history`);
+/** Preserve receipt order and duplicate provider deliveries. Cancel when the history closes. */
+export async function getPayoutHistory(id: string, signal?: AbortSignal): Promise<PayoutEvent[]> {
+  if (!validTransferId(id)) throw new Error('Enter a valid transfer ID.');
+  const { body, correlationId } = await request(`/api/v1/admin/transfers/${id}/payout/history`, signal);
   if (!Array.isArray(body) || !body.every(event => validEvent(event, id))
       || new Set(body.map(event => event.eventId)).size !== body.length) {
     throw new Error('Unable to read payout history. Reference ' + correlationId);

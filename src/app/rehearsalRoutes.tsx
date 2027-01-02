@@ -25,7 +25,13 @@ function RehearsalDeposits() {
   return <DepositsPage units={units} />;
 }
 
-/** Keep the existing business rehearsals confined to the loopback Vite development servers. */
+/** Keep private Wallet metadata out of signed-in Transfer reads. */
+function RehearsalTransfers() {
+  const units = useQuery(currencyMetadataQuery).data?.minorUnits;
+  return <TransfersPage units={units} />;
+}
+
+/** Confine business rehearsals, including Transfer commands, to the loopback Vite servers. */
 export default function RehearsalRoutes() {
   return (
     <Routes>
@@ -34,7 +40,7 @@ export default function RehearsalRoutes() {
         <Route path="overview" element={<OverviewPage />} />
         <Route path="deposits" element={<RehearsalDeposits />} />
         <Route path="deposits/new" element={<CreateDepositPage />} />
-        <Route path="transfers" element={<TransfersPage />} />
+        <Route path="transfers" element={<RehearsalTransfers />} />
         <Route path="transactions" element={<TransactionsPage />} />
         <Route path="transactions/exchanges" element={<DiscoverOffersPage exchangeMode />} />
         <Route path="transactions/review" element={<NeedsReviewPage />} />

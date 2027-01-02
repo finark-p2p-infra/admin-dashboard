@@ -10,11 +10,14 @@ const item = `{"transferId":"${id}","userId":"${id}","walletId":"${id}","transfe
 
 test('transfer list forwards filters and preserves amount and service eligibility', async () => {
   let path;
-  globalThis.fetch = async (url) => { path = url; return new Response(`{"content":[${item}],"number":0,"totalElements":1,"totalPages":1,"first":true,"last":true}`); };
-  const page = await api.searchTransfers({ page: 0, userId: id, status: 'FAILED', transferReference: 'TR-1' });
+  globalThis.fetch = async (url) => { path = url; return new Response(`{"content":[${item}],"number":0,"size":20,"totalElements":1,"totalPages":1,"first":true,"last":true}`); };
+  const page = await api.searchTransfers({ page: 0, userId: id, status: 'FAILED', transferReference: ' TR-1 ',
+    currency: 'CAD', payoutMethod: 'INTERAC' });
   const query = new URL(path, 'http://localhost').searchParams;
   assert.equal(query.get('userId'), id); assert.equal(query.get('transferReference'), 'TR-1');
   assert.equal(query.get('status'), 'FAILED');
+  assert.equal(query.get('currency'), 'CAD');
+  assert.equal(query.get('payoutMethod'), 'INTERAC');
   assert.equal(page.content[0].status, 'FAILED');
   assert.equal(page.content[0].amount, '12345678901234.1234');
   assert.equal(page.content[0].refundEligible, true);
@@ -32,7 +35,7 @@ test('transfer filters and responses accept only current service statuses', asyn
   globalThis.fetch = async () => new Response(retired);
   await assert.rejects(api.searchTransfers({ page: 0, status: 'CANCELLED' }), /Invalid transfer status/);
   await assert.rejects(api.getTransfer(id), /invalid transfer details/);
-  globalThis.fetch = async () => new Response(`{"content":[${retired}],"number":0,"totalElements":1,"totalPages":1,"first":true,"last":true}`);
+  globalThis.fetch = async () => new Response(`{"content":[${retired}],"number":0,"size":20,"totalElements":1,"totalPages":1,"first":true,"last":true}`);
   await assert.rejects(api.searchTransfers({ page: 0 }), /invalid page/);
 });
 
@@ -134,6 +137,73 @@ const operation = { ...JSON.parse(item), status: 'PROCESSING', transferType: pri
 const event = { eventId: id, attemptId, transferId: id, providerReference: null, providerEventId: 'opaque-1',
   type: 'SUBMISSION_RESULT', status: 'UNKNOWN', code: 'TIMEOUT', message: 'Outcome unknown.', source: 'PROVIDER',
   providerEventAt: null, recordedAt: '2026-12-20T12:00:03Z', decision: 'UNKNOWN', correlationId: 'trace-1' };
+
+test('empty and final pages succeed while foreign rows, wrong counters and duplicate IDs fail closed', async () => {
+  const empty = { content: [], number: 0, size: 20, totalElements: 0, totalPages: 0, first: true, last: true };
+  let path;
+  globalThis.fetch = async url => { path = url; return Response.json(empty); };
+  assert.deepEqual((await api.searchTransfers({ page: 0, transferReference: '  ' })).content, []);
+  assert.equal(path, '/api/v1/admin/transfers?page=0&size=20');
+  const last = { ...empty, content: [operation], number: 1, totalElements: 21, totalPages: 2, first: false };
+  globalThis.fetch = async () => Response.json(last);
+  assert.equal((await api.searchTransfers({ page: 1 })).page, 1);
+  for (const filter of [{ status: 'FAILED' }, { currency: 'NGN' }, { payoutMethod: 'LOCAL_BANK_TRANSFER' }, { userId: attemptId }]) {
+    await assert.rejects(api.searchTransfers({ page: 1, ...filter }), /invalid page/);
+  }
+  for (const invalid of [{ number: 0 }, { totalPages: 1 }, { totalElements: 20 }, { size: 100 }, { last: false },
+    { first: true }, { totalElements: 22, content: [operation, operation] }]) {
+    globalThis.fetch = async () => Response.json({ ...last, ...invalid });
+    await assert.rejects(api.searchTransfers({ page: 1 }), /invalid page/);
+  }
+});
+
+test('all three reads use only the browser session, discard late replies and never replay a refusal', async () => {
+  const path = '/api/v1/admin/transfers';
+  for (const [read, url, response] of [
+    [signal => api.searchTransfers({ page: 0 }, signal), path + '?page=0&size=20',
+      { content: [], number: 0, size: 20, totalElements: 0, totalPages: 0, first: true, last: true }],
+    [signal => api.getTransfer(id, signal), path + '/' + id, operation],
+    [signal => api.getPayoutHistory(id, signal), path + '/' + id + '/payout/history', [event]],
+  ]) {
+    const controller = new AbortController();
+    let received;
+    globalThis.fetch = async (target, init) => {
+      received = { target, ...init };
+      controller.abort();
+      return Response.json(response);
+    };
+    await assert.rejects(read(controller.signal), { name: 'AbortError' });
+    assert.equal(received.target, url);
+    assert.equal(received.method, 'GET');
+    assert.equal(received.body, undefined);
+    assert.equal(received.signal.aborted, true);
+    assert.equal(received.mode, 'same-origin');
+    assert.equal(received.credentials, 'same-origin');
+    assert.equal(received.cache, 'no-store');
+    assert.equal(received.redirect, 'error');
+    assert.equal(received.referrerPolicy, 'no-referrer');
+    assert.deepEqual([...new Headers(received.headers).keys()], ['accept', 'x-correlation-id']);
+    for (const status of [401, 403, 503, 504]) {
+      let calls = 0;
+      globalThis.fetch = async () => { calls++; return Response.json({ detail: 'private diagnostic' }, { status }); };
+      await assert.rejects(read(), error => error.status === status && !error.message.includes('private diagnostic'));
+      assert.equal(calls, 1);
+    }
+  }
+});
+
+test('invalid filters and noncanonical path segments never reach the Gateway', async () => {
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return Response.json([]); };
+  for (const filter of [{ page: -1 }, { page: 2147483648 }, { currency: 'CAD&x' }, { payoutMethod: 'UNKNOWN' }]) {
+    await assert.rejects(api.searchTransfers({ page: 0, ...filter }), /Invalid/);
+  }
+  for (const bad of ['ABCDEF00-0000-4000-8000-000000000001', id + '/refund', id + '%2Fcheck']) {
+    await assert.rejects(api.getTransfer(bad), /valid transfer ID/);
+    await assert.rejects(api.getPayoutHistory(bad), /valid transfer ID/);
+  }
+  assert.equal(calls, 0);
+});
 
 test('only an explicit check resolves the existing attempt, even without a prior provider reference', async () => {
   const calls = [];

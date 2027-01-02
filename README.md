@@ -59,6 +59,23 @@ Run `node --test tests/deposits-api.test.mjs tests/session-navigation.test.mjs` 
 permission and rendering checks. Verify that switching records, losing permission or signing out
 during a slow lookup discards the previous response.
 
+## Read-only Transfer and withdrawal review
+
+After [Transfer routing](https://github.com/finark-p2p-infra/API/blob/main/docs/authentication/transfer-access.md#private-https-routing)
+is activated, sign in to the `fee-history-verification` build. The ordinary build keeps Transfers closed.
+
+- With `transfer.records.read`, open **Transfers** at `/transfers`. Search by user ID, reference,
+  status, currency and payout method. Select **View details** to review the masked recipient,
+  payout, debit and refund evidence. **Refresh** reads the stored record.
+- With both `transfer.records.read` and `transfer.payout-history.read`, choose **View payout history**
+  for recorded events in receipt order. Distinct deliveries may share a provider event ID.
+
+The signed-in page uses the bundled currency catalogue. It cannot create or preview transfers,
+check the provider, issue refunds or resume saved commands. The standalone rehearsal below
+requires separately configured development services.
+
+Run `node --test tests/transfers-api.test.mjs tests/session-navigation.test.mjs` for focused checks.
+
 ## Read-only Exchange access
 
 The `fee-history-verification` build also supports the ten
@@ -295,7 +312,7 @@ are valid. For example, a 120% fee capped at CAD 10 leaves CAD 90 on CAD 100.
 Fee rejects the same calculation on CAD 10 because the net must be positive.
 Zero pricing cannot have a positive minimum.
 
-### Deposits and transfers
+### Deposits and transfers in the standalone development rehearsal
 
 The following instructions cover the isolated development rehearsal only. Its placeholder
 headers cannot authorize operations on the protected Deposit API.
@@ -354,7 +371,7 @@ shows stored events in receipt order, even if no attempt exists. Opening or
 refreshing the history never checks the provider. **Check payout status** asks
 Transfer to check an eligible unresolved attempt without submitting it again.
 The local proxy forwards these two bodyless routes with the configured
-`X-Admin-User-Id` placeholder. Authentication remains deferred.
+`X-Admin-User-Id` placeholder. The secured Transfer API rejects these command requests.
 An operator can refund an eligible failed transfer but cannot resend a payout.
 After a lost refund reply, refresh the transfer. **Resume refund** continues the
 original Wallet operation when Transfer permits it. **Resume withdrawal request**
@@ -565,14 +582,10 @@ and volumes when finished. It does not use the services' normal databases.
 
 ## Data and security
 
-User records, balances, offers, and fee configurations are real service data. The dashboard and these
-administrative/internal service endpoints currently have no authentication or
-authorization. The Vite development and preview servers bind to loopback and
-proxy only the routes used by this feature; this is a local development bridge,
-not a secure production gateway. Do not expose it to untrusted networks or use
-it with production data. A properly authenticated and authorized admin gateway
-is required before deployment. A static `dist/` deployment also needs such a
-gateway; the local Vite proxy is not part of the built frontend.
+The signed-in Dashboard requires the Gateway session and service-side permission checks.
+The standalone Vite rehearsal uses local actor placeholders. Secured services require
+their own verified credentials and can reject rehearsal calls. Keep the Vite proxy
+on loopback and use synthetic data. The built frontend excludes that proxy.
 
 ### Exchanges
 

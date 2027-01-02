@@ -1,4 +1,4 @@
-import { AccountBalanceOutlined, ArrowDownwardRounded, CalculateOutlined, CompareArrowsRounded, LocalOfferOutlined, PercentRounded, PersonOutlineRounded, ReceiptLongRounded, RuleOutlined, SwapHorizRounded } from '@mui/icons-material';
+import { AccountBalanceOutlined, ArrowDownwardRounded, ArrowUpwardRounded, CalculateOutlined, CompareArrowsRounded, LocalOfferOutlined, PercentRounded, PersonOutlineRounded, ReceiptLongRounded, RuleOutlined, SwapHorizRounded } from '@mui/icons-material';
 import { Button, Stack, Typography } from '@mui/material';
 import { Link, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import OffersPage from '../features/offers/pages/OffersPage';
@@ -6,6 +6,8 @@ import TransactionsPage from '../features/transactions/pages/TransactionsPage';
 import { AdminReadAccess } from '../shared/http/AdminReadAccess';
 import DepositsPage from '../features/deposits/pages/DepositsPage';
 import { depositGrants } from '../features/deposits/api/depositsApi';
+import TransfersPage from '../features/transfers/pages/TransfersPage';
+import { transferGrants } from '../features/transfers/api/transfersApi';
 import { exchangeGrants } from '../features/exchanges/ExchangeAccess';
 import ExchangeHistoryView from '../features/exchanges/components/ExchangeHistoryView';
 import OperationsCaseQueue from '../features/exchanges/components/OperationsCaseQueue';
@@ -46,7 +48,7 @@ function ExchangePage({ cases = false }: { cases?: boolean }) {
   </Stack>;
 }
 
-/** Apply the same signed permission checks to the navigation and direct entry for each business page. */
+/** Apply the same session grants to navigation and direct entry. Each optional history has its own grant. */
 export function AppRoutes({ session, signOut, recheck }: {
   session: AdminSession; signOut: () => void; recheck: () => void;
 }) {
@@ -56,8 +58,13 @@ export function AppRoutes({ session, signOut, recheck }: {
   if (import.meta.env.MODE === 'fee-history-verification') {
     pages.push({
       path: '/deposits', label: 'Deposits', icon: <ArrowDownwardRounded />, anyOf: [depositGrants.records],
-      element: <AdminReadAccess service="Deposit" permissions={session.permissions} recheck={recheck}>
+      element: <AdminReadAccess key="deposits" service="Deposit" permissions={session.permissions} recheck={recheck}>
         <DepositsPage />
+      </AdminReadAccess>,
+    }, {
+      path: '/transfers', label: 'Transfers', icon: <ArrowUpwardRounded />, anyOf: [transferGrants.records],
+      element: <AdminReadAccess key="transfers" service="Transfer" permissions={session.permissions} recheck={recheck}>
+        <TransfersPage />
       </AdminReadAccess>,
     });
     const exchangePages = [
