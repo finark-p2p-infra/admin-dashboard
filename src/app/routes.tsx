@@ -9,6 +9,8 @@ import { Link, Navigate, Route, Routes, useNavigate, useSearchParams } from 'rea
 import OffersPage from '../features/offers/pages/OffersPage';
 import TransactionsPage from '../features/transactions/pages/TransactionsPage';
 import { AdminReadAccess } from '../shared/http/AdminReadAccess';
+import CreateDepositPage from '../features/deposits/pages/CreateDepositPage';
+import { canCreateDeposit } from '../features/deposits/api/createDepositApi';
 import DepositsPage from '../features/deposits/pages/DepositsPage';
 import { depositGrants } from '../features/deposits/api/depositsApi';
 import TransfersPage from '../features/transfers/pages/TransfersPage';
@@ -57,6 +59,7 @@ function ExchangePage({ cases = false }: { cases?: boolean }) {
 export function AppRoutes({ session, signOut, recheck }: {
   session: AdminSession; signOut: () => void; recheck: () => void;
 }) {
+  const createDeposit = import.meta.env.MODE === 'fee-history-verification' && canCreateDeposit(session);
   const pages: DashboardPage[] = [
     { path: '/account', label: 'My account', icon: <PersonOutlineRounded />, element: <MyAccount session={session} /> },
   ];
@@ -78,7 +81,7 @@ export function AppRoutes({ session, signOut, recheck }: {
     }, {
       path: '/deposits', label: 'Deposits', icon: <ArrowDownwardRounded />, anyOf: [depositGrants.records],
       element: <AdminReadAccess key="deposits" service="Deposit" permissions={session.permissions} recheck={recheck}>
-        <DepositsPage />
+        <DepositsPage canCreate={createDeposit} />
       </AdminReadAccess>,
     }, {
       path: '/transfers', label: 'Transfers', icon: <ArrowUpwardRounded />, anyOf: [transferGrants.records],
@@ -121,6 +124,10 @@ export function AppRoutes({ session, signOut, recheck }: {
       <Route element={<AdminLayout navigation={allowed} accountMenu={menu} />}>
         <Route index element={<Navigate replace to="/account" />} />
         {allowed.map(({ path, element }) => <Route key={path} path={path} element={element} />)}
+        {createDeposit && <Route path="/deposits/new" element={
+          <AdminReadAccess key={session.account.id} service="Deposit" permissions={session.permissions} recheck={recheck}>
+            <CreateDepositPage session={session} recheck={recheck} />
+          </AdminReadAccess>} />}
         {profiles && <Route path="/users-wallets/new" element={session.permissions.includes(profileGrants.create)
           ? <AdminReadAccess key={session.account.id} service="Customer" permissions={session.permissions} recheck={recheck}>
               <CreateUserContainer session={session} recheck={recheck} />

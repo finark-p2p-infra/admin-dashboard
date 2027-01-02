@@ -40,7 +40,7 @@ account until a successful recheck. Use **Try again** after recovery.
 Run `npm run typecheck` and `npm test` to verify the application. For the
 focused boundary tests use `node --test tests/session-api.test.mjs tests/dashboard-fetch-interceptor.test.mjs`.
 
-## Read-only Deposit review
+## Deposit review and creation
 
 Once the [Deposit overlay](https://github.com/finark-p2p-infra/API/blob/main/docs/authentication/deposit-access.md#private-https-routing)
 is approved and active, sign in to the `fee-history-verification` build. The ordinary build keeps
@@ -52,10 +52,26 @@ Deposit pages closed. The signed-in workspace uses the bundled Commons currency 
 | Both `deposit.records.read` and `deposit.payment-history.read` | Open **View payment history** on a provider deposit to read stored events in receipt order. |
 
 The history grant alone gives no page access. **Refresh status** reloads the saved deposit.
-It never asks a provider for a new status or checks a Wallet receipt. Creation, decisions,
-recovery and saved command retries stay outside this workspace. Use synthetic records for tests.
+It never asks a provider for a new status or checks a Wallet receipt. Approval, rejection and
+credit recovery remain unavailable.
 
-Run `node --test tests/deposits-api.test.mjs tests/session-navigation.test.mjs` for request,
+### Create a deposit
+
+After [Gateway and HTTPS activation](https://github.com/finark-p2p-infra/API/blob/main/docs/authentication/deposit-creation.md#phase-12f-gateway-and-local-https),
+choose **Deposits → Create deposit**. The verified administrator needs `deposit.records.create`, customer
+profile reads, Wallet balance reads and Fee pricing previews. Use an active test customer and Wallet.
+Review the gross amount, included fee and net credit. A manual instruction accepts an optional bank
+reference and stays pending. Only a verified simulated payment can start automatic credit.
+
+Simulation defaults to off. For isolated tests use `VITE_DEPOSIT_SIMULATION_ENABLED=true` with the
+verification build or `--build-arg DEPOSIT_SIMULATION_ENABLED=true` with the Dashboard Dockerfile.
+Enable simulation separately in Deposit. Never send a provider, scenario, outcome, actor or proof.
+
+Keep this tab open after an interrupted submission. **Retry same request** restores the original
+terms and key for the same administrator, including after a reload. If the price changes, preview
+again and confirm the new amounts. Check recorded payment history before taking further action.
+
+Run `node --test tests/admin-deposit-creation.test.mjs tests/deposits-api.test.mjs tests/session-navigation.test.mjs` for request,
 permission and rendering checks. Verify that switching records, losing permission or signing out
 during a slow lookup discards the previous response.
 

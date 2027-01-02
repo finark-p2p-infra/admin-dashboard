@@ -4,7 +4,7 @@ import { feeCurrencies } from '../../fees/feeAmounts';
 import type { MinorUnits } from '../../../shared/utils/matchAmount';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Alert, Box, Button, Card, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { actOnDeposit, canCheckPayment, checkPayment, depositGrants, depositStatuses, getDeposit, isDefinitiveFirstRejection, listDeposits, recoverDeposit } from '../api/depositsApi';
 import type { DepositAction, DepositAttempt, DepositCommand, DepositOutcome, RecoveryOutcome } from '../api/depositsApi';
@@ -35,20 +35,20 @@ function loadAttempt(): DepositAttempt | null {
 }
 /** Explain service or network failures without assuming whether a write committed. */
 function message(error: unknown): string { return error instanceof Error ? error.message : 'The deposit request failed.'; }
-type CurrencyUnits = { units?: MinorUnits };
+type CurrencyUnits = { canCreate?: boolean; units?: MinorUnits };
 
-/** Use the bundled catalogue for signed-in reads. The development rehearsal supplies its own scales. */
-export default function DepositsPage({ units = feeCurrencies?.minorUnits }: CurrencyUnits) {
+/** Use the current creation entitlement for navigation and the bundled catalogue for signed-in reads. */
+export default function DepositsPage({ canCreate, units = feeCurrencies?.minorUnits }: CurrencyUnits) {
   const [params] = useSearchParams();
   const requestedStatus = params.get('status') ?? '';
   const requestedDeposit = params.get('depositId') ?? '';
   const initialStatus = depositStatuses.includes(requestedStatus) ? requestedStatus : 'PENDING';
   const initialDeposit = uuid.test(requestedDeposit) ? requestedDeposit.toLowerCase() : '';
-  return <DepositReview key={`${initialStatus}:${initialDeposit}`} initialStatus={initialStatus} initialDeposit={initialDeposit} units={units} />;
+  return <DepositReview key={`${initialStatus}:${initialDeposit}`} initialStatus={initialStatus} initialDeposit={initialDeposit} units={units} canCreate={canCreate} />;
 }
 
-/** Read the queue and selected record independently. Only development rehearsals can restore commands. */
-function DepositReview({ initialStatus, initialDeposit, units }: CurrencyUnits & { initialStatus: string; initialDeposit: string }) {
+/** Keep the creation link independent of review actions, which remain confined to the rehearsal. */
+function DepositReview({ initialStatus, initialDeposit, units, canCreate }: CurrencyUnits & { initialStatus: string; initialDeposit: string }) {
   const client = useQueryClient();
   const [status, setStatus] = useState(initialStatus);
   const [page, setPage] = useState(0);
@@ -230,8 +230,11 @@ function DepositReview({ initialStatus, initialDeposit, units }: CurrencyUnits &
   </Stack>;
 
   return <Box>
-    <Typography variant="h4" component="h1" fontWeight={750}>Deposits</Typography>
-    <Typography color="text.secondary" sx={{mt: 1, mb: 3}}>Review recorded payments and Wallet credit status.{!rehearsal && ' This view is read-only.'}</Typography>
+    <Stack direction="row" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap={1}>
+      <Typography variant="h4" component="h1" fontWeight={750}>Deposits</Typography>
+      {canCreate && <Button variant="contained" component={Link} to="/deposits/new">Create deposit</Button>}
+    </Stack>
+    <Typography color="text.secondary" sx={{mt: 1, mb: 3}}>Review recorded payments and Wallet credit status.{!rehearsal && !canCreate && ' This view is read-only.'}</Typography>
     {rehearsal && <Alert severity="info" sx={{ mb: 3 }}>Verify manual payments before approval. Provider deposits use automatic verification.</Alert>}
     {!selected && actionFeedback && <Box sx={{ mb: 3 }}>{actionFeedback}</Box>}
     <Card variant="outlined" sx={{ p: { xs: 2, sm: 3 }, mb: 3 }}>

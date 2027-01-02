@@ -40,7 +40,7 @@ function workspace(path, roles, permissions, { AppRoutes, ColorModeProvider } = 
   client.clear();
   assert.match(html, /aria-label="Account menu"/);
   assert.match(html, /href="\/account"/);
-  assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/(?:history|settings|simulator|revenue)")|offers\/|deposits\/|transfers\/)/);
+  assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/(?:history|settings|simulator|revenue)")|offers\/|deposits\/(?!new")|transfers\/)/);
   assert.equal(html.includes('href="/users-wallets"'), permissions.includes('user.profiles.read') && AppRoutes === verification.AppRoutes);
   assert.equal(html.includes('href="/transfers"'), permissions.includes('transfer.records.read') && AppRoutes === verification.AppRoutes);
   assert.equal(html.includes('href="/deposits"'), permissions.includes('deposit.records.read') && AppRoutes === verification.AppRoutes);
@@ -295,6 +295,21 @@ test('Deposit navigation and direct entry require the exact records grant in the
   assert.match(workspace('/deposits/new', ['SUPER_ADMIN'], grants), /Page unavailable/);
   assert.match(workspace('/account', ['FINANCE_ADMIN'], grants), /href="\/deposits"/);
   assert.match(workspace(path, [], [grants[0]]), /Review queue/);
+});
+
+test('only complete creation grants expose the queue action and direct deposit entry', () => {
+  const read = 'deposit.records.read';
+  const required = ['deposit.records.create', 'user.profiles.read', 'wallet.balances.read', 'fee.pricing.preview'];
+  for (const missing of required) {
+    const denied = [read, ...required.filter(code => code !== missing), missing + '.all'];
+    assert.doesNotMatch(workspace('/deposits', ['SUPER_ADMIN'], denied), /href="\/deposits\/new"/);
+    assert.match(workspace('/deposits/new', ['SUPER_ADMIN'], denied), /Page unavailable/);
+  }
+  assert.match(workspace('/deposits/new', ['SUPER_ADMIN'], required, ordinary), /Page unavailable/);
+  assert.match(workspace('/deposits', [], [read, ...required]), /href="\/deposits\/new"/);
+  const form = workspace('/deposits/new', ['SUPER_ADMIN'], [read, ...required]);
+  assert.match(form, /Create deposit/);
+  assert.doesNotMatch(form, /Approve deposit|proof upload|Simulated pay-in/);
 });
 
 test('Deposit review never restores a command or offers writes and gates only provider history separately', () => {

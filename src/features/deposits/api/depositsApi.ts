@@ -2,7 +2,7 @@ import { adminGet, apiRequest, DashboardApiError, isSafeReference } from '../../
 import { parseFinancialEvidence, parseLosslessJson } from '../../fees/api/feesApi';
 import { sameStoredAmount, validIncludedAmounts } from '../../../shared/utils/matchAmount';
 
-export const depositGrants = { records: 'deposit.records.read', history: 'deposit.payment-history.read' } as const;
+export const depositGrants = { create: 'deposit.records.create', records: 'deposit.records.read', history: 'deposit.payment-history.read' } as const;
 export const depositStatuses = ['PENDING', 'VERIFIED', 'CREDIT_PENDING', 'FAILED_REQUIRES_REVIEW',
   'FAILED', 'REJECTED', 'COMPLETED', 'INITIATED'];
 
@@ -47,17 +47,18 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const decimal = /^(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 /** Check an untrusted JSON value before accessing its properties. */
 function object(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+export const priceChanged = 'Deposit amounts have changed. Preview and confirm the deposit again.';
+export const eligibilityRefused = 'An active customer and matching active wallet are required.';
 export const providerUnavailable = 'Provider funding is unavailable. No deposit was created.';
 
-/** Preserve the existing error and replay semantics for development rehearsal commands only. */
+/** Require exact service refusals before releasing a saved instruction. Generic conflicts remain unresolved. */
 export async function depositRequest(path: string, init: RequestInit) {
   return apiRequest(path, { service: 'Deposit', init, parse: parseLosslessJson, error: DepositApiError, uncertain: '',
     expectedStatus: path === '/api/v1/deposits' ? 201 : 200,
     confirmsRefusal: (body, status) => status === 409 && !('detail' in body || 'errorCode' in body || 'code' in body)
       && ((path.endsWith('/approve') && body.message === 'Confirmed amount does not match deposit amount')
         || (path === '/api/v1/deposits' && body.status === 409 && body.path === path
-          && (body.message === 'Deposit amounts have changed. Preview and confirm the deposit again.'
-            || body.message === providerUnavailable))),
+          && (body.message === priceChanged || body.message === providerUnavailable || body.message === eligibilityRefused))),
   });
 }
 /** Keep older deposits viewable, but accept a recovery only with its server-issued version and reference. */

@@ -226,7 +226,7 @@ export default function AdminLayout({ navigation = [], accountMenu, rehearsal = 
               key={item.path}
               component={NavLink}
               to={item.path}
-              end={!local}
+              end={!local && item.path !== '/deposits'}
               aria-label={item.label}
               title={compact ? item.label : undefined}
               onClick={() => { setOpenGroup(null); setMenuOpen(false); }}

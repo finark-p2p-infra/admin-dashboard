@@ -80,6 +80,7 @@ function precisionGuidance(text: string): boolean {
     || /^The largest permitted match must convert to at least 0\.01 [A-Z]{3} before fees\.$/.test(text)
     || /^(?:amount )?allows at most 15 whole digits and [0-4] fractional digits for [A-Z]{3}$/.test(text)
     || /^(?:amount )?must be at least 0\.01 with at most 13 whole digits and [0-4] fractional digits for [A-Z]{3}$/.test(text)
+    || /^Deposit amount must be between \d{1,15}(?:\.\d{1,4})? and \d{1,15}(?:\.\d{1,4})? [A-Z]{3}$/.test(text)
     || /^(?:Flat|Minimum|Maximum) fee must fit 13 whole digits and [0-4] decimal places for [A-Z]{3}$/.test(text);
 }
 
@@ -116,7 +117,8 @@ const publicText = new Map<number, Set<string>>([
     'An expired fee configuration cannot be activated', 'Source and target currencies must be different'])],
   [404, new Set(['Offer not found', 'Deposit not found', 'Transaction not found', 'Transfer not found'])],
   [409, new Set(['Confirmed amount does not match deposit amount', 'Existing Wallet credit evidence requires investigation',
-    'Provider funding is unavailable. No deposit was created.',
+    'Provider funding is unavailable. No deposit was created.', 'An active customer and matching active wallet are required.',
+    'Deposit amounts have changed. Preview and confirm the deposit again.',
     'Credit status checks require an unresolved credit', 'Insufficient wallet balance', 'Offer has expired',
     'Offer cannot be quoted', 'Selected offers cannot cover any of the requested source amount',
     'Fee configuration version already exists. Refresh configurations before retrying.',
