@@ -1,3 +1,4 @@
+import { rehearsal } from '../../../shared/fullAmount';
 import { useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
@@ -102,7 +103,7 @@ export default function CreateUserPage({ onSubmit, isSubmitting = false, isBlock
         Back to users
       </Button>
       <Typography component="h1" variant="h4" sx={{ mb: 0.75 }}>Create user</Typography>
-      <Typography color="text.secondary" sx={{ mb: 3 }}>Add a user profile and optionally create wallets for them.</Typography>
+      <Typography color="text.secondary" sx={{ mb: 3 }}>{rehearsal ? 'Add a user profile and optionally create wallets for them.' : 'Create a customer profile. This does not create login credentials.'}</Typography>
 
       {notice && <Alert severity="info" sx={{ mb: 2.5 }}>{notice}</Alert>}
       {error && <Alert severity="error" sx={{ mb: 2.5 }}>{error}</Alert>}
@@ -141,7 +142,7 @@ export default function CreateUserPage({ onSubmit, isSubmitting = false, isBlock
           </Box>
         </Card>
 
-        <Card variant="outlined" sx={{ mb: 3 }}>
+        {rehearsal && <Card variant="outlined" sx={{ mb: 3 }}>
           <Stack direction="row" spacing={1.5} alignItems="center" sx={{ p: { xs: 2.5, md: 3 } }}>
             <Box sx={(theme) => ({ width: 40, height: 40, display: 'grid', placeItems: 'center', borderRadius: 2,
               bgcolor: theme.palette.mode === 'dark' ? '#39365f' : '#eeedff', color: 'primary.main' })}>
@@ -178,7 +179,7 @@ export default function CreateUserPage({ onSubmit, isSubmitting = false, isBlock
               </Box>
             )}
           </Box>
-        </Card>
+        </Card>}
 
         <Stack direction={{ xs: 'column-reverse', sm: 'row' }} justifyContent="flex-end" spacing={1.5}>
           <Button component={RouterLink} to="/users-wallets" disabled={isDisabled}>Cancel</Button>

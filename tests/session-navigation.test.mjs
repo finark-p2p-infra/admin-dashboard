@@ -40,7 +40,8 @@ function workspace(path, roles, permissions, { AppRoutes, ColorModeProvider } = 
   client.clear();
   assert.match(html, /aria-label="Account menu"/);
   assert.match(html, /href="\/account"/);
-  assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/(?:history|settings|simulator|revenue)")|offers\/|deposits\/|transfers\/|users-wallets)/);
+  assert.doesNotMatch(html, /private-test-form-value|href="\/(?:fees(?!\/(?:history|settings|simulator|revenue)")|offers\/|deposits\/|transfers\/)/);
+  assert.equal(html.includes('href="/users-wallets"'), permissions.includes('user.profiles.read') && AppRoutes === verification.AppRoutes);
   assert.equal(html.includes('href="/transfers"'), permissions.includes('transfer.records.read') && AppRoutes === verification.AppRoutes);
   assert.equal(html.includes('href="/deposits"'), permissions.includes('deposit.records.read') && AppRoutes === verification.AppRoutes);
   for (const [path, grant] of Object.entries(exchangeLinks)) {
@@ -57,6 +58,29 @@ function workspace(path, roles, permissions, { AppRoutes, ColorModeProvider } = 
   if (!permissions.includes('fee.history.read')) assert.doesNotMatch(html, /href="\/fees\/history"/);
   return html;
 }
+
+test('customer screens require exact independent grants and never open Wallet controls', () => {
+  const root = '/users-wallets';
+  const id = '00000000-0000-4000-8000-000000000003';
+  const read = ['user.profiles.read'];
+  const manage = [...read, 'user.profiles.create', 'user.profiles.update'];
+  assert.match(workspace(root, ['SUPER_ADMIN'], []), /Page unavailable/);
+  assert.match(workspace(root, [], manage, ordinary), /Page unavailable/);
+  assert.doesNotMatch(workspace(root, ['COMPLIANCE_ADMIN'], read), /Create customer|Create wallets/);
+  assert.match(workspace(root, [], manage), /Create customer/);
+  const form = workspace(root + '/new', [], manage);
+  assert.match(form, /Create user/);
+  assert.doesNotMatch(form, /Wallet setup|Create wallets for this user/);
+  for (const permissions of [read, manage]) {
+    const client = new QueryClient();
+    client.setQueryData(['user', id], { id, name: 'Test Customer', status: 'Active', email: 'test@example.test',
+      kycStatus: 'NOT_STARTED', createdAt: '2026-01-01T00:00:00Z' });
+    const detail = workspace(root + '/' + id, [], permissions, verification, client);
+    assert.match(detail, /Test Customer/);
+    assert.equal(detail.includes('>Update<'), permissions.includes('user.profiles.update'));
+    assert.doesNotMatch(detail, /Wallet history|Create wallets|Available Balance/);
+  }
+});
 
 test('a current grant enables just Fee history in the verification build', () => {
   const html = workspace('/account', ['FINANCE_ADMIN', 'AUDITOR'], ['fee.history.read']);

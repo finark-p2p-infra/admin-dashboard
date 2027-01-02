@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { rehearsal } from '../../../shared/fullAmount';
+import { useAdminRead, useAdminPermission } from '../../../shared/http/AdminReadAccess';
+import { profileGrants } from '../api/usersApi';
+import { useQuery } from '@tanstack/react-query';
 import LoadingStatus from '../../../shared/components/LoadingStatus';
-import { Link as RouterLink } from 'react-router-dom';
+import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import ArrowDownwardRoundedIcon from '@mui/icons-material/ArrowDownwardRounded';
 import ArrowOutwardRoundedIcon from '@mui/icons-material/ArrowOutwardRounded';
 import CompareArrowsRoundedIcon from '@mui/icons-material/CompareArrowsRounded';
@@ -137,6 +140,7 @@ function UserDetails({ user }: { user: UserRecord }) {
 
 /** Keep results stable while searching and display the reference for a failed user lookup. */
 export default function UsersWalletsPage() {
+  const navigate = useNavigate();
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<UserFilters>({ search: '', status: 'All', page: 0 });
   const [selectedId, setSelectedId] = useState('');
@@ -150,27 +154,24 @@ export default function UsersWalletsPage() {
     return () => window.clearTimeout(timer);
   }, [normalizedSearch]);
 
-  const result = useQuery({
-    queryKey: ['users', filters.search, filters.status, filters.page],
-    queryFn: () => listUsers(filters.search, filters.status, filters.page),
-    retry: false,
-    placeholderData: keepPreviousData,
-  });
+  const canCreate = useAdminPermission(profileGrants.create);
+  const result = useAdminRead(profileGrants.read, ['users', filters.search, filters.status, filters.page],
+    signal => listUsers(filters.search, filters.status, filters.page, signal));
   const updating = normalizedSearch !== filters.search || result.isFetching;
   const showError = result.isError && !updating;
-  const visibleUsers = result.data?.content ?? [];
-  const selectedUser = visibleUsers.find((user) => user.id === selectedId) ?? visibleUsers[0];
+  const visibleUsers = updating || showError ? [] : result.data?.content ?? [];
+  const selectedUser = rehearsal ? visibleUsers.find(user => user.id === selectedId) ?? visibleUsers[0] : undefined;
 
   return (
     <Box>
       <Box sx={{ mb: 3 }}>
         <Typography variant="h4" component="h1" fontWeight={750} sx={{ letterSpacing: '-0.035em', mb: 0.75 }}>
-          Users &amp; wallets
+          {rehearsal ? 'Users & wallets' : 'Customers'}
         </Typography>
-        <Typography color="text.secondary">Find a user and review their wallet balances and activity.</Typography>
+        <Typography color="text.secondary">{rehearsal ? 'Find a user and review their wallet balances and activity.' : 'Find a customer by name or email and review their profile.'}</Typography>
       </Box>
 
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) 360px' },
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: rehearsal ? 'minmax(0, 1fr) 360px' : 'minmax(0, 1fr)' },
         alignItems: 'start', gap: 2.5 }}>
         <Card variant="outlined" sx={{ minWidth: 0 }}>
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} justifyContent="space-between"
@@ -179,6 +180,7 @@ export default function UsersWalletsPage() {
               <Typography variant="h6" fontWeight={700}>All users</Typography>
               <Typography variant="body2" color="text.secondary">Browse accounts</Typography>
             </Box>
+            {!rehearsal && canCreate && <Button component={RouterLink} to="/users-wallets/new" variant="contained">Create customer</Button>}
           </Stack>
           <Divider />
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} sx={{ p: { xs: 2, md: 2.5 } }}>
@@ -195,12 +197,14 @@ export default function UsersWalletsPage() {
                 <MenuItem value="All">All statuses</MenuItem>
                 <MenuItem value="Active">Active</MenuItem>
                 <MenuItem value="Suspended">Suspended</MenuItem>
+                <MenuItem value="PENDING_VERIFICATION">Pending verification</MenuItem>
+                <MenuItem value="LOCKED">Locked</MenuItem>
               </Select>
             </FormControl>
           </Stack>
           <Box sx={{ px: { xs: 2, md: 2.5 }, pb: 1, minHeight: 32 }} aria-live="polite">
             {showError ? <Alert severity="error">{withReference('Unable to load users.', result.error)} <Button onClick={() => void result.refetch()}>Retry</Button></Alert>
-              : updating ? <LoadingStatus label={result.data ? 'Updating results; showing previous users…' : 'Loading users…'} /> : null}
+              : updating ? <LoadingStatus label={result.data ? 'Updating results…' : 'Loading users…'} /> : null}
           </Box>
 
           <TableContainer aria-busy={updating}>
@@ -216,12 +220,12 @@ export default function UsersWalletsPage() {
                     key={user.id}
                     selected={selectedUser?.id === user.id}
                     hover
-                    tabIndex={0}
-                    aria-label={`Select ${user.name} for a summary`}
+                    tabIndex={rehearsal ? 0 : undefined}
+                    aria-label={rehearsal ? `Select ${user.name} for a summary` : undefined}
                     aria-selected={selectedUser?.id === user.id}
-                    onClick={() => setSelectedId(user.id)}
+                    onClick={() => rehearsal ? setSelectedId(user.id) : navigate('/users-wallets/' + user.id)}
                     onKeyDown={(event) => {
-                      if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                      if (rehearsal && event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
                         event.preventDefault();
                         setSelectedId(user.id);
                       }
@@ -275,12 +279,12 @@ export default function UsersWalletsPage() {
           </Stack>
         </Card>
 
-        {selectedUser ? <UserDetails user={selectedUser} /> : (
+        {rehearsal && (selectedUser ? <UserDetails user={selectedUser} /> : (
           <Card variant="outlined" sx={{ p: 3 }}>
             <Typography variant="h6" fontWeight={700}>User details</Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Select a user to see their details.</Typography>
           </Card>
-        )}
+        ))}
       </Box>
     </Box>
   );

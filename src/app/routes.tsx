@@ -1,4 +1,8 @@
-import { AccountBalanceOutlined, ArrowDownwardRounded, ArrowUpwardRounded, CalculateOutlined, CompareArrowsRounded, LocalOfferOutlined, PercentRounded, PersonOutlineRounded, ReceiptLongRounded, RuleOutlined, SwapHorizRounded } from '@mui/icons-material';
+import UsersWalletsPage from '../features/users-wallets/pages/UsersWalletsPage';
+import UserDetailsPage from '../features/users-wallets/pages/UserDetailsPage';
+import CreateUserContainer from '../features/users-wallets/pages/CreateUserContainer';
+import { profileGrants } from '../features/users-wallets/api/usersApi';
+import { AccountBalanceOutlined, PeopleOutlineRounded, ArrowDownwardRounded, ArrowUpwardRounded, CalculateOutlined, CompareArrowsRounded, LocalOfferOutlined, PercentRounded, PersonOutlineRounded, ReceiptLongRounded, RuleOutlined, SwapHorizRounded } from '@mui/icons-material';
 import { Button, Stack, Typography } from '@mui/material';
 import { Link, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import OffersPage from '../features/offers/pages/OffersPage';
@@ -57,6 +61,11 @@ export function AppRoutes({ session, signOut, recheck }: {
   ];
   if (import.meta.env.MODE === 'fee-history-verification') {
     pages.push({
+      path: '/users-wallets', label: 'Customers', icon: <PeopleOutlineRounded />, anyOf: [profileGrants.read],
+      element: <AdminReadAccess key={session.account.id} service="Customer" permissions={session.permissions} recheck={recheck}>
+        <UsersWalletsPage />
+      </AdminReadAccess>,
+    }, {
       path: '/deposits', label: 'Deposits', icon: <ArrowDownwardRounded />, anyOf: [depositGrants.records],
       element: <AdminReadAccess key="deposits" service="Deposit" permissions={session.permissions} recheck={recheck}>
         <DepositsPage />
@@ -94,6 +103,7 @@ export function AppRoutes({ session, signOut, recheck }: {
     });
   }
   const allowed = pages.filter(page => !page.anyOf || page.anyOf.some(code => session.permissions.includes(code)));
+  const profiles = allowed.some(page => page.path === '/users-wallets');
   const menu = <AccountMenu email={session.account.email} signOut={signOut} />;
 
   return (
@@ -101,6 +111,13 @@ export function AppRoutes({ session, signOut, recheck }: {
       <Route element={<AdminLayout navigation={allowed} accountMenu={menu} />}>
         <Route index element={<Navigate replace to="/account" />} />
         {allowed.map(({ path, element }) => <Route key={path} path={path} element={element} />)}
+        {profiles && <Route path="/users-wallets/new" element={session.permissions.includes(profileGrants.create)
+          ? <CreateUserContainer key={session.account.id} session={session} recheck={recheck} />
+          : <Navigate replace to="/users-wallets" />} />}
+        {profiles && <Route path="/users-wallets/:userId" element={
+          <AdminReadAccess key={session.account.id} service="Customer" permissions={session.permissions} recheck={recheck}>
+            <UserDetailsPage session={session} recheck={recheck} />
+          </AdminReadAccess>} />}
         <Route path="*" element={
           <Stack spacing={2} alignItems="flex-start">
             <Typography component="h1" variant="h4">Page unavailable</Typography>

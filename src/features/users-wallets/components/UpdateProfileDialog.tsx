@@ -1,12 +1,15 @@
-import { useEffect, useState } from 'react';
+import type { AdminSession } from '../../session/sessionApi';
+import { useEffect, useState, useRef } from 'react';
 import {
   Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, TextField,
 } from '@mui/material';
 import type { UserRecord } from '../types';
 import { useQueryClient } from '@tanstack/react-query';
-import { apiMessage, updateProfile } from '../api/usersApi';
+import { ApiError, apiMessage, updateProfile, uncertainUserOutcome } from '../api/usersApi';
 
 interface UpdateProfileDialogProps {
+  session?: AdminSession;
+  recheck?: () => void;
   open: boolean;
   onClose: () => void;
   user: UserRecord;
@@ -27,15 +30,22 @@ function profileFields(user: UserRecord) {
 }
 
 /** Edit a selected profile and refresh cached user records on success. */
-export default function UpdateProfileDialog({ open, onClose, user }: UpdateProfileDialogProps) {
+export default function UpdateProfileDialog({ open, onClose, user, session, recheck }: UpdateProfileDialogProps) {
+  const live = useRef(false);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  const [uncertain, setUncertain] = useState(false);
   const [fields, setFields] = useState(() => profileFields(user));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    if (open) setFields(profileFields(user));
-  }, [open, user]);
+    if (open) {
+      setFields(profileFields(user));
+      setError('');
+      setUncertain(false);
+    }
+  }, [open, user.id]);
 
   /** Update the corresponding form field. */
   function setField(field: keyof typeof fields, value: string) {
@@ -48,13 +58,28 @@ export default function UpdateProfileDialog({ open, onClose, user }: UpdateProfi
       setError('Enter a first and last name and a valid international phone number.'); return;
     }
     setBusy(true); setError('');
-    try { await updateProfile(user.id, fields); await queryClient.invalidateQueries({ queryKey: ['user', user.id] }); await queryClient.invalidateQueries({ queryKey: ['users'] }); onClose(); }
-    catch (err) { setError(apiMessage(err, 'Unable to update profile.')); }
-    finally { setBusy(false); }
+    try {
+      await updateProfile(user.id, fields, session);
+      if (!live.current) return;
+      await queryClient.invalidateQueries({ queryKey: ['user', user.id] });
+      await queryClient.invalidateQueries({ queryKey: ['users'] });
+      if (live.current) onClose();
+    } catch (err) {
+      if (!live.current) return;
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) recheck?.();
+      if (uncertainUserOutcome(err) || (err instanceof ApiError && err.status === 409)) {
+        // Reconcile the selected record before allowing another edit. Never replay a PATCH automatically.
+        setUncertain(true);
+        setError('The update could not be confirmed. Close this window and check the refreshed profile before editing again.');
+        await queryClient.invalidateQueries({ queryKey: ['user', user.id] });
+      } else setError(apiMessage(err, 'Unable to update profile.'));
+    } finally {
+      if (live.current) setBusy(false);
+    }
   }
 
   return (
-    <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm" aria-labelledby="update-profile-title">
+    <Dialog open={open} onClose={busy ? undefined : onClose} fullWidth maxWidth="sm" aria-labelledby="update-profile-title">
       <DialogTitle id="update-profile-title">Update profile</DialogTitle>
       <DialogContent>
         {error && <Alert severity="error" sx={{ mb: 2.5 }}>{error}</Alert>}
@@ -80,7 +105,7 @@ export default function UpdateProfileDialog({ open, onClose, user }: UpdateProfi
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2.5 }}>
         <Button onClick={onClose} disabled={busy}>Cancel</Button>
-        <Button variant="contained" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save changes'}</Button>
+        <Button variant="contained" disabled={busy || uncertain} onClick={() => void save()}>{busy ? 'Saving…' : 'Save changes'}</Button>
       </DialogActions>
     </Dialog>
   );

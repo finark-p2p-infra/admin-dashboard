@@ -1,3 +1,7 @@
+import type { AdminSession } from '../../session/sessionApi';
+import { rehearsal } from '../../../shared/fullAmount';
+import { useAdminPermission, useAdminRead } from '../../../shared/http/AdminReadAccess';
+import { customerId, profileGrants } from '../api/usersApi';
 import { useEffect, useState } from 'react';
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
 import {
@@ -25,18 +29,21 @@ function formatJoinedDate(createdAt: string | undefined, fallback: string): stri
 }
 
 /** Distinguish a confirmed missing profile from a route failure and show wallet recovery separately. */
-export default function UserDetailsPage() {
+export default function UserDetailsPage({ session, recheck }: { session?: AdminSession; recheck?: () => void }) {
   const { userId } = useParams<{ userId: string }>();
   const location = useLocation();
   const navigate = useNavigate();
   const [updateOpen, setUpdateOpen] = useState(false);
-  const profile = useQuery({ queryKey: ['user', userId], queryFn: () => getUser(userId!), enabled: Boolean(userId), retry: false });
-  const availability = useQuery({ queryKey: ['wallet-availability', userId], queryFn: () => getAvailability(userId!), enabled: Boolean(userId), retry: false });
-  const user = profile.data;
-  const units = useQuery(currencyMetadataQuery).data?.minorUnits;
+  const canUpdate = useAdminPermission(profileGrants.update);
+  const profile = useAdminRead(profileGrants.read, ['user', userId], signal => getUser(userId!, signal),
+    Boolean(userId && (rehearsal || customerId.test(userId))));
+  const availability = useQuery({ queryKey: ['wallet-availability', userId], queryFn: () => getAvailability(userId!), enabled: rehearsal && Boolean(userId), retry: false });
+  const user = profile.isError ? undefined : profile.data;
+  const units = useQuery({ ...currencyMetadataQuery, enabled: rehearsal }).data?.minorUnits;
   const wallets = availability.data ? mapWallets(availability.data, units) : [];
 
   useEffect(() => {
+    setUpdateOpen(false);
     window.scrollTo(0, 0);
   }, [userId]);
 
@@ -66,7 +73,7 @@ export default function UserDetailsPage() {
       <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} spacing={1} sx={{ mb: 3 }}>
         <Box>
           <Typography variant="h4" component="h1" sx={{ mb: 0.75 }}>User details</Typography>
-          <Typography color="text.secondary">Review the user’s profile, wallets, and recent activity.</Typography>
+          <Typography color="text.secondary">{rehearsal ? 'Review the user’s profile, wallets, and recent activity.' : 'Review the customer’s profile and verification status.'}</Typography>
         </Box>
         <Chip label={user.status} size="small" sx={(theme) => ({ alignSelf: { xs: 'flex-start', sm: 'center' }, fontWeight: 650,
           color: theme.palette.mode === 'dark'
@@ -79,13 +86,15 @@ export default function UserDetailsPage() {
 
       {location.state?.created && !location.state.walletError && <Alert severity="success" sx={{ mb: 3 }}>User created successfully.</Alert>}
 
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) minmax(0, 1fr)' }, gap: 2.5 }}>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: rehearsal ? 'minmax(0, 1fr) minmax(0, 1fr)' : 'minmax(0, 1fr)' }, gap: 2.5 }}>
         <Card variant="outlined" component="section" aria-labelledby="profile-heading" sx={{ p: { xs: 2.5, md: 3 } }}>
           <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
             <Typography id="profile-heading" variant="h6" component="h2">Profile</Typography>
-            <Button variant="outlined" size="small" onClick={() => setUpdateOpen(true)}>Update</Button>
+            {canUpdate && user.status === 'Active' &&
+              <Button variant="outlined" size="small" onClick={() => setUpdateOpen(true)}>Update</Button>}
           </Stack>
-          <UpdateProfileDialog open={updateOpen} onClose={() => setUpdateOpen(false)} user={user} />
+          {canUpdate && user.status === 'Active' && <UpdateProfileDialog key={user.id} open={updateOpen} session={session}
+            recheck={recheck} onClose={() => setUpdateOpen(false)} user={user} />}
           <Stack direction="row" spacing={2} alignItems="center" sx={{ my: 2.5 }}>
             <Avatar sx={(theme) => ({ width: 52, height: 52, bgcolor: theme.palette.mode === 'dark' ? '#39365f' : '#e9e8ff',
               color: theme.palette.mode === 'dark' ? '#d0d0ff' : '#5144bf', fontWeight: 700 })}>
@@ -111,7 +120,7 @@ export default function UserDetailsPage() {
           </Box>
         </Card>
 
-        <Card variant="outlined" component="section" aria-labelledby="wallets-heading" sx={{ p: { xs: 2.5, md: 3 } }}>
+        {rehearsal && <Card variant="outlined" component="section" aria-labelledby="wallets-heading" sx={{ p: { xs: 2.5, md: 3 } }}>
           <CreateWallets key={user.id} user={user} headingId="wallets-heading" initialError={location.state?.walletError} onSuccess={() => {
             // A successful retry resolves the wallet warning from the creation redirect.
             if (location.state?.walletError) navigate(
@@ -143,10 +152,10 @@ export default function UserDetailsPage() {
               ))}
             </Stack>
           )}
-        </Card>
+        </Card>}
       </Box>
 
-      <WalletHistory key={user.id} userId={user.id} units={units} />
+      {rehearsal && <WalletHistory key={user.id} userId={user.id} units={units} />}
     </Box>
   );
 }

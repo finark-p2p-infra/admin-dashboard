@@ -1,7 +1,14 @@
-import { apiRequest, DashboardApiError, uniqueFields } from '../../../shared/http/apiErrors';
+import { rehearsal } from '../../../shared/fullAmount';
+import type { AdminSession } from '../../session/sessionApi';
+import { adminGet, apiRequest, DashboardApiError, uniqueFields } from '../../../shared/http/apiErrors';
 import { displayAmount, isCurrencyScale, type MinorUnits } from '../../../shared/utils/matchAmount';
 import type { CreateUserFormValues } from '../pages/CreateUserPage';
 import type { UserRecord, WalletSummary } from '../types';
+
+export const profileGrants = {
+  read: 'user.profiles.read', create: 'user.profiles.create', update: 'user.profiles.update',
+} as const;
+export const customerId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** Keep User and Wallet failures recognizable to the existing manual recovery controls. */
 export class ApiError extends DashboardApiError {}
@@ -19,7 +26,9 @@ export function withReference(message: string, error: unknown): string {
 /** Validate successful responses as well as errors so a malformed reply cannot retire a pending write. */
 async function request<T>(url: string, validate: (value: T) => boolean, init?: RequestInit): Promise<T> {
   const service = url.startsWith('/internal/wallets/') ? 'Wallet' : 'User';
-  const { body, correlationId } = await apiRequest(url, { service, init, error: ApiError,
+  const { body, correlationId } = service === 'User' && !init?.method && !rehearsal
+    ? await adminGet(url, { service, error: ApiError }, init?.signal ?? undefined)
+    : await apiRequest(url, { service, init, error: ApiError,
     expectedStatus: init?.method === 'POST' ? 201 : 200,
     confirmsRefusal: (reply, status) => service === 'Wallet' && status === 409 && reply.errorCode === 'IDEMPOTENCY_CONFLICT'
       && reply.message === 'A request with this Idempotency-Key previously failed' && !('detail' in reply),
@@ -44,7 +53,10 @@ export interface UserPage { content: UserRecord[]; number: number; totalElements
 
 /** Require the identity and display fields before opening a profile or provisioning wallets for it. */
 function validProfile(user: ApiUser): boolean {
-  return Boolean(user) && [user.userId, user.firstName, user.lastName, user.email, user.status, user.createdAt]
+  return Boolean(user) && (rehearsal || (customerId.test(user.userId)
+    && ['ACTIVE', 'SUSPENDED', 'LOCKED', 'PENDING_VERIFICATION'].includes(user.status)
+    && ['NOT_STARTED', 'BASIC_SUBMITTED', 'VERIFIED', 'REJECTED'].includes(user.kycStatus ?? '')))
+    && [user.userId, user.firstName, user.lastName, user.email, user.status, user.createdAt]
     .every(field => typeof field === 'string' && field.length > 0);
 }
 
@@ -66,38 +78,60 @@ export function mapWallets(data: WalletAvailability, units?: MinorUnits): Wallet
   }));
 }
 /** Search a zero-based page of users and reject malformed results before rendering profiles. */
-export async function listUsers(query: string, status: string, page: number): Promise<UserPage> {
+export async function listUsers(query: string, status: string, page: number, signal?: AbortSignal): Promise<UserPage> {
   const params = new URLSearchParams({ page: String(page), size: '20' });
   if (query.trim()) params.set('query', query.trim());
   if (status !== 'All') params.set('status', status.toUpperCase());
   const result = await request<{ content: ApiUser[]; number: number; totalElements: number; totalPages: number }>(
     `/api/v1/admin/users?${params}`, value => Array.isArray(value.content) && value.content.every(validProfile)
-      && [value.number, value.totalElements, value.totalPages].every(Number.isSafeInteger));
+      && [value.number, value.totalElements, value.totalPages].every(n => Number.isSafeInteger(n) && n >= 0)
+      && value.number === page, { signal });
   return { ...result, content: result.content.map(mapUser) };
 }
 /** Load only a valid profile for the requested service ID. */
-export async function getUser(id: string): Promise<UserRecord> {
-  return mapUser(await request<ApiUser>(`/api/v1/admin/users/${encodeURIComponent(id)}`, user => validProfile(user) && user.userId === id));
+export async function getUser(id: string, signal?: AbortSignal): Promise<UserRecord> {
+  if (!rehearsal && !customerId.test(id)) throw new ApiError('Invalid customer identifier.');
+  return mapUser(await request<ApiUser>(`/api/v1/admin/users/${encodeURIComponent(id)}`, user => validProfile(user) && user.userId === id, { signal }));
 }
+/**
+ * Bind one profile write to the current administrator session. The rehearsal has no server session.
+ * @param grant independent create or update permission, checked again by User Auth
+ * @param session current Gateway projection, kept in memory only
+ */
+function profileCommand(grant: string, session?: AdminSession): RequestInit {
+  if (rehearsal && !session) return { headers: { 'Content-Type': 'application/json' } };
+  if (!session?.csrf || !session.permissions.includes(grant)) throw new ApiError('Access denied.', 403);
+  return { credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+    referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(15000),
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': session.csrf } };
+}
+
 /** Update editable fields and keep the outcome uncertain if the returned identity differs. */
-export async function updateProfile(userId: string, values: { firstName: string; lastName: string; phoneNumber: string; countryOfResidence: string; nationality: string }): Promise<UserRecord> {
-  const response = await request<ApiUser>('/api/v1/users/me', user => validProfile(user) && user.userId === userId,
-    { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-User-Id': userId },
+export async function updateProfile(userId: string, values: { firstName: string; lastName: string; phoneNumber: string; countryOfResidence: string; nationality: string }, session?: AdminSession): Promise<UserRecord> {
+  if (!rehearsal && !customerId.test(userId)) throw new ApiError('Invalid customer identifier.');
+  const local = rehearsal && !session;
+  const path = local ? '/api/v1/users/me' : '/api/v1/admin/users/' + encodeURIComponent(userId);
+  const init = profileCommand(profileGrants.update, session);
+  if (local) init.headers = { ...init.headers, 'X-User-Id': userId };
+  const response = await request<ApiUser>(path, user => validProfile(user) && user.userId === userId,
+    { ...init, method: 'PATCH',
     body: JSON.stringify({ firstName: values.firstName.trim(), lastName: values.lastName.trim(), phoneNumber: values.phoneNumber.trim() || null,
       countryOfResidence: values.countryOfResidence.trim() || null, nationality: values.nationality.trim() || null }) });
   return mapUser(response);
 }
 /** Create one user and validate the profile before the separate wallet request. */
-export async function createUser(values: CreateUserFormValues): Promise<UserRecord> {
+export async function createUser(values: CreateUserFormValues, session?: AdminSession): Promise<UserRecord> {
   const { firstName, lastName, email, phoneNumber, countryOfResidence, nationality } = values;
-  return mapUser(await request<ApiUser>('/api/v1/users', validProfile, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+  return mapUser(await request<ApiUser>('/api/v1/users', user => validProfile(user)
+    && user.email.toLowerCase() === email.trim().toLowerCase(), { ...profileCommand(profileGrants.create, session), method: 'POST',
     body: JSON.stringify({ firstName, lastName, email, phoneNumber: phoneNumber || null,
       countryOfResidence: countryOfResidence || null, nationality: nationality || null }) }));
 }
 export interface CurrencyMetadata { currencies: string[]; minorUnits: MinorUnits }
 
-/** Require one valid minor-unit count for each active currency. Never infer activation from a map key. */
+/** Read the rehearsal-only Wallet catalogue and verify a scale for each active currency. */
 export async function getCurrencyMetadata(): Promise<CurrencyMetadata> {
+  if (!rehearsal) throw new ApiError('Private Wallet access is unavailable.', 403);
   const { body, correlationId } = await apiRequest('/internal/wallets/currencies', {
     service: 'Wallet', expectedStatus: 200, error: ApiError,
     // Reject fractional or exponential scale tokens before JSON.parse can round them to an integer.
@@ -116,16 +150,18 @@ export async function getCurrencyMetadata(): Promise<CurrencyMetadata> {
 
 /** Share Wallet's versioned currency catalogue across forms and balance views. */
 export const currencyMetadataQuery = { queryKey: ['wallet-currencies'], queryFn: getCurrencyMetadata, retry: false };
-/** Verify the requested owner and exact balance strings before using availability for reconciliation. */
+/** Verify the requested owner and exact balance strings before reconciling a rehearsal wallet. */
 export function getAvailability(userId: string): Promise<WalletAvailability> {
+  if (!rehearsal) throw new ApiError('Private Wallet access is unavailable.', 403);
   return request<WalletAvailability>(`/internal/wallets/users/${encodeURIComponent(userId)}/availability`,
     value => value.userId === userId && Array.isArray(value.availableCurrencies)
       && value.availableCurrencies.every(currency => typeof currency === 'string')
       && Array.isArray(value.wallets) && value.wallets.every(wallet => wallet && typeof wallet.currency === 'string'
         && typeof wallet.availableBalance === 'string' && typeof wallet.reservedBalance === 'string'));
 }
-/** Create the selected wallets with the original key and verify exactly one receipt per owner and requested currency. */
+/** Create rehearsal wallets with the original key and verify one receipt per owner and currency. */
 export function createWallets(userId: string, currencies: string[], key: string): Promise<unknown> {
+  if (!rehearsal) throw new ApiError('Private Wallet access is unavailable.', 403);
   // Wallet interprets an empty list as all supported currencies; never send it here.
   if (!currencies.length) throw new Error('Select at least one currency.');
   return request<{ userId: string; wallets: Array<{userId: string; currency: string; walletId: string}> }>(`/internal/wallets/users/${encodeURIComponent(userId)}`,
